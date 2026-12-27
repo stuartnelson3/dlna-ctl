@@ -536,6 +536,75 @@ fn a_remove_during_a_pause_needs_no_amp() {
 }
 
 #[test]
+fn a_removed_track_whose_play_got_lost_does_not_come_back() {
+    for is_clear in [false, true] {
+        let mut sim = Sim::new(vec![mp3("a"), mp3("b")]);
+        let command = if is_clear {
+            Command::Clear
+        } else {
+            Command::Remove(sim.entry(0).id)
+        };
+        sim.command(Command::Play);
+        sim.accept();
+        assert_eq!(sim.reply(NO_REPLY), []);
+        // The amp can play it now, and nobody knows.
+        sim.command(command.clone());
+        assert_eq!(sim.state.error, Some(PlayerError::Offline));
+        assert_eq!(sim.state.queue.entries().len(), 2);
+        // It is back, and the next poll does not tell.
+        sim.hears(Transitioning, 0);
+        sim.volume(Some(24));
+        assert_eq!(changes(&sim.command(command)), ["Stop"]);
+        sim.accept();
+        assert_eq!(sim.hears(Playing, 3), []);
+        assert!(matches!(
+            sim.state.phase,
+            Phase::Idle | Phase::Stopped(None)
+        ));
+    }
+}
+
+#[test]
+fn a_track_that_someone_stopped_and_the_user_removed_is_not_ours() {
+    let mut sim = Sim::direct(vec![mp3("a"), mp3("b")]);
+    sim.hears(Playing, 50);
+    sim.now += seconds(5);
+    sim.hears(Stopped, 0);
+    assert!(matches!(sim.state.phase, Phase::Stopped(Some(_))));
+    let first = sim.entry(0).id;
+    assert_eq!(changes(&sim.command(Command::Remove(first))), [""; 0]);
+    sim.hears(Playing, 3);
+    assert_eq!(sim.state.phase, Phase::Stopped(None));
+}
+
+#[test]
+fn a_lost_play_belongs_to_its_own_stream() {
+    let mut sim = Sim::new(vec![flac("a"), mp3("b")]);
+    sim.command(Command::Play);
+    sim.news(News::Ready(sim.port()));
+    sim.accept();
+    assert_eq!(sim.in_flight(), Some(AmpRequest::Play));
+    // The user skips while the amp is silent.
+    sim.command(Command::Next);
+    sim.reply(NO_REPLY);
+    assert_eq!(sim.state.phase, Phase::Stopped(None));
+}
+
+#[test]
+fn a_direct_track_has_no_news() {
+    let mut sim = Sim::direct(vec![mp3("a")]);
+    let entry = sim.entry(0).id;
+    let news = News::DoesNotFit {
+        entry,
+        reason: Unfit::NotFlac,
+        end: Duration::ZERO,
+    };
+    assert_eq!(sim.news(news), []);
+    assert_eq!(sim.following().stream.source, Source::Direct);
+    assert_eq!(sim.following().stream.unfit, None);
+}
+
+#[test]
 fn a_remove_does_not_touch_the_music_of_another_app() {
     let mut sim = Sim::joined(tracks(3));
     sim.wait_for_poll();

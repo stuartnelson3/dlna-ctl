@@ -523,10 +523,12 @@ impl PlayerState {
 
     /// Whether the amp has music from us, which must end before a silence.
     fn has_music(&self) -> bool {
-        matches!(
-            self.phase,
-            Phase::Starting(_) | Phase::Following(_) | Phase::Stopping(_)
-        )
+        match self.phase {
+            Phase::Starting(_) | Phase::Following(_) | Phase::Stopping(_) => true,
+            // Nobody knows whether the amp got the last `Play`.
+            Phase::Stopped(Some(_)) => self.has_sound(),
+            Phase::Idle | Phase::Paused(_) | Phase::Stopped(None) | Phase::Detached => false,
+        }
     }
 
     fn is_current(&self, id: EntryId) -> bool {
@@ -541,7 +543,10 @@ impl PlayerState {
         self.queue.remove(id);
         match self.queue.next() {
             Some(index) if was_playing => self.play_index(index),
-            Some(_) => self.stop(),
+            Some(_) if self.has_music() => self.phase = Phase::Stopping(Halt::Stopped),
+            // Nobody can start the removed track again.
+            Some(_) if self.phase != Phase::Detached => self.phase = Phase::Stopped(None),
+            Some(_) => {}
             None => self.end_queue(),
         }
     }
@@ -601,24 +606,20 @@ impl PlayerState {
     }
 
     fn stop(&mut self) {
-        match self.phase {
-            Phase::Starting(_) | Phase::Following(_) | Phase::Stopping(_) => {
-                self.phase = Phase::Stopping(Halt::Stopped);
-            }
-            Phase::Paused(_) => self.phase = Phase::Stopped(None),
-            Phase::Idle | Phase::Stopped(_) | Phase::Detached => {}
+        if self.has_music() {
+            self.phase = Phase::Stopping(Halt::Stopped);
+        } else if matches!(self.phase, Phase::Paused(_)) {
+            self.phase = Phase::Stopped(None);
         }
     }
 
     /// Every track played, or the user skipped the last one.
     fn end_queue(&mut self) {
         self.queue.finish();
-        match self.phase {
-            Phase::Starting(_) | Phase::Following(_) | Phase::Stopping(_) => {
-                self.phase = Phase::Stopping(Halt::Idle);
-            }
-            Phase::Paused(_) | Phase::Stopped(_) => self.phase = Phase::Idle,
-            Phase::Idle | Phase::Detached => {}
+        if self.has_music() {
+            self.phase = Phase::Stopping(Halt::Idle);
+        } else if self.phase != Phase::Detached {
+            self.phase = Phase::Idle;
         }
     }
 
@@ -716,10 +717,6 @@ impl PlayerState {
         self.volume_check = None;
         // A read changes nothing on the amp, so its result does not matter.
         self.in_flight.take_if(|flight| flight.request.is_read());
-        // Nobody knows whether the amp got the last `Play` for a direct track.
-        if matches!(self.phase, Phase::Stopped(Some(_))) && self.has_sound() {
-            self.phase = Phase::Stopping(Halt::Stopped);
-        }
         self.stop();
     }
 
@@ -749,7 +746,7 @@ impl PlayerState {
             };
         }
         if result == Err(AmpError::NoReply) {
-            self.go_offline(&flight.request);
+            self.go_offline(&flight);
             return;
         }
         self.link = Link::Online;
@@ -784,7 +781,7 @@ impl PlayerState {
 
     /// Drops each action that waits. An old key press must not have an effect
     /// when the amp comes back.
-    fn go_offline(&mut self, request: &AmpRequest) {
+    fn go_offline(&mut self, flight: &InFlight) {
         let delay = match self.link {
             Link::Online => FIRST_BACKOFF,
             Link::Offline { delay, .. } => (delay * 2).min(MAX_BACKOFF),
@@ -805,14 +802,16 @@ impl PlayerState {
             }
             Phase::Starting(starting) => {
                 // If the amp got the `Play`, the next poll shows it.
+                let is_its_play =
+                    flight.request == AmpRequest::Play && flight.generation == self.generation;
                 let is_direct = starting.stream.source == Source::Direct;
-                let stream =
-                    (is_direct && *request == AmpRequest::Play).then(|| starting.stream.clone());
+                let stream = (is_direct && is_its_play).then(|| starting.stream.clone());
                 self.phase = Phase::Stopped(stream);
                 self.error = Some(PlayerError::Offline);
             }
             // At a quit, `Stop` gets its one try.
-            Phase::Stopping(_) if self.shutdown.is_some() && *request != AmpRequest::Stop => {}
+            Phase::Stopping(_) if self.shutdown.is_some() && flight.request != AmpRequest::Stop => {
+            }
             Phase::Stopping(halt) => {
                 let halt = halt.clone();
                 self.phase = halt.phase();
@@ -1090,6 +1089,10 @@ impl PlayerState {
             // The stream closes soon, so the feeder needs no answer.
             _ => return,
         };
+        // The amp reads this track from the media server, without a feeder.
+        if stream.source == Source::Direct {
+            return;
+        }
         match news {
             News::Ready(url) => {
                 if let Phase::Starting(starting) = &mut self.phase
