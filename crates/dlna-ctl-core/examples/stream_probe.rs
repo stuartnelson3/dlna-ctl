@@ -36,6 +36,11 @@ SERVER and RENDERER are description URLs. CONTAINER is the ID of an album.
   --pause-after S   stop when the stream is at this second, and go on later with
                     a new stream that begins there
   --pause-for S     how long the pause is (default 30)
+  --amp-pause       pause with the Pause and Play of the renderer, and keep the
+                    stream open
+  --burst S         with --amp-pause, how much more audio to send at once when
+                    the pause ends (default 0)
+  --ahead S         how much more audio to send at once at the start (default 0)
   --skip-after S    go to the next track when the stream is at this second; with
                     a pause, this is the stream after the pause
   --no-stop         do not send Stop before the new stream of a skip
@@ -68,6 +73,9 @@ struct Options {
     start_at: Duration,
     pause_after: Option<Duration>,
     pause_for: Duration,
+    amp_pause: bool,
+    burst: Duration,
+    ahead: Duration,
     skip_after: Option<Duration>,
     stop_before_skip: bool,
     keep_port: bool,
@@ -87,6 +95,9 @@ fn parse_options(arguments: impl IntoIterator<Item = String>) -> Result<Options,
         start_at: Duration::ZERO,
         pause_after: None,
         pause_for: Duration::from_secs(30),
+        amp_pause: false,
+        burst: Duration::ZERO,
+        ahead: Duration::ZERO,
         skip_after: None,
         stop_before_skip: true,
         keep_port: false,
@@ -104,6 +115,9 @@ fn parse_options(arguments: impl IntoIterator<Item = String>) -> Result<Options,
             "--no-stop" => options.stop_before_skip = false,
             "--keep-port" => options.keep_port = true,
             "--direct" => options.direct = true,
+            "--amp-pause" => options.amp_pause = true,
+            "--burst" => options.burst = seconds(number()?),
+            "--ahead" => options.ahead = seconds(number()?),
             "--first" => options.skip = from_one(number()?)?,
             "--count" => options.count = Some(from_one(number()?)? as usize + 1),
             "--start-at" => options.start_at = seconds(number()?),
@@ -212,11 +226,20 @@ struct Stream {
     segments: RefCell<Vec<Segment>>,
     /// The length of the audio that was sent.
     sent: Cell<Duration>,
+    /// How much more to send than usual.
+    extra: Cell<Duration>,
+    /// Send nothing, because the renderer is on pause.
+    is_held: Cell<bool>,
     /// Whether that is the whole stream.
     is_complete: Cell<bool>,
 }
 
 impl Stream {
+    fn may_send(&self, position: Duration) -> bool {
+        let limit = send_limit(self.progress.get(), self.clock.elapsed());
+        !self.is_held.get() && position < limit.saturating_add(self.extra.get())
+    }
+
     /// Sends the tracks, at most as far ahead as the limit. It ends at the
     /// first track that cannot follow.
     async fn feed(&self, tracks: &[Track], start_at: Duration) {
@@ -270,7 +293,7 @@ impl Stream {
                     title: track.item.title.to_string(),
                 });
             }
-            while position >= send_limit(self.progress.get(), self.clock.elapsed()) {
+            while !self.may_send(position) {
                 sleep(SEND_INTERVAL).await;
             }
             self.server.send(bytes);
@@ -456,6 +479,8 @@ impl Probe<'_> {
             progress: Cell::new(None),
             segments: RefCell::default(),
             sent: Cell::default(),
+            extra: Cell::new(self.options.ahead),
+            is_held: Cell::default(),
             is_complete: Cell::default(),
         })
     }
@@ -601,13 +626,65 @@ impl Probe<'_> {
             };
             let is_due = |after: &mut Duration| position >= *after;
             if actions.pause_after.take_if(is_due).is_some() {
-                return Ok(End::PauseAt(place));
+                if !self.options.amp_pause {
+                    return Ok(End::PauseAt(place));
+                }
+                self.pause_and_go_on(stream, position).await?;
+                last_state = Some(TransportState::Playing);
             }
             // The pause comes first, and the skip is in the stream after it.
             if actions.pause_after.is_none() && actions.skip_after.take_if(is_due).is_some() {
                 return Ok(End::SkipFrom(place));
             }
         }
+    }
+}
+
+impl Probe<'_> {
+    /// Uses the pause of the renderer. Waits until the sound moves again.
+    async fn pause_and_go_on(&self, stream: &Stream, place: Duration) -> Result<(), ProbeError> {
+        stream.is_held.set(true);
+        let started = Instant::now();
+        let result = self.amp.pause().await;
+        report("Pause", started, &result);
+        result.map_err(|_| "the renderer did not pause")?;
+        let ahead = stream.sent.get().saturating_sub(place);
+        log(format!("{} more are sent than played", precise(ahead)));
+        sleep(self.options.pause_for).await;
+        let state = self.amp.transport_state().await;
+        let info = self.amp.position_info().await;
+        let paused_at = info.ok().and_then(|info| info.position).unwrap_or(place);
+        log(format!("before Play: {state:?} at {}", precise(paused_at)));
+
+        stream.extra.set(self.options.burst);
+        stream.progress.set(Some(Progress {
+            position: paused_at,
+            at: stream.clock.elapsed(),
+        }));
+        stream.is_held.set(false);
+        let play_sent = Instant::now();
+        let result = self.amp.play().await;
+        report("Play after the pause", play_sent, &result);
+        result.map_err(|_| "the renderer did not go on")?;
+        let mut last_state = None;
+        while play_sent.elapsed() < PATIENCE {
+            let state = self.amp.transport_state().await;
+            let info = self.amp.position_info().await;
+            let position = info.ok().and_then(|info| info.position);
+            let time = play_sent.elapsed().as_millis();
+            if last_state.as_ref() != Some(&state) {
+                let position = position.map_or("?".to_string(), precise);
+                log(format!("{time} ms after Play: {state:?} at {position}"));
+                last_state = Some(state.clone());
+            }
+            let has_moved = position.is_some_and(|position| position > paused_at);
+            if state == Ok(TransportState::Playing) && has_moved {
+                log(format!("THE SOUND MOVES, {time} ms after Play"));
+                return Ok(());
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        Err("the renderer does not go on after the pause".into())
     }
 }
 
@@ -794,6 +871,11 @@ mod tests {
         assert!(options("s r c --keep-port").unwrap().keep_port);
         assert!(!skip.direct);
         assert!(options("s r c --direct").unwrap().direct);
+        assert!(!skip.amp_pause);
+        let pause = options("s r c --amp-pause --burst 15 --ahead 45").unwrap();
+        assert!(pause.amp_pause);
+        assert_eq!(pause.burst, Duration::from_secs(15));
+        assert_eq!(pause.ahead, Duration::from_secs(45));
     }
 
     #[test]

@@ -108,12 +108,29 @@ Three tries to go on after a pause of 30 s, at 0:20 of a stream. The amp had abo
 | 2 | Audio at the speed of the sound | `PLAYING` after 4 s, for 2 s. Then `TRANSITIONING` for 4 s, `PLAYING` for 2 s, and `TRANSITIONING` again |
 | 3 | 15 s of audio more, at once | No result. The amp did not start to play the stream, so there was no pause |
 
-- **The amp needs new audio after a pause.** It does not go on with only the audio that it has. Nobody knows yet whether it drops that audio.
+- **The amp needs new audio after a pause.** It does not go on with only the audio that it has, because it drops that audio. See the table below.
 - **In try 3, the UPnP service of the amp stopped.** The probe sent `Stop` while the amp was in `TRANSITIONING`, 20 s before. In run 7 the same did no harm. The amp accepted the new URI and `Play`, and opened the stream. Then it refused connections. It came back by itself within a minute, with an empty transport and another port. The cause is not known.
 - **So the player does not use the pause of the amp for a joined stream.** It sends `Stop`, and later starts a new stream at the same place. In a run with a pause of 5 s, `PLAYING` came 4.9 s after `Play`. A person heard the music go on at the right place, without interruptions.
 - **A skip works with and without `Stop` before `SetAVTransportURI`.** `PLAYING` came 4.2 s after `Play` with it, and 6.0 s without it. This is one run each, and a normal start takes 4 to 8 s. A person heard about the same silence.
 
 - **The pause of the amp works for a track that it reads from the media server.** In a run with an MP3 and a pause of 30 s, `PLAYING` came 3.5 s after the second `Play`, at the same position. A person heard the music go on at the right place.
+
+More tries on 2026-12-27, with the pause of the amp and an open connection. At the pause, the amp had 14.2 s of audio more than it had played.
+
+| Pause | Audio at once on resume | `PLAYING` after `Play` | After that |
+|---|---|---|---|
+| 5 s | 5 s | 3.5 s | No interruption in 14 s |
+| 5 s | 15 s | 3.3 s | No interruption in 20 s |
+| 5 s | 45 s | 3.3 s | No interruption in 13 s |
+| 30 s | 15 s | 3.5 s | No interruption in 29 s |
+| 5 minutes | 15 s | 3.3 s | No interruption in 30 s |
+| 60 s | None | 3.1 s | 2 to 3 s of sound, then 4 s of silence, again and again |
+
+- **The amp drops its audio at a pause.** A stream of 40 s without a pause left `PLAYING` at position 0:38. The same stream with a pause at 0:08 left it at 0:24, so 14 s were missing. The position goes on at 0:08 and says nothing about this. The listener would lose 14 s of music.
+- **A new stream is only a little slower.** `PLAYING` came 3.9 to 5.1 s after `Play` in 11 starts, and the sound begins up to 1 s before that. With the pause of the amp it was 3.1 to 3.5 s.
+- **More audio at the start does not help.** With 60 s at once, `PLAYING` came after 4.9 s.
+- **The amp does not read a stream before `Play`.** After `SetAVTransportURI` alone, no request came in 12 s. The state was `TRANSITIONING`, and later `PAUSED_PLAYBACK`.
+- **The state can be old after `Stop`.** The amp accepted a `Stop`, and still reported `PAUSED_PLAYBACK` just after it.
 
 #### A very short frame between two tracks
 

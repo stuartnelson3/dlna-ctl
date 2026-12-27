@@ -79,7 +79,7 @@ This is `send_limit` in `dlna-ctl-core`. The estimate controls only the amount o
 
 A pause of a joined stream sends `Stop` and closes the stream. The player keeps the track and the last reported position in it. A resume starts a new stream at that place, in the same way as a seek.
 
-The SA2 does not go on with a joined stream after its own pause. It needs new audio first, and then it stops again and again. See `docs/SA2.md`. A new stream also makes a long pause the same as a short one, because no connection stays open.
+The SA2 drops the audio that it has when it pauses. A joined stream would then go on 14 s later in the music. See `docs/SA2.md`. A new stream also makes a long pause the same as a short one, because no connection stays open.
 
 - Resume takes as long as any start, 4 to 8 seconds on the SA2.
 - The amp reports whole seconds, so up to two seconds of the music can play again. Nothing is left out.

@@ -1049,7 +1049,7 @@ impl PlayerState {
                 });
                 self.phase = Phase::Stopped((!is_joined).then(|| following.stream.clone()));
             }
-            // The amp cannot go on with a joined stream after its own pause.
+            // The amp drops the audio that it has, so it cannot go on correctly.
             TransportState::Paused if is_joined => self.pause(),
             TransportState::Paused => following.is_paused = true,
             TransportState::Playing => {

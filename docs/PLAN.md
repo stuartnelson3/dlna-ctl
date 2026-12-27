@@ -231,13 +231,10 @@ Write the results to `docs/SA2.md`.
 Not part of any milestone. Decide on each one before work starts.
 
 - **MP3 and AAC without a gap.** This needs a decoder, to remove the silence at the ends of each track.
-- **A shorter silence at resume and skip.** Both start a new stream. Measured on 2026-12-27, from `Play`:
-  - A joined stream: the amp opens it after 0.2 to 0.3 s, and the sound starts after about 3.5 s. So about 3 s of the wait is in the amp.
-  - A new MP3 file, which the amp reads as fast as it wants: about 4.5 s. So more audio at the start probably does not help.
-  - An MP3 file after the pause of the amp: about 2.5 s. Play-Fi needs 2 to 3 s too, so it probably uses the same way.
-  - **First idea: use the pause of the amp for a joined stream too.** Keep the connection open, keep back at least 15 s of audio, and send it at once on resume. The one try with this gave no result, because the amp never started to play. After a long pause, or if the amp closed the connection, start a new stream as now.
-  - **Second idea: prepare the new stream during the pause.** Send `SetAVTransportURI` at once, and only `Play` on resume. This helps only if the amp reads the stream before `Play`.
-  - **Third idea: send more than 15 s at the start.** One constant to change, so it is quick to exclude.
+- **A shorter silence at resume and skip.** Both start a new stream, and the sound begins 3 to 4 s after `Play`. Almost all of that time is in the amp. Three ideas were tested on 2026-12-27, see `docs/SA2.md`:
+  - The pause of the amp for a joined stream saves 0.5 to 1 s. But the amp drops the audio that it has, so 14 s of music are missing. The player could send them again in the same stream. This makes the positions much harder to follow, so it is not built.
+  - `SetAVTransportURI` during the pause saves nothing, because the amp reads only after `Play`.
+  - More audio at the start saves nothing.
 - **Go on after a lost connection.** When the computer changes its Wi-Fi access point, the amp loses the stream. The player then shows `Stopped`, and the user must press play. It could go on by itself at the last place. But it must not do so after someone stopped the amp with another remote.
 - **Artwork in the desktop media controls.** A media widget wants the URL of an image. Cover art is on the "Not in v1" list, but the server may give a URL to pass on.
 - **Album art as ASCII art.** An idea in the brief. Cover art is on the "Not in v1" list.
