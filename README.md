@@ -4,12 +4,14 @@
 
 A small UPnP/DLNA controller for the terminal, written in Rust.
 
-The goal is to browse a media server, queue some albums, and play them on
-a network amplifier with no gap between tracks. UPnP has a command for
+It browses a media server, keeps a queue, and plays FLAC albums on a
+network amplifier with no gap between tracks. UPnP has a command for
 that, `SetNextAVTransportURI`, but some amplifiers accept it and then do
-nothing. So `dlna-ctl` will join the tracks itself and send them to the
-amplifier as one stream. It will always show whether the next track
-follows without a gap.
+nothing. So `dlna-ctl` joins the tracks itself, and sends them to the
+amplifier as one stream. It always shows whether the next track follows
+without a gap.
+
+<img src="docs/screenshot.png" width="640" alt="The terminal UI: the library on the left, the queue on the right, and the track that plays below">
 
 It is the companion to [dlna-rs](https://github.com/stuartnelson3/dlna-rs),
 a media server with the same approach: the bare minimum, security first,
@@ -17,8 +19,7 @@ a limited feature set.
 
 ## Status
 
-**Early development, but it works.** It browses a media server, keeps a
-queue, and plays FLAC albums without gaps. There is no release yet.
+**Early development, but it works.** There is no release yet.
 
 The target amplifier is an Argon Audio SA2. It does not play without gaps
 through `SetNextAVTransportURI`: it accepts the next track, and stops at
@@ -84,7 +85,7 @@ port = 8202          # the port for the amplifier, to allow in a firewall
 
 | Key | Action |
 |---|---|
-| `j` `k`, arrows, Home, End | Move |
+| `j` `k`, arrows, Home, End | Move. In a long list, End also loads the rest |
 | `[ctrl]+d` / `[ctrl]+u` | Move 10 rows down / up. Page Down and Page Up too |
 | `[enter]`, `l` | Open a container, add a track, or play from the queue |
 | `[backspace]`, `h` | Go up one level |
