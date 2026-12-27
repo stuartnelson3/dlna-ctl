@@ -80,7 +80,18 @@ Three runs with two tracks that run into each other. A person listened, and hear
 - It accepts FLAC frames with a variable block size, and a FLAC header with no length and no MD5 value.
 - A seek in run 1 worked. The amp asked for the rest of the file with a `Range` header, and played again after 5 s. Nobody checked that it was the exact position.
 
-Not tested: 24-bit/192 kHz, a stream longer than one minute, a pause, and a stream that the network slows down.
+Two runs with `stream_probe`, the code of this project. It sends 15 s ahead, closes its port when the amp plays, and answers with HTTP 1.0.
+
+| Run | Tracks | From `Play` to `PLAYING` | Result |
+|---|---|---|---|
+| 4 | Three, 6:22 in total | 4.9 s | A person heard both changes, and no gap. At the end, `PAUSED_PLAYBACK` and not `STOPPED` |
+| 5 | The last of these three, 0:33 | 7.8 s | `STOPPED` 1.8 s after the end |
+
+- **The amp keeps its connection after the port closes.** It played six more minutes over it.
+- **At the end, the position goes back to zero while the state is still `TRANSITIONING`.** `STOPPED` comes after that.
+- **The end of run 4 has no explanation yet.** The amp reported `TRANSITIONING` when the sound should end, and `PAUSED_PLAYBACK` 12 s later. Its position was then 6:10. That is about where the sound was when the server closed the connection. Run 5 had the same reply and the same closed port, so these alone are not the cause. Nobody paused the amp. The length of the stream is the next thing to test.
+
+Not tested: 24-bit/192 kHz, a whole album, a pause, and a stream that the network slows down.
 
 ### QPlay
 

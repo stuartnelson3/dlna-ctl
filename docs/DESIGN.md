@@ -187,7 +187,7 @@ The frontend removes and jumps by `EntryId`, not by index. The track can change 
 
 In `Following`, use the first rule that applies:
 
-1. **The state is `TRANSITIONING`.** Decide nothing.
+1. **The state is `TRANSITIONING`.** Decide nothing, and do not store the position. The SA2 reports zero just before `STOPPED`, and rule 3 needs the position from before that.
 2. **`TrackURI` is present and is not the URL of our stream.** Another app took over. Go to `Detached`.
 3. **The state is `STOPPED`.**
    - If the stream is complete and the last position was near its end, it ended. Start a stream with the next track. If there is none, go to `Idle`.
@@ -214,6 +214,10 @@ In the other phases:
 | Start limit | 20 s | Longest wait for the first `PLAYING`. The SA2 needed 3.8 to 9.5 s |
 
 The end of a joined stream comes from the samples that were sent. The end of a direct track comes from the amp, or from the DIDL if the amp reports none.
+
+## Open question
+
+Once, the SA2 ended a stream of six minutes with `PAUSED_PLAYBACK` and not with `STOPPED`. See `docs/SA2.md`. If this comes back in the M2 runs, rule 3 must also accept a pause as the end, when the stream is complete and all its audio had time to play.
 
 ## Traps
 

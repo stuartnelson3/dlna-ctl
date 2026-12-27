@@ -37,7 +37,8 @@ SERVER and RENDERER are description URLs. CONTAINER is the ID of an album.
   --pause-after S   pause when the stream is at this second
   --pause-for S     how long the pause is (default 30)
   --skip-after S    go to the next track when the stream is at this second
-  --no-stop         do not send Stop before the new stream of a skip";
+  --no-stop         do not send Stop before the new stream of a skip
+  --keep-port       leave the port open when the renderer plays";
 
 /// How long the renderer can take to start. The SA2 needs almost 10 seconds.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -61,6 +62,7 @@ struct Options {
     pause_for: Duration,
     skip_after: Option<Duration>,
     stop_before_skip: bool,
+    keep_port: bool,
 }
 
 fn parse_options(arguments: impl IntoIterator<Item = String>) -> Result<Options, String> {
@@ -78,6 +80,7 @@ fn parse_options(arguments: impl IntoIterator<Item = String>) -> Result<Options,
         pause_for: Duration::from_secs(30),
         skip_after: None,
         stop_before_skip: true,
+        keep_port: false,
     };
     while let Some(argument) = arguments.next() {
         let mut number = || {
@@ -89,6 +92,7 @@ fn parse_options(arguments: impl IntoIterator<Item = String>) -> Result<Options,
         match argument.as_str() {
             "--play" => options.play = true,
             "--no-stop" => options.stop_before_skip = false,
+            "--keep-port" => options.keep_port = true,
             "--first" => options.skip = from_one(number()?)?,
             "--count" => options.count = Some(from_one(number()?)? as usize + 1),
             "--start-at" => options.start_at = seconds(number()?),
@@ -353,11 +357,11 @@ impl Probe<'_> {
             // closed then, the second request of the SA2 would fail.
             let is_new = has_changed || play_sent.elapsed() >= SETTLE;
             if is_playing && is_new && stream.server.was_opened() {
-                stream.server.close_port();
-                log(format!(
-                    "PLAYING, {} ms after Play. The port is closed",
-                    play_sent.elapsed().as_millis()
-                ));
+                if !self.options.keep_port {
+                    stream.server.close_port();
+                }
+                let time = play_sent.elapsed().as_millis();
+                log(format!("PLAYING, {time} ms after Play"));
                 return Ok(());
             }
             sleep(POLL_INTERVAL).await;
@@ -385,12 +389,15 @@ impl Probe<'_> {
                     continue;
                 }
             };
-            if last_state != Some(state) {
-                log(format!("state: {state:?}"));
-                last_state = Some(state);
-            }
             let sent = stream.sent.get();
             let position = stream.progress.get().map(|progress| progress.position);
+            if last_state != Some(state) {
+                let position = position.map_or("?".to_string(), precise);
+                log(format!(
+                    "state: {state:?}. The last position was {position}"
+                ));
+                last_state = Some(state);
+            }
             if state == TransportState::Stopped {
                 log(format!(
                     "stopped. Last position {}, sent {}",
@@ -412,6 +419,10 @@ impl Probe<'_> {
                 // Debug output escapes control characters.
                 log(format!("another app uses the renderer: {uri:?}"));
                 return Err(ProbeError::TakenOver);
+            }
+            // The SA2 goes back to zero just before it reports `STOPPED`.
+            if state == TransportState::Transitioning {
+                continue;
             }
             let Some(position) = info.position else {
                 continue;
@@ -646,6 +657,8 @@ mod tests {
         let skip = options("s r c --skip-after 20 --no-stop").unwrap();
         assert_eq!(skip.skip_after, Some(Duration::from_secs(20)));
         assert!(!skip.stop_before_skip);
+        assert!(!skip.keep_port);
+        assert!(options("s r c --keep-port").unwrap().keep_port);
     }
 
     #[test]
