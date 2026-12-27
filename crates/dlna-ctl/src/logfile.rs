@@ -1,6 +1,6 @@
 //! The log. It goes only to a file, because the screen has no room for it.
 
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::Path;
 use std::time::Instant;
@@ -11,12 +11,7 @@ use log::LevelFilter;
 /// Adds to the file. `RUST_LOG` changes the level. Only the debug level has
 /// titles and addresses.
 pub fn start(path: &Path) -> io::Result<()> {
-    let mut options = OpenOptions::new();
-    options.create(true).append(true);
-    // The log can show what someone listens to.
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let file = options.open(path)?;
+    let file = open(path)?;
     let start = Instant::now();
     Builder::new()
         .filter_level(LevelFilter::Info)
@@ -29,6 +24,22 @@ pub fn start(path: &Path) -> io::Result<()> {
         })
         .init();
     Ok(())
+}
+
+fn open(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    // The log can show what someone listens to.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options.open(path)?;
+    // The mode above counts only for a new file.
+    #[cfg(unix)]
+    if file.metadata()?.is_file() {
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+        file.set_permissions(mode)?;
+    }
+    Ok(file)
 }
 
 /// One line for each record, and nothing that a terminal would act on.
@@ -44,6 +55,23 @@ mod tests {
     fn a_record_is_one_line_without_control_characters() {
         assert_eq!(clean("a\nb\u{1b}[2Jc\u{9b}d"), "a b [2Jc d");
         assert_eq!(clean("Sigur Rós"), "Sigur Rós");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_old_log_becomes_private() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("log");
+        std::fs::write(&path, "old\n").unwrap();
+        std::fs::set_permissions(&path, PermissionsExt::from_mode(0o644)).unwrap();
+        open(&path).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old\n");
+        // This is not a file, and its permissions are not ours to change.
+        assert!(open(Path::new("/dev/null")).is_ok());
     }
 
     #[cfg(unix)]
