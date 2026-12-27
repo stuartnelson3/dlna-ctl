@@ -50,9 +50,9 @@ Each step is at least one commit with its tests.
 - [x] **ContentDirectory `Browse`.** One page. DIDL containers and items, with IDs kept byte for byte. Tests: DIDL escaped twice, a title with `&`, `<` and quotes, an unplayable URL
 - [x] **Resource attributes.** `duration`, `sampleFrequency` and `bitsPerSample` as optional values. Tests: 24-bit/192 kHz, MP3 without a bit depth, no attributes, zero, text, a number too large for the type
 - [x] **File type and bitrate.** The type comes from the MIME type in `protocolInfo`, as a fixed list. `bitrate` is in bytes per second in UPnP, so convert it to bits. A server that sends bits by mistake shows a value eight times too high
-- [ ] **DIDL builder** for the metadata that goes to the amp. `protocolInfo` stays unchanged
-- [ ] **AVTransport.** `SetAVTransportURI`, `SetNextAVTransportURI`, `Play`, `Stop`, `Seek`, `GetTransportInfo`, `GetPositionInfo`, `GetMediaInfo` (the source of `NextURI`)
-- [ ] **ConnectionManager.** `GetProtocolInfo` only
+- [x] **DIDL builder** for the metadata that goes to the amp. `protocolInfo` stays unchanged
+- [x] **AVTransport.** `SetAVTransportURI`, `SetNextAVTransportURI`, `Play`, `Pause`, `Stop`, `Seek`, `GetTransportInfo`, `GetPositionInfo`, `GetMediaInfo` (the source of `NextURI`)
+- [x] **ConnectionManager.** `GetProtocolInfo` only
 - [ ] **`examples/gapless_probe.rs`**
 
 ### The probe

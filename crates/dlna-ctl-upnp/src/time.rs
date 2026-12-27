@@ -19,6 +19,25 @@ pub(crate) fn parse(text: &str) -> Option<Duration> {
     Some(Duration::new(seconds, nanoseconds(fraction)?))
 }
 
+/// Writes `H:MM:SS.mmm`, the form for the duration of a file.
+pub(crate) fn with_milliseconds(time: Duration) -> String {
+    let (hours, minutes, seconds) = split(time);
+    let milliseconds = time.subsec_millis();
+    format!("{hours}:{minutes:02}:{seconds:02}.{milliseconds:03}")
+}
+
+/// Writes `HH:MM:SS`, the form for a seek. A fraction is optional in UPnP, and
+/// an amp can reject one, so it is cut off.
+pub(crate) fn whole_seconds(time: Duration) -> String {
+    let (hours, minutes, seconds) = split(time);
+    format!("{hours:02}:{minutes:02}:{seconds:02}")
+}
+
+fn split(time: Duration) -> (u64, u64, u64) {
+    let seconds = time.as_secs();
+    (seconds / 3600, seconds / 60 % 60, seconds % 60)
+}
+
 /// Digits only. `u32::from_str` also accepts a leading `+`.
 pub(crate) fn number(text: &str) -> Option<u32> {
     let is_number = text.bytes().all(|byte| byte.is_ascii_digit());
@@ -90,6 +109,21 @@ mod tests {
             "0:00:01.1/x",
         ] {
             assert_eq!(parse(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn times_are_written() {
+        for (milliseconds, precise, whole) in [
+            (0, "0:00:00.000", "00:00:00"),
+            (249_533, "0:04:09.533", "00:04:09"),
+            (3_599_999, "0:59:59.999", "00:59:59"),
+            (442_805_007, "123:00:05.007", "123:00:05"),
+        ] {
+            let time = Duration::from_millis(milliseconds);
+            assert_eq!(with_milliseconds(time), precise);
+            assert_eq!(whole_seconds(time), whole);
+            assert_eq!(parse(precise), Some(time));
         }
     }
 

@@ -17,8 +17,9 @@ a limited feature set.
 ## Status
 
 **Early development. It does not play anything yet.** The protocol code
-is in progress: it can find the devices on the network and browse the
-library of a media server. The part that plays comes next. The first real milestone is a
+is in progress. It can find the devices on the network and browse the
+library of a media server. It also has the playback commands, but they are
+tested only against a fake device so far. The first real milestone is a
 probe that tests whether the target amplifier, an Argon Audio SA2, plays
 without gaps over UPnP. The rest of the project depends on that result.
 See [`docs/PLAN.md`](docs/PLAN.md) for the milestones.

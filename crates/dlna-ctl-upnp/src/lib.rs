@@ -8,11 +8,14 @@
 #![warn(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
 pub mod address;
+pub mod av_transport;
+pub mod connection_manager;
 pub mod content_directory;
 pub mod description;
 pub mod didl;
 pub mod discovery;
 pub mod http;
+pub mod metadata;
 pub mod service;
 pub mod soap;
 pub mod source_format;

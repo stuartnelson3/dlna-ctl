@@ -29,10 +29,10 @@ The config file and the command line are trusted. The person who runs the progra
 | Oversized or slow replies | See "Limits" | M1 | done: tests in `http.rs` and `discovery.rs` |
 | Endless container | See "Limits". Stop at an empty page, whatever `TotalMatches` says | M2 | planned |
 | XML attacks | Reject any `DOCTYPE`. Resolve only the five predefined entities and character references. No recursion on nesting depth. No comparison of each attribute with all others | M1 | done: tests in `xml.rs` |
-| Terminal escape codes | See "Display text" | M1 | done: tests in `text.rs`, `soap.rs`, `description.rs` and `didl.rs`. `Sink`: planned |
-| SOAP or DIDL injection | One builder function escapes every value. No hand-made XML anywhere else. Never forward the server's DIDL to the amp | M1 | SOAP done: tests in `soap.rs`. DIDL: planned |
-| Panic on bad input | Parsers return `Result`. No `unwrap`, `expect` or unchecked indexing on network data. Clippy enforces this in `dlna-ctl-upnp` | M1 | lint done, parsers planned |
-| Bad numbers | Checked parsing for position, duration, volume, counts and source format. No arithmetic that can overflow | M1 | done for DIDL and times: tests in `didl.rs` and `time.rs`. Position and volume: planned |
+| Terminal escape codes | See "Display text" | M1 | done: tests in `text.rs`, `soap.rs`, `description.rs`, `didl.rs` and `connection_manager.rs` |
+| SOAP or DIDL injection | One function builds all SOAP and one builds all DIDL. Each escapes every text value. No other code writes XML. Never forward the server's DIDL to the amp | M1 | done: tests in `soap.rs`, `metadata.rs` and `av_transport.rs` |
+| Panic on bad input | Parsers return `Result`. No `unwrap`, `expect` or unchecked indexing on network data. Clippy enforces this in `dlna-ctl-upnp` | M1 | done for each parser so far: the lint, and tests of bad input in each module. `SCPD`: planned |
+| Bad numbers | Checked parsing for position, duration, volume, counts and source format. No arithmetic that can overflow | M1 | done for DIDL, times and position: tests in `didl.rs`, `time.rs` and `av_transport.rs`. Volume: planned |
 | Volume change that nobody asked for | See "Volume" | M3 | planned |
 | Another device takes the place of a pinned one | If a pinned device does not answer, show an error. Never fall back to discovery | M3 | planned |
 | Private data in logs | Log only to `--log-file`. Log titles and addresses only at debug level. Remove control characters from logged text | M4 | planned |
