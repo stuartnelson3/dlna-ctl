@@ -123,7 +123,7 @@ The last frame of the first track had 12 samples. The amp played on into the nex
 
 - **A start at 5:00 in a 24-bit/192 kHz track** took 4.1 s from `Play` to `PLAYING`. That is a normal start. The search in the file took 0.25 s of it.
 - **After a forced kill of the probe, the amp played on for 14.5 s.** Then it reported `TRANSITIONING`, and `STOPPED` 1.5 s later. The probe had sent 15 s ahead.
-- **Once, the UPnP service stopped just after a normal `Stop`.** A joined stream had played for 6 s. The amp accepted the `Stop` and the player closed the stream. The next request, 0.9 s later, got "connection refused". The service came back after 11 to 18 s with another port. It had no track, and a volume of 40. It was 12 before, but a person can have changed it in the meantime. Many other stops were normal. The cause is not known.
+- **Once, the UPnP service stopped just after a normal `Stop`.** A joined stream had played for 6 s. The amp accepted the `Stop` and the player closed the stream. The next request, 0.9 s later, got "connection refused". The service came back after 11 to 18 s with another port. It had no track. **The volume was 40 in place of 12**, and 22 some minutes later. Nobody touched the amp. Many other stops were normal. The cause is not known.
 - **After a lost connection, the amp can refuse the next stream for a time.** The computer changed its Wi-Fi access point 5 s after `Play`, and could not reach the amp for about 20 s. The next try was 100 s later. The amp accepted `Play`, went to `TRANSITIONING`, and to `STOPPED` after 5 s. It never opened the stream. Another 85 s later, the same command worked. Nobody changed anything in between. The cause is not known. The amp may still have waited for the lost connection.
 
 ### QPlay

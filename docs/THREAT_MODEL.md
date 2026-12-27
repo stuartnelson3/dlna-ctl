@@ -118,7 +118,8 @@ Titles, artists, albums, device names, fault descriptions and the amp's `Sink` v
 
 The amp drives speakers directly. A wrong value can hurt ears and damage speakers.
 
-- Only a key press in the program causes a volume write. The media controls of the desktop have no volume. Start, connect, reconnect and track change never do.
+- Three things cause a volume write: a key press in the program, the start, and an outage. A track change never does. The media controls of the desktop have no volume.
+- The start sets `start_volume`, 20 by default. After an outage, the volume can only go down, to the value from before. Nothing plays before this is done.
 - One press is one step of 2. Presses made while a change is in flight are ignored.
 - The program reads the volume first. If the read fails, it does not write.
 - The value stays inside the amp's range and under `max_volume`.

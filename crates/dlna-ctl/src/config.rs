@@ -85,6 +85,7 @@ mod tests {
             timeout = "5s"
             [player]
             max_volume = 60
+            start_volume = 10
             [stream]
             port = 8202
             "#,
@@ -94,14 +95,15 @@ mod tests {
         assert_eq!(settings.renderer.unwrap().port(), 49152);
         assert_eq!(settings.finder.interface.as_deref(), Some("eth0"));
         assert_eq!(settings.finder.duration, Duration::from_secs(5));
-        assert_eq!(settings.max_volume, Some(60));
+        assert_eq!(settings.volume.max, Some(60));
+        assert_eq!(settings.volume.start, Some(10));
         assert_eq!(settings.stream_port, Some(8202));
     }
 
     #[test]
     fn every_key_is_optional() {
         let settings = load_text("").unwrap();
-        assert_eq!((settings.server, settings.max_volume), (None, None));
+        assert_eq!((settings.server, settings.volume.max), (None, None));
     }
 
     #[test]

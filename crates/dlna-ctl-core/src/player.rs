@@ -334,6 +334,24 @@ enum Link {
     Offline { retry_at: Duration, delay: Duration },
 }
 
+/// The wishes of the user for the volume.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct VolumeRules {
+    /// The volume at the start of the program.
+    pub start: Option<u16>,
+    /// A limit below the one of the amp.
+    pub max: Option<u16>,
+}
+
+/// What the volume must be before anything plays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VolumeCheck {
+    /// At the start of the program.
+    Exactly(u16),
+    /// After an outage. The SA2 can come back with another volume.
+    AtMost(u16),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum VolumeChange {
     Up,
@@ -368,8 +386,10 @@ pub struct PlayerState {
     requests: u64,
     poll_at: Duration,
     pub(crate) volume: Option<u16>,
-    max_volume: Option<u16>,
+    volume_rules: VolumeRules,
     volume_wanted: Option<VolumeChange>,
+    /// It waits until the amp has the right volume.
+    volume_check: Option<VolumeCheck>,
     read_volume_at: Duration,
     pub(crate) error: Option<PlayerError>,
     shutdown: Option<StopResult>,
@@ -389,8 +409,7 @@ pub fn step(mut state: PlayerState, now: Duration, input: Input) -> (PlayerState
 }
 
 impl PlayerState {
-    /// `max_volume` is a limit of the user, below the one of the amp.
-    pub fn new(max_volume: Option<u16>) -> Self {
+    pub fn new(volume_rules: VolumeRules) -> Self {
         Self {
             now: Duration::ZERO,
             queue: Queue::default(),
@@ -404,8 +423,9 @@ impl PlayerState {
             requests: 0,
             poll_at: Duration::ZERO,
             volume: None,
-            max_volume,
+            volume_rules,
             volume_wanted: None,
+            volume_check: volume_rules.start.map(VolumeCheck::Exactly),
             read_volume_at: Duration::ZERO,
             error: None,
             shutdown: None,
@@ -693,6 +713,7 @@ impl PlayerState {
         }
         self.shutdown = Some(StopResult::NothingToStop);
         self.volume_wanted = None;
+        self.volume_check = None;
         // A read changes nothing on the amp, so its result does not matter.
         self.in_flight.take_if(|flight| flight.request.is_read());
         // Nobody knows whether the amp got the last `Play` for a direct track.
@@ -736,6 +757,7 @@ impl PlayerState {
             AmpRequest::GetVolume => self.volume_read(result),
             AmpRequest::SetVolume(volume) => {
                 self.volume_wanted = None;
+                self.volume_check = None;
                 match result {
                     Err(AmpError::Fault(code)) => self.error = Some(PlayerError::Refused(code)),
                     _ => self.volume = Some(volume),
@@ -772,6 +794,10 @@ impl PlayerState {
             delay,
         };
         self.volume_wanted = None;
+        // Someone can also make it louder by hand in the meantime. That is
+        // the safe mistake.
+        let last = self.volume.or(self.volume_rules.start);
+        self.volume_check = self.volume_check.or_else(|| last.map(VolumeCheck::AtMost));
         match &mut self.phase {
             Phase::Following(following) => {
                 following.pause_wanted = None;
@@ -856,6 +882,17 @@ impl PlayerState {
             _ => (None, None),
         };
         self.volume = volume;
+        let max = self.volume_rules.max;
+        if let Some(check) = self.volume_check {
+            self.volume_wanted = volume
+                .zip(range)
+                .and_then(|(volume, range)| checked_volume(check, volume, range, max))
+                .map(VolumeChange::To);
+            if self.volume_wanted.is_none() {
+                self.volume_check = None;
+            }
+            return;
+        }
         let Some(change) = self.volume_wanted.take() else {
             return;
         };
@@ -863,8 +900,7 @@ impl PlayerState {
             self.error = Some(PlayerError::VolumeUnknown);
             return;
         };
-        self.volume_wanted =
-            changed_volume(change, volume, range, self.max_volume).map(VolumeChange::To);
+        self.volume_wanted = changed_volume(change, volume, range, max).map(VolumeChange::To);
     }
 
     /// The start failed. Nothing must play later by surprise.
@@ -1157,6 +1193,14 @@ impl PlayerState {
             let halt = halt.clone();
             self.phase = halt.phase();
         }
+        // Before any sound.
+        let needs_check = self.volume_check.is_some() && self.shutdown.is_none();
+        if needs_check && !self.is_offline() {
+            return Some(self.request(match self.volume_wanted {
+                Some(VolumeChange::To(volume)) => AmpRequest::SetVolume(volume),
+                _ => AmpRequest::GetVolume,
+            }));
+        }
         // While the amp is offline and after a quit, nothing below is wanted.
         if let Phase::Starting(starting) = &mut self.phase {
             // The old music can stop at once.
@@ -1258,6 +1302,21 @@ fn next_to_send(stream: &Stream, playing: usize, queue: &Queue) -> Option<Entry>
     };
     let entry = queue.get(next)?;
     entry.track.is_flac().then(|| entry.clone())
+}
+
+/// The volume that the check asks for, or `None` if the amp has it.
+fn checked_volume(
+    check: VolumeCheck,
+    volume: u16,
+    range: VolumeRange,
+    max_volume: Option<u16>,
+) -> Option<u16> {
+    let limit = max_volume.map_or(range.max, |max| max.min(range.max));
+    let new = match check {
+        VolumeCheck::Exactly(start) => start.min(limit).max(range.min),
+        VolumeCheck::AtMost(last) => volume.min(last.max(range.min)),
+    };
+    (new != volume).then_some(new)
 }
 
 /// The new volume, or `None` if there is nothing to change.

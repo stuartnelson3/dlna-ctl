@@ -327,6 +327,9 @@ The amp drives speakers directly, so a wrong value is loud.
 - The amp's own range comes from its service description. If there is none, there is no write.
 - The player also reads the volume every ten seconds, because someone can change it at the amp.
 - If the read fails, there is no write. A failed write is not sent again.
+- **At the start of the program**, the player sets the volume to `start_volume`, which is 20 if the user says nothing. It is never above `max_volume`.
+- **After an outage**, the player reads the volume. If it is louder than before, the player sets the old one. The SA2 came back with 40 in place of 12, see `docs/SA2.md`. A person can also make it louder during the outage, and then this undoes it.
+- Both come before each other request, except for `Stop`. So nothing plays at a wrong volume. A renderer without a volume plays as usual.
 
 ## What the snapshot says about the next track
 
@@ -385,7 +388,8 @@ The random tests of `step` check these invariants:
 - The cursor is valid.
 - At most one request to the amp is in flight.
 - At a change to the wanted track inside a stream, `step` sends nothing to the amp.
-- Each volume write follows one key press.
+- Each volume write has one reason: a key press, the start, or an outage.
+- After a start and after an outage, `Play` comes only after a look at the volume.
 - While `Detached`, only a user action causes an effect other than a poll.
 - The port is open only in `Starting`.
 - There is no stream in `Idle`, `Stopped` and `Detached`.

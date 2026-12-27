@@ -7,10 +7,13 @@ use dlna_ctl_upnp::address::{AddressPolicy, HttpUrl, UrlError};
 use serde::Deserialize;
 
 use crate::devices::Finder;
+use crate::player::VolumeRules;
 
 const DEFAULT_SEARCH: Duration = Duration::from_secs(3);
 /// A search takes all of its time, so more than this is a mistake.
 const MAX_SEARCH: u64 = 60;
+/// Quiet on the SA2, which can start with 40.
+const START_VOLUME: u16 = 20;
 
 /// The settings as the user writes them. Each one is optional.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -44,6 +47,8 @@ pub struct DiscoveryConfig {
 pub struct PlayerConfig {
     /// A key press never makes the amp louder than this.
     pub max_volume: Option<u16>,
+    /// The volume at the start of the program.
+    pub start_volume: Option<u16>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -60,7 +65,7 @@ pub struct Settings {
     pub server: Option<HttpUrl>,
     pub renderer: Option<HttpUrl>,
     pub finder: Finder,
-    pub max_volume: Option<u16>,
+    pub volume: VolumeRules,
     pub stream_port: Option<u16>,
 }
 
@@ -97,7 +102,10 @@ impl Config {
                 duration,
                 policy,
             },
-            max_volume: self.player.max_volume,
+            volume: VolumeRules {
+                start: Some(self.player.start_volume.unwrap_or(START_VOLUME)),
+                max: self.player.max_volume,
+            },
             stream_port: self.stream.port,
         })
     }
@@ -123,7 +131,10 @@ mod tests {
         let settings = check(&Config::default()).unwrap();
         assert_eq!((settings.server, settings.renderer), (None, None));
         assert_eq!(settings.finder.duration, seconds("3s").unwrap());
-        assert_eq!(settings.max_volume, None);
+        assert_eq!(
+            (settings.volume.start, settings.volume.max),
+            (Some(20), None)
+        );
     }
 
     #[test]

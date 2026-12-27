@@ -44,8 +44,11 @@ struct Checker {
     state: PlayerState,
     now: Duration,
     pending: Option<(u64, AmpRequest)>,
-    presses: usize,
+    /// The reasons for a new volume: a key press, a start or an outage.
+    volume_reasons: usize,
     volume_writes: usize,
+    /// Whether the player looked at the volume since the last outage.
+    knows_volume: bool,
     is_port_open: bool,
     has_stream: bool,
     stops_after_shutdown: usize,
@@ -56,11 +59,15 @@ struct Checker {
 impl Checker {
     fn new() -> Self {
         Self {
-            state: PlayerState::new(Some(60)),
+            state: PlayerState::new(VolumeRules {
+                start: Some(20),
+                max: Some(60),
+            }),
             now: Duration::ZERO,
             pending: None,
-            presses: 0,
+            volume_reasons: 1,
             volume_writes: 0,
+            knows_volume: false,
             is_port_open: false,
             has_stream: false,
             stops_after_shutdown: 0,
@@ -90,7 +97,7 @@ impl Checker {
             _ => Command::Add(vec![flac("a"), mp3("b"), flac("c")]),
         };
         if matches!(command, Command::VolumeUp | Command::VolumeDown) {
-            self.presses += 1;
+            self.volume_reasons += 1;
         }
         self.send(Input::Command(command), true);
     }
@@ -126,6 +133,10 @@ impl Checker {
             }),
             _ => Ok(Reply::Accepted),
         };
+        if result == Err(AmpError::NoReply) {
+            self.volume_reasons += 1;
+            self.knows_volume = false;
+        }
         self.send(Input::Done(number, result), false);
     }
 
@@ -188,8 +199,11 @@ impl Checker {
                         assert_eq!(request, AmpRequest::Stop);
                         self.stops_after_shutdown += 1;
                     }
-                    if let AmpRequest::SetVolume(_) = request {
-                        self.volume_writes += 1;
+                    match request {
+                        AmpRequest::SetVolume(_) => self.volume_writes += 1,
+                        AmpRequest::GetVolume => self.knows_volume = true,
+                        AmpRequest::Play => assert!(self.knows_volume),
+                        _ => {}
                     }
                     let before = self.pending.replace((number, request));
                     assert_eq!(before, None, "two requests at once");
@@ -211,7 +225,7 @@ impl Checker {
                 Effect::Finished(_) => self.is_finished = true,
             }
         }
-        assert!(self.volume_writes <= self.presses);
+        assert!(self.volume_writes <= self.volume_reasons);
         assert!(self.stops_after_shutdown <= 1);
         let state = &self.state;
         let is_quiet = matches!(

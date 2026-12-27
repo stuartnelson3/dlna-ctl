@@ -26,7 +26,7 @@ pub(crate) struct Sim {
 impl Sim {
     pub(crate) fn new(tracks: Vec<Track>) -> Self {
         let mut sim = Self {
-            state: PlayerState::new(None),
+            state: PlayerState::new(VolumeRules::default()),
             now: Duration::ZERO,
         };
         // The first poll and the first look at the volume.
@@ -1193,7 +1193,7 @@ fn a_quit_stops_a_direct_track_whose_play_got_lost() {
 
 fn volume_after(start: Option<u16>, command: Command, max_volume: Option<u16>) -> Option<u16> {
     let mut sim = Sim::new(vec![]);
-    sim.state.max_volume = max_volume;
+    sim.state.volume_rules.max = max_volume;
     assert_eq!(sim.requests_of(command), ["GetVolume"]);
     match sim.volume(start).as_slice() {
         [Effect::Request(_, AmpRequest::SetVolume(volume))] => Some(*volume),
@@ -1224,6 +1224,79 @@ fn a_key_press_is_one_step_of_volume() {
         volume_after(Some(80), Command::VolumeDown, Some(60)),
         Some(78)
     );
+}
+
+/// What a new player asks for first, if the amp has this volume.
+fn first_volume(volume: Option<u16>, rules: VolumeRules) -> Option<u16> {
+    let mut sim = Sim {
+        state: PlayerState::new(rules),
+        now: Duration::ZERO,
+    };
+    sim.command(Command::Add(tracks(1)));
+    // Not even a quick user hears the old volume.
+    sim.command(Command::Play);
+    assert_eq!(sim.in_flight(), Some(AmpRequest::GetVolume));
+    sim.volume(volume);
+    let Some(AmpRequest::SetVolume(new)) = sim.in_flight() else {
+        return None;
+    };
+    let effects = sim.accept();
+    assert_eq!(sim.opened_at(&effects).0, sim.entry(0).id);
+    Some(new)
+}
+
+#[test]
+fn a_start_sets_the_volume() {
+    let rules = |start, max| VolumeRules {
+        start: Some(start),
+        max,
+    };
+    assert_eq!(first_volume(Some(40), rules(20, None)), Some(20));
+    assert_eq!(first_volume(Some(12), rules(20, None)), Some(20));
+    assert_eq!(first_volume(Some(20), rules(20, None)), None);
+    assert_eq!(first_volume(Some(40), rules(20, Some(15))), Some(15));
+    assert_eq!(first_volume(Some(40), rules(500, None)), Some(100));
+    assert_eq!(first_volume(None, rules(20, None)), None);
+}
+
+#[test]
+fn an_amp_that_comes_back_louder_gets_its_old_volume() {
+    // From a real run on the SA2. Its UPnP service stopped, and came back with
+    // a volume of 40 in place of 12.
+    for (now, expected) in [(40, Some(12)), (12, None), (8, None)] {
+        let mut sim = Sim::joined(tracks(1));
+        sim.state.volume = Some(12);
+        sim.command(Command::Pause);
+        sim.accept();
+        sim.wait_for_poll();
+        sim.reply(NO_REPLY);
+        sim.now += seconds(2);
+        sim.send(Input::Tick);
+        // The volume comes before all other things.
+        assert_eq!(names(&sim.poll(Stopped, None, None)), ["GetVolume"]);
+        assert_eq!(sim.command(Command::Play), []);
+        let mut effects = sim.volume(Some(now));
+        if let Some(expected) = expected {
+            assert_eq!(sim.in_flight(), Some(AmpRequest::SetVolume(expected)));
+            effects = sim.accept();
+        }
+        assert_eq!(sim.opened_at(&effects).0, sim.entry(0).id);
+    }
+}
+
+#[test]
+fn a_volume_that_did_not_arrive_is_set_later() {
+    let mut sim = Sim::new(vec![]);
+    sim.state.volume = Some(12);
+    sim.wait_for_poll();
+    sim.reply(NO_REPLY);
+    for _ in 0..2 {
+        sim.wait_for_poll();
+        sim.poll(Stopped, None, None);
+        sim.volume(Some(40));
+        assert_eq!(sim.in_flight(), Some(AmpRequest::SetVolume(12)));
+        sim.reply(NO_REPLY);
+    }
 }
 
 #[test]

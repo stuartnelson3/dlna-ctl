@@ -74,6 +74,7 @@ interface = "eth0"   # if a VPN or a Docker bridge gets the traffic
 timeout = "3s"
 
 [player]
+start_volume = 20    # set at each start. This is the default
 max_volume = 60      # a key press never goes above this
 
 [stream]
@@ -101,6 +102,10 @@ port = 8202          # the port for the amplifier, to allow in a firewall
 
 A new stream needs 4 to 8 seconds on the SA2. So a skip, a seek and the
 end of a pause have a short silence.
+
+Each start sets the volume to 20, or to your `start_volume`. If the
+amplifier restarts and comes back louder, `dlna-ctl` sets the old volume
+before it plays anything.
 
 To find a problem, use `--log-file PATH`. Set `RUST_LOG=debug` for more.
 That log has titles and addresses, so look at it before you share it.

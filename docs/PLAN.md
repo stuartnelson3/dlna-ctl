@@ -210,7 +210,7 @@ Write the results to `docs/SA2.md`.
 - [x] Restore the terminal on exit, error and panic
 - [x] Stop the music on `q`, `SIGTERM`, `SIGINT` and `SIGHUP`. Say so if the amp did not confirm it
 
-**Exit criterion:** Stuart can find an album, play it without gaps, seek, change the volume and quit, without help. The music stops on quit and when the terminal closes.
+**Exit criterion:** A user can find an album, play it without gaps, seek, change the volume and quit, without help. The music stops on quit and when the terminal closes.
 
 ## M5: Finish
 

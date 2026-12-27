@@ -62,7 +62,7 @@ impl Controller {
             .build()?;
         let (messages, inbox) = mpsc::unbounded_channel();
         let (quit, quits) = oneshot::channel();
-        let state = PlayerState::new(settings.max_volume);
+        let state = PlayerState::new(settings.volume);
         let (driver, snapshots) = Driver::new(state, server, renderer, settings);
         let thread = std::thread::Builder::new()
             .name("player".to_string())
