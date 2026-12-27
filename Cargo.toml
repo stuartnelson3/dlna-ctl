@@ -19,7 +19,7 @@ if-addrs = "0.15.0"
 lexopt = "0.3.2"
 log = "0.4.28"
 proptest = { version = "1.7", default-features = false, features = ["std"] }
-quick-xml = "0.41.0"
+quick-xml = "0.43.0"
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
 serde = "1.0.228"
 socket2 = "0.6.5"
