@@ -53,7 +53,7 @@ Each step is at least one commit with its tests.
 - [x] **DIDL builder** for the metadata that goes to the amp. `protocolInfo` stays unchanged
 - [x] **AVTransport.** `SetAVTransportURI`, `SetNextAVTransportURI`, `Play`, `Pause`, `Stop`, `Seek`, `GetTransportInfo`, `GetPositionInfo`, `GetMediaInfo` (the source of `NextURI`)
 - [x] **ConnectionManager.** `GetProtocolInfo` only
-- [ ] **`examples/gapless_probe.rs`**
+- [x] **`examples/gapless_probe.rs`**
 
 ### The probe
 
@@ -66,6 +66,14 @@ It takes the two description URLs and a container ID, and then does this:
 5. Print a line with the time whenever the transport state, `TrackURI` or `NextURI` changes, and when the position goes backwards.
 
 A flag selects each variant: arm at once, no seek, and full, minimal or no metadata. The probe never changes the volume.
+
+Without `--play`, it does steps 1 and 2 and makes no sound. It refuses to start if the amp is in use. It sends `Stop` at the end, after an error and after Ctrl-C. `--extra-checks` clears the next track and loads a track in play, to answer the questions below.
+
+```
+cargo run --release -p dlna-ctl-upnp --example gapless_probe -- SERVER RENDERER CONTAINER --first 1
+```
+
+The times are in UTC. To see when the amp asks for track 2, run `sudo TZ=UTC tcpdump -n host AMP and tcp port SERVER_PORT` on the server.
 
 ### Run
 

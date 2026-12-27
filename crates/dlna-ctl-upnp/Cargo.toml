@@ -18,7 +18,12 @@ socket2.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "time"] }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["io-util", "rt"] }
+tokio = { workspace = true, features = ["io-util", "rt", "signal"] }
+
+# Cargo does not run the tests of an example without this.
+[[example]]
+name = "gapless_probe"
+test = true
 
 [lints]
 workspace = true

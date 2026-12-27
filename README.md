@@ -21,7 +21,8 @@ is in progress. It can find the devices on the network and browse the
 library of a media server. It also has the playback commands, but they are
 tested only against a fake device so far. The first real milestone is a
 probe that tests whether the target amplifier, an Argon Audio SA2, plays
-without gaps over UPnP. The rest of the project depends on that result.
+without gaps over UPnP. The probe is written, but it has not played on the
+amplifier yet. The rest of the project depends on that result.
 See [`docs/PLAN.md`](docs/PLAN.md) for the milestones.
 
 ## What it will do
