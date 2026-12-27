@@ -181,16 +181,16 @@ Write the results to `docs/SA2.md`.
 
 **Goal:** `step`, the driver, the controller API and the headless example.
 
-- [ ] Correct `docs/DESIGN.md` from the M2 runs first
+- [x] Correct `docs/DESIGN.md` from the M2 runs first
 - [x] Queue and cursor, segments and the place in a track
 - [x] `step`: `observe`, then `next_effect`
 - [x] Property tests and the `step` fuzz target
-- [ ] A fake server, and a fake renderer that gets the stream. Modes: normal, opens the URL twice, never opens it, stops in the middle, reports no position. Moved from M2, because the tests of the driver need them
-- [ ] Driver: runs effects, and returns exactly one result for each request
-- [ ] Feeder: gets, joins and sends the tracks, and asks `step` for the next one
-- [ ] Shutdown: stops the music and closes the port, within 2 seconds. Test it with a fake amp that never answers
-- [ ] Controller, snapshot with `SourceFormat`, config types
-- [ ] `examples/headless.rs`
+- [x] A fake server, and a fake renderer that gets the stream. Modes: normal, opens the URL twice, never opens it, stops in the middle, reports no position. Moved from M2, because the tests of the driver need them
+- [x] Driver: runs effects, and returns exactly one result for each request
+- [x] Feeder: gets, joins and sends the tracks, and asks `step` for the next one
+- [x] Shutdown: stops the music and closes the port, within 2 seconds. Test it with a fake amp that never answers
+- [x] Controller, snapshot with `SourceFormat`, config types
+- [x] `examples/headless.rs`
 
 **Exit criterion:** every case and every trap in `docs/DESIGN.md` has a test. The headless example plays an album on the SA2 without gaps.
 

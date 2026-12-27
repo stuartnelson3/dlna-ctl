@@ -17,15 +17,15 @@ a limited feature set.
 
 ## Status
 
-**Early development. It does not play anything yet.** The protocol code
-is in progress. It can find the devices on the network and browse the
-library of a media server, and send playback commands to an amplifier.
+**Early development. There is no user interface yet.** The library can
+browse a media server, keep a queue and play it. A test program without a
+user interface, [`headless.rs`](crates/dlna-ctl-core/examples/headless.rs),
+plays an album with it. The terminal program comes next.
 
 The target amplifier is an Argon Audio SA2. It does not play without gaps
 through `SetNextAVTransportURI`: it accepts the next track, and stops at
-the end of the current one. An experiment with one joined FLAC stream
-played without a gap. The parts for that stream now exist, and a test program
-uses them. See
+the end of the current one. So `dlna-ctl` joins the FLAC files of an album
+into one stream, and that plays without a gap. See
 [`docs/SA2.md`](docs/SA2.md) for what the amplifier does, and
 [`docs/PLAN.md`](docs/PLAN.md) for the milestones.
 

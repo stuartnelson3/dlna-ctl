@@ -1,0 +1,536 @@
+//! A fake media server and a fake renderer, on this computer.
+//!
+//! The renderer gets the audio like a real one, and plays it without sound, at
+//! the normal speed. It notes each frame that it gets.
+
+pub mod flac;
+
+use std::collections::HashMap;
+use std::io;
+use std::net::Ipv4Addr;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use dlna_ctl_upnp::address::{AddressPolicy, HttpUrl};
+use dlna_ctl_upnp::flac::FrameReader;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::runtime::Runtime;
+use tokio::task::JoinHandle;
+
+/// How much audio the renderer wants before it plays.
+const BUFFER: Duration = Duration::from_millis(500);
+/// How long the renderer needs before it asks for the audio.
+const START: Duration = Duration::from_millis(300);
+/// How long each file plays that is not FLAC.
+pub const OTHER_LENGTH: Duration = Duration::from_secs(2);
+
+/// How the renderer behaves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Normal,
+    /// It asks for each URL twice, and drops the first connection. At the end
+    /// of a joined stream, it does not say `STOPPED`. The SA2 does both.
+    LikeSa2,
+    NeverOpens,
+    NoPosition,
+    /// It does not answer `Stop`.
+    IgnoresStop,
+}
+
+/// Both devices. They end when this is dropped.
+pub struct Fakes {
+    pub server: HttpUrl,
+    pub renderer: HttpUrl,
+    pub amp: Amp,
+    _runtime: Runtime,
+}
+
+/// A track of the media server.
+#[derive(Clone)]
+pub struct File {
+    pub name: &'static str,
+    pub mime: &'static str,
+    pub bytes: Vec<u8>,
+    pub duration: Duration,
+    /// The server ends each connection at this byte.
+    pub breaks_at: Option<usize>,
+}
+
+impl Fakes {
+    /// The container `album` has these files.
+    pub fn start(files: Vec<File>, mode: Mode) -> Self {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let amp = Amp(Arc::new(Mutex::new(AmpState::new(mode))));
+        let (server, renderer) = runtime.block_on(async {
+            let library = Arc::new(files);
+            let server = serve(move |request| {
+                let reply = library_reply(&library, &request);
+                async move { Some(reply) }
+            })
+            .await;
+            let device = amp.clone();
+            let renderer = serve(move |request| {
+                let device = device.clone();
+                async move { device.reply(&request) }
+            })
+            .await;
+            (server, renderer)
+        });
+        Self {
+            server,
+            renderer,
+            amp,
+            _runtime: runtime,
+        }
+    }
+}
+
+struct Request {
+    target: String,
+    host: String,
+    range: Option<usize>,
+    body: String,
+}
+
+struct Reply {
+    head: String,
+    body: Vec<u8>,
+    /// Sends only this much of the body, and then closes.
+    breaks_at: Option<usize>,
+}
+
+fn ok(body: impl Into<Vec<u8>>) -> Reply {
+    Reply {
+        head: "HTTP/1.1 200 OK".to_string(),
+        body: body.into(),
+        breaks_at: None,
+    }
+}
+
+/// Opens a port, and answers each connection once. `None` is no answer.
+async fn serve<F, R>(answer: F) -> HttpUrl
+where
+    F: Fn(Request) -> R + Clone + Send + Sync + 'static,
+    R: Future<Output = Option<Reply>> + Send,
+{
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let answer = answer.clone();
+            tokio::spawn(async move {
+                let Ok(request) = read_request(&mut stream).await else {
+                    return;
+                };
+                let Some(reply) = answer(request).await else {
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                    return;
+                };
+                let head = format!(
+                    "{}\r\nContent-Length: {}\r\n\r\n",
+                    reply.head,
+                    reply.body.len()
+                );
+                let end = reply.breaks_at.unwrap_or(reply.body.len());
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(&reply.body[..end]).await;
+            });
+        }
+    });
+    let url = format!("http://127.0.0.1:{port}/description.xml");
+    HttpUrl::parse(&url, AddressPolicy::PrivateLanAndLoopback).unwrap()
+}
+
+async fn read_request(stream: &mut TcpStream) -> io::Result<Request> {
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        head.push(stream.read_u8().await?);
+    }
+    let head = String::from_utf8(head).unwrap();
+    let header = |name: &str| {
+        head.lines()
+            .filter_map(|line| line.split_once(':'))
+            .find(|(found, _)| found.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.trim().to_string())
+    };
+    let length = header("content-length").map_or(0, |length| length.parse().unwrap());
+    let mut body = vec![0; length];
+    stream.read_exact(&mut body).await?;
+    let range = header("range").map(|range| {
+        let range = range.strip_prefix("bytes=").unwrap();
+        range.split('-').next().unwrap().parse().unwrap()
+    });
+    Ok(Request {
+        target: head.split(' ').nth(1).unwrap().to_string(),
+        host: header("host").unwrap(),
+        range,
+        body: String::from_utf8(body).unwrap(),
+    })
+}
+
+fn description(name: &str, services: &[&str]) -> Reply {
+    let services: String = services
+        .iter()
+        .map(|service| {
+            format!(
+                "<service><serviceType>urn:schemas-upnp-org:service:{service}:1</serviceType>\
+                 <controlURL>/{service}</controlURL><SCPDURL>/{service}.xml</SCPDURL></service>"
+            )
+        })
+        .collect();
+    ok(format!(
+        "<root><device><friendlyName>{name}</friendlyName><modelName>Fake</modelName>\
+         <serviceList>{services}</serviceList></device></root>"
+    ))
+}
+
+fn soap(action: &str, arguments: &str) -> Reply {
+    ok(format!(
+        "<Envelope><Body><{action}Response>{arguments}</{action}Response></Body></Envelope>"
+    ))
+}
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// The text between the tags `name` in a request.
+fn argument(request: &Request, name: &str) -> String {
+    let (_, rest) = request.body.split_once(&format!("<{name}>")).unwrap();
+    let value = rest.split_once('<').unwrap().0;
+    value
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
+fn library_reply(files: &[File], request: &Request) -> Reply {
+    match request.target.as_str() {
+        "/description.xml" => description("Library", &["ContentDirectory"]),
+        "/ContentDirectory" => {
+            let start: usize = argument(request, "StartingIndex").parse().unwrap();
+            let all: Vec<String> = match argument(request, "ObjectID").as_str() {
+                "0" => vec!["<container id=\"album\"><title>Album</title></container>".into()],
+                "album" => files.iter().map(|file| item(file, &request.host)).collect(),
+                _ => vec![],
+            };
+            let list = all[start.min(all.len())..].concat();
+            let list = escape(&format!("<DIDL-Lite>{list}</DIDL-Lite>"));
+            let total = all.len();
+            let arguments = format!("<Result>{list}</Result><TotalMatches>{total}</TotalMatches>");
+            soap("Browse", &arguments)
+        }
+        path => {
+            let file = files.iter().find(|file| path == format!("/{}", file.name));
+            let Some(file) = file else {
+                return Reply {
+                    head: "HTTP/1.1 404 Not Found".to_string(),
+                    ..ok("")
+                };
+            };
+            let start = request.range.unwrap_or(0);
+            let total = file.bytes.len();
+            let head = match request.range {
+                Some(_) => format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{}/{total}",
+                    total - 1
+                ),
+                None => "HTTP/1.1 200 OK\r\nAccept-Ranges: bytes".to_string(),
+            };
+            Reply {
+                head,
+                body: file.bytes[start..].to_vec(),
+                breaks_at: file.breaks_at.map(|end| end.saturating_sub(start)),
+            }
+        }
+    }
+}
+
+fn item(file: &File, host: &str) -> String {
+    let File { name, mime, .. } = file;
+    let time = file.duration.as_millis();
+    format!(
+        "<item id=\"{name}\"><title>{name}</title>\
+         <res protocolInfo=\"http-get:*:{mime}:*\" duration=\"0:00:{:02}.{:03}\">\
+         http://{host}/{name}</res></item>",
+        time / 1000,
+        time % 1000
+    )
+}
+
+/// The renderer. A clone is the same device.
+#[derive(Clone)]
+pub struct Amp(Arc<Mutex<AmpState>>);
+
+pub struct AmpState {
+    mode: Mode,
+    uri: String,
+    state: &'static str,
+    /// When the sound began.
+    playing_since: Option<Instant>,
+    /// How much audio arrived.
+    received: Duration,
+    is_complete: bool,
+    paused_at: Option<Duration>,
+    pub volume: u16,
+    /// Each command, without the requests that only read.
+    pub commands: Vec<String>,
+    /// The number in each frame that arrived, for the last stream.
+    pub frames: Vec<u16>,
+    /// The sound had to wait for audio.
+    pub has_waited: bool,
+    /// How many times a stream or a file was asked for.
+    pub requests: HashMap<String, usize>,
+    player: Option<JoinHandle<()>>,
+}
+
+impl AmpState {
+    fn new(mode: Mode) -> Self {
+        Self {
+            mode,
+            uri: String::new(),
+            state: "STOPPED",
+            playing_since: None,
+            received: Duration::ZERO,
+            is_complete: false,
+            paused_at: None,
+            volume: 20,
+            commands: Vec::new(),
+            frames: Vec::new(),
+            has_waited: false,
+            requests: HashMap::new(),
+            player: None,
+        }
+    }
+
+    /// Whether the stream ended.
+    pub fn is_complete(&self) -> bool {
+        self.is_complete
+    }
+
+    fn position(&self) -> Duration {
+        if let Some(position) = self.paused_at {
+            return position;
+        }
+        self.playing_since
+            .map_or(Duration::ZERO, |since| since.elapsed().min(self.received))
+    }
+
+    /// Looks whether the sound ended.
+    fn update(&mut self) {
+        let is_at_end = self.state == "PLAYING"
+            && self.is_complete
+            && self
+                .playing_since
+                .is_some_and(|since| since.elapsed() >= self.received);
+        if is_at_end {
+            self.state = match self.mode {
+                Mode::LikeSa2 if !self.frames.is_empty() => "TRANSITIONING",
+                _ => "STOPPED",
+            };
+        }
+    }
+
+    fn halt(&mut self) {
+        if let Some(player) = self.player.take() {
+            player.abort();
+        }
+        self.state = "STOPPED";
+        self.playing_since = None;
+        self.paused_at = None;
+    }
+
+    fn receive(&mut self, audio: Duration) {
+        if self
+            .playing_since
+            .is_some_and(|since| since.elapsed() > self.received)
+        {
+            self.has_waited = true;
+        }
+        self.received += audio;
+        if self.playing_since.is_none() && self.received >= BUFFER {
+            self.start();
+        }
+    }
+
+    fn start(&mut self) {
+        self.playing_since = Some(Instant::now());
+        self.state = "PLAYING";
+    }
+}
+
+impl Amp {
+    pub fn lock(&self) -> MutexGuard<'_, AmpState> {
+        self.0.lock().unwrap()
+    }
+
+    /// Another app starts its music.
+    pub fn take_over(&self) {
+        let mut state = self.lock();
+        state.halt();
+        state.uri = "http://127.0.0.1/other".to_string();
+        state.state = "PLAYING";
+    }
+
+    fn reply(&self, request: &Request) -> Option<Reply> {
+        let (_, rest) = request.body.split_once("<u:").unwrap_or_default();
+        let action = rest.split([' ', '>']).next().unwrap_or_default();
+        let mut state = self.lock();
+        state.update();
+        let is_read = action.is_empty() || action.starts_with("Get");
+        if !is_read {
+            let value = match action {
+                "SetVolume" => format!(" {}", argument(request, "DesiredVolume")),
+                "Seek" => format!(" {}", argument(request, "Target")),
+                _ => String::new(),
+            };
+            state.commands.push(format!("{action}{value}"));
+        }
+        match action {
+            "" if request.target == "/description.xml" => {
+                let services = ["AVTransport", "RenderingControl"];
+                return Some(description("Amp", &services));
+            }
+            "" => {
+                return Some(ok(
+                    "<scpd><stateVariable><name>Volume</name><allowedValueRange>\
+                     <minimum>0</minimum><maximum>100</maximum></allowedValueRange>\
+                     </stateVariable></scpd>",
+                ));
+            }
+            "SetAVTransportURI" => {
+                state.halt();
+                state.uri = argument(request, "CurrentURI");
+                state.frames.clear();
+            }
+            "Play" if state.paused_at.is_some() => {
+                let position = state.paused_at.take().unwrap();
+                state.playing_since = Some(Instant::now() - position);
+                state.state = "PLAYING";
+            }
+            "Play" => {
+                state.halt();
+                state.state = "TRANSITIONING";
+                state.received = Duration::ZERO;
+                state.is_complete = false;
+                let amp = self.clone();
+                state.player = Some(tokio::spawn(async move { amp.play().await }));
+            }
+            "Pause" => {
+                state.paused_at = Some(state.position());
+                state.state = "PAUSED_PLAYBACK";
+            }
+            "Seek" => {
+                let target = argument(request, "Target");
+                let seconds = target.rsplit(':').next().unwrap().parse().unwrap();
+                let position = Duration::from_secs(seconds);
+                match &mut state.paused_at {
+                    Some(paused_at) => *paused_at = position,
+                    None => state.playing_since = Some(Instant::now() - position),
+                }
+            }
+            "Stop" if state.mode == Mode::IgnoresStop => return None,
+            "Stop" => state.halt(),
+            "SetVolume" => state.volume = argument(request, "DesiredVolume").parse().unwrap(),
+            "GetVolume" => {
+                let volume = state.volume;
+                let volume = format!("<CurrentVolume>{volume}</CurrentVolume>");
+                return Some(soap(action, &volume));
+            }
+            "GetTransportInfo" => {
+                let state = state.state;
+                let state = format!("<CurrentTransportState>{state}</CurrentTransportState>");
+                return Some(soap(action, &state));
+            }
+            "GetPositionInfo" => {
+                let position = match state.mode {
+                    Mode::NoPosition => "NOT_IMPLEMENTED".to_string(),
+                    _ => format!("0:00:{:02}", state.position().as_secs()),
+                };
+                let uri = escape(&state.uri);
+                return Some(soap(
+                    action,
+                    &format!("<TrackURI>{uri}</TrackURI><RelTime>{position}</RelTime>"),
+                ));
+            }
+            other => panic!("{other} is not known"),
+        }
+        Some(soap(action, ""))
+    }
+
+    async fn play(self) {
+        let (mode, uri) = {
+            let state = self.lock();
+            (state.mode, state.uri.clone())
+        };
+        tokio::time::sleep(START).await;
+        let first = match mode {
+            Mode::NeverOpens => return,
+            Mode::LikeSa2 => Some(self.get(&uri).await.unwrap()),
+            _ => None,
+        };
+        let mut stream = self.get(&uri).await.unwrap();
+        drop(first);
+
+        let mut frames = FrameReader::new();
+        let mut buffer = vec![0; 16 * 1024];
+        let mut is_flac = true;
+        while let Ok(count) = stream.read(&mut buffer).await
+            && count > 0
+        {
+            frames.push(&buffer[..count]);
+            is_flac = is_flac && self.receive(&mut frames);
+        }
+        frames.end();
+        let is_flac = is_flac && self.receive(&mut frames);
+        let mut state = self.lock();
+        if !is_flac {
+            state.receive(OTHER_LENGTH);
+        }
+        state.is_complete = true;
+        if state.playing_since.is_none() {
+            state.start();
+        }
+    }
+
+    /// False if the audio is not FLAC.
+    fn receive(&self, frames: &mut FrameReader) -> bool {
+        loop {
+            match frames.next_frame() {
+                Ok(Some(frame)) => {
+                    let mut state = self.lock();
+                    state.frames.push(flac::number_in(frame.bytes()));
+                    state.receive(frame.format().duration(frame.samples().into()));
+                }
+                Ok(None) => return true,
+                Err(_) => return false,
+            }
+        }
+    }
+
+    /// Asks for a URL, and reads the head of the reply.
+    async fn get(&self, uri: &str) -> io::Result<TcpStream> {
+        *self.lock().requests.entry(uri.to_string()).or_default() += 1;
+        let (host, path) = uri
+            .strip_prefix("http://")
+            .unwrap()
+            .split_once('/')
+            .unwrap();
+        let mut stream = TcpStream::connect(host).await?;
+        let request = format!("GET /{path} HTTP/1.1\r\nHost: {host}\r\n\r\n");
+        stream.write_all(request.as_bytes()).await?;
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(stream.read_u8().await?);
+        }
+        assert!(head.starts_with(b"HTTP/1.0 200") || head.starts_with(b"HTTP/1.1 200"));
+        Ok(stream)
+    }
+}

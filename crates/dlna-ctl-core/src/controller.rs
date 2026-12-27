@@ -1,0 +1,137 @@
+//! What a frontend uses: commands go in, snapshots come out.
+//!
+//! The player runs on its own thread. A [`Handle`] is cheap to clone, and
+//! several frontends can use one player at the same time, for example a
+//! terminal and the media controls of a desktop.
+
+use std::io;
+use std::sync::Arc;
+use std::sync::mpsc as blocking;
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use dlna_ctl_upnp::address::HttpUrl;
+use dlna_ctl_upnp::content_directory::Page;
+use dlna_ctl_upnp::didl::ObjectId;
+use tokio::sync::{mpsc, oneshot, watch};
+
+use crate::config::Settings;
+use crate::driver::{Driver, Message};
+use crate::library::LibraryError;
+use crate::player::{Command, PlayerState, StopResult};
+use crate::snapshot::Snapshot;
+
+/// The longest time that [`Controller::shutdown`] takes.
+const SHUTDOWN_LIMIT: Duration = Duration::from_secs(2);
+
+/// Owns the player. Only the frontend that started it needs this.
+///
+/// To drop it ends the thread and sends nothing. The amp then plays on for
+/// about 15 seconds. Call [`shutdown`](Self::shutdown) to stop the music.
+#[derive(Debug)]
+pub struct Controller {
+    handle: Handle,
+    /// To drop this ends the thread.
+    quit: oneshot::Sender<blocking::Sender<StopResult>>,
+    thread: JoinHandle<()>,
+}
+
+/// Talks to the player, from any thread. No method blocks.
+#[derive(Debug, Clone)]
+pub struct Handle {
+    messages: mpsc::UnboundedSender<Message>,
+    snapshots: watch::Receiver<Arc<Snapshot>>,
+}
+
+/// What to do with the tracks of a container.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AddMode {
+    /// Put them at the end of the queue. This does not start the music.
+    Append,
+    /// Put them in the place of the queue, and play them.
+    Replace,
+}
+
+impl Controller {
+    /// Starts the player for these two devices. They do not need to answer
+    /// yet. `settings` gives everything else.
+    pub fn spawn(server: HttpUrl, renderer: HttpUrl, settings: &Settings) -> io::Result<Self> {
+        // The runtime starts here, so that a failure reaches the caller.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let (messages, inbox) = mpsc::unbounded_channel();
+        let (quit, quits) = oneshot::channel();
+        let state = PlayerState::new(settings.max_volume);
+        let (driver, snapshots) = Driver::new(state, server, renderer, settings);
+        let thread = std::thread::Builder::new()
+            .name("player".to_string())
+            .spawn(move || runtime.block_on(driver.run(inbox, quits)))?;
+        Ok(Self {
+            handle: Handle {
+                messages,
+                snapshots,
+            },
+            quit,
+            thread,
+        })
+    }
+
+    pub fn handle(&self) -> Handle {
+        self.handle.clone()
+    }
+
+    /// Stops the music, closes the stream and ends the thread. This blocks for
+    /// at most two seconds.
+    pub fn shutdown(self) -> StopResult {
+        let (reply, result) = blocking::channel();
+        if self.quit.send(reply).is_err() {
+            // The thread ended before, which only a fault can cause.
+            return StopResult::NotConfirmed;
+        }
+        let result = result.recv_timeout(SHUTDOWN_LIMIT);
+        if result.is_ok() {
+            // The thread has nothing left to do.
+            let _ = self.thread.join();
+        }
+        result.unwrap_or(StopResult::NotConfirmed)
+    }
+}
+
+impl Handle {
+    pub fn send(&self, command: Command) {
+        self.message(Message::Command(command));
+    }
+
+    /// Adds the tracks that are directly inside a container.
+    /// [`Snapshot::adding`] shows when it is done.
+    pub fn add_container(&self, container: ObjectId, mode: AddMode) {
+        self.message(Message::AddContainer(container, mode));
+    }
+
+    /// Everything about the player, now.
+    pub fn snapshot(&self) -> Arc<Snapshot> {
+        self.snapshots.borrow().clone()
+    }
+
+    /// Tells about each change. Poll it with `has_changed`, or await it.
+    pub fn subscribe(&self) -> watch::Receiver<Arc<Snapshot>> {
+        self.snapshots.clone()
+    }
+
+    /// Gets a page of a container. `start` is how many objects to pass over.
+    pub fn browse(
+        &self,
+        container: ObjectId,
+        start: u32,
+    ) -> oneshot::Receiver<Result<Page, LibraryError>> {
+        let (reply, page) = oneshot::channel();
+        self.message(Message::Browse(container, start, reply));
+        page
+    }
+
+    /// After the end of the thread, a message has no effect.
+    fn message(&self, message: Message) {
+        let _ = self.messages.send(message);
+    }
+}

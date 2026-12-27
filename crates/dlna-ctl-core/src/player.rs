@@ -12,6 +12,7 @@ use dlna_ctl_upnp::flac_track::FlacTrackError;
 use dlna_ctl_upnp::rendering_control::VolumeRange;
 use dlna_ctl_upnp::stream_server::OpenError;
 
+use crate::library::LibraryError;
 use crate::pacing::Progress;
 use crate::queue::{Entry, EntryId, Queue, Track};
 use crate::stream::{LastPosition, Place, Segment, Source, Stream, Unfit};
@@ -70,6 +71,8 @@ pub enum Input {
     Done(u64, Result<Reply, AmpError>),
     /// Something happened to the stream with this generation.
     Stream(u64, News),
+    /// Something else went wrong, and the user should know.
+    Problem(PlayerError),
     /// Stop the music, and accept no more commands.
     Shutdown,
 }
@@ -164,6 +167,20 @@ pub enum AmpRequest {
 }
 
 impl AmpRequest {
+    /// For the log.
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::SetUri(..) => "SetAVTransportURI",
+            Self::Play => "Play",
+            Self::Pause => "Pause",
+            Self::Stop => "Stop",
+            Self::Seek(_) => "Seek",
+            Self::GetVolume => "GetVolume",
+            Self::SetVolume(_) => "SetVolume",
+            Self::Poll => "poll",
+        }
+    }
+
     /// Whether it changes nothing on the amp.
     fn is_read(&self) -> bool {
         matches!(self, Self::Poll | Self::GetVolume)
@@ -200,6 +217,9 @@ pub enum PlayerError {
     /// The amp gives no volume or no range, so a change is not safe.
     VolumeUnknown,
     QueueFull,
+    /// A container has no track that the amp can play.
+    NothingToAdd,
+    Library(LibraryError),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -283,6 +303,11 @@ pub(crate) struct Following {
 }
 
 impl Following {
+    /// The number of the segment that plays.
+    pub(crate) fn segment(&self) -> usize {
+        self.segment
+    }
+
     /// The position in the current track.
     pub(crate) fn place(&self) -> Option<Place> {
         let position = self.last.reported?.position;
@@ -409,6 +434,7 @@ impl PlayerState {
                 self.news(news, effects);
             }
             Input::Stream(..) => {}
+            Input::Problem(error) => self.error = Some(error),
             Input::Shutdown => self.shut_down(),
         }
         self.check_start_limit();
@@ -836,7 +862,7 @@ impl PlayerState {
         };
         let is_playing = poll.state == TransportState::Playing;
         // Just after `Play`, the SA2 can still report `STOPPED`.
-        if is_playing || !matches!(self.phase, Phase::Starting(_)) {
+        if !matches!(self.phase, Phase::Starting(_)) {
             self.transport = Some(poll.state);
         }
         match &mut self.phase {
@@ -905,7 +931,7 @@ impl PlayerState {
             if following.stream.has_failed {
                 self.phase = Phase::Stopping(Halt::Stopped);
             } else {
-                self.next_track();
+                self.stream_ended();
             }
             return;
         }
@@ -934,6 +960,19 @@ impl PlayerState {
                 }
             }
             TransportState::Transitioning | TransportState::Other => {}
+        }
+    }
+
+    /// Every track of the stream played, also those that no poll saw.
+    fn stream_ended(&mut self) {
+        if let Phase::Following(following) = &self.phase
+            && let Some(end) = following.stream.end
+        {
+            self.moved_to(end);
+        }
+        // If the queue changed, `moved_to` already did this.
+        if let Phase::Following(_) = self.phase {
+            self.next_track();
         }
     }
 
@@ -1207,4 +1246,4 @@ fn changed_volume(
 #[cfg(any(test, fuzzing))]
 pub(crate) mod checker;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

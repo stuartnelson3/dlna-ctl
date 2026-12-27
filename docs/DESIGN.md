@@ -347,12 +347,19 @@ It describes the file on the server. The amp may resample, so no name and no tex
 | FLAC joiner | `dlna-ctl-upnp` | It reads untrusted bytes, and this crate has the lints and the fuzz targets for that |
 | Stream server | `dlna-ctl-upnp` | It uses `hyper`, and the core has no HTTP types |
 | Segments, `place_at`, the limit, `step` | `dlna-ctl-core` | These are playback decisions |
+| Feeder | `dlna-ctl-core` | It gets, joins and sends the tracks of one stream, and asks `step` for the next one |
+| Driver | `dlna-ctl-core` | It runs the effects of `step` on its own thread, and sends the results back. It decides nothing |
+| `Controller` and `Handle` | `dlna-ctl-core` | The controller starts and ends the player. A handle sends commands and reads snapshots |
+
+A `Handle` is cheap to clone. Several frontends can use one player at the same time, for example a terminal and the media controls of a desktop.
 
 ## Assumptions
 
 Each of these is a choice. Correct it here if it is wrong.
 
-- **The amp reports a position during a stream.** The SA2 does. Without it, the player cannot tell which track plays, and the snapshot says so.
+- **The amp reports a position during a stream.** The SA2 does. Without it, the player cannot tell which track plays, and the snapshot shows the first one of the stream.
+- **At the end of a stream, every track of it played.** No poll sees a last track that is shorter than the time between two polls.
+- **An amp needs a moment to start.** If the first poll after `Play` already says `PLAYING`, this can be the music before ours. `step` believes it after 3 s.
 - **A direct track with no known length:** `step` cannot tell an ended track from a stopped one, so it treats the stop as a user stop. The queue halts there. The brief forbids a guess.
 - **Someone stops the amp in the last 3 s of a stream:** `step` starts the next one.
 - **Previous** always goes to the previous track. On the first track, it restarts that track.

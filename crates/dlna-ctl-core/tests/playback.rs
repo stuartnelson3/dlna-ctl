@@ -1,0 +1,289 @@
+//! The whole player with a fake media server and a fake renderer.
+
+mod support;
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use dlna_ctl_core::config::Config;
+use dlna_ctl_core::controller::{AddMode, Controller, Handle};
+use dlna_ctl_core::player::{Command, PlayerError, StopResult};
+use dlna_ctl_core::snapshot::{GapReason, NextTrack, Playback, Snapshot};
+use dlna_ctl_upnp::address::AddressPolicy;
+use dlna_ctl_upnp::didl::{Object, ObjectId};
+use support::flac::{BLOCK, file, file_at, numbers, other};
+use support::{Fakes, File, Mode};
+
+struct Player {
+    fakes: Fakes,
+    controller: Option<Controller>,
+    handle: Handle,
+}
+
+impl Player {
+    fn new(files: Vec<File>, mode: Mode) -> Self {
+        let fakes = Fakes::start(files, mode);
+        let settings = Config::default()
+            .check(AddressPolicy::PrivateLanAndLoopback)
+            .unwrap();
+        let controller =
+            Controller::spawn(fakes.server.clone(), fakes.renderer.clone(), &settings).unwrap();
+        Self {
+            fakes,
+            handle: controller.handle(),
+            controller: Some(controller),
+        }
+    }
+
+    /// Plays all files, and waits for the first sound.
+    fn playing(files: Vec<File>, mode: Mode) -> Self {
+        let player = Self::new(files, mode);
+        player.play_album();
+        player.wait("the music", |now| now.playback == Playback::Playing);
+        player
+    }
+
+    fn play_album(&self) {
+        let album = ObjectId::new("album");
+        self.handle.add_container(album, AddMode::Replace);
+    }
+
+    fn wait(&self, what: &str, is_true: impl Fn(&Snapshot) -> bool) -> Arc<Snapshot> {
+        let start = Instant::now();
+        loop {
+            let snapshot = self.handle.snapshot();
+            if is_true(&snapshot) {
+                return snapshot;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "{what}: {:?} {:?} {:?}, the amp got {:?}",
+                snapshot.playback,
+                Self::title(&snapshot),
+                snapshot.error,
+                self.commands()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn title(snapshot: &Snapshot) -> &str {
+        let current = snapshot.current.as_ref();
+        current.map_or("", |current| current.entry.track.item.title.as_str())
+    }
+
+    fn frames(&self) -> Vec<u16> {
+        self.fakes.amp.lock().frames.clone()
+    }
+
+    fn commands(&self) -> Vec<String> {
+        self.fakes.amp.lock().commands.clone()
+    }
+
+    fn quit(&mut self) -> StopResult {
+        self.controller.take().unwrap().shutdown()
+    }
+}
+
+/// Three seconds of music in two short tracks.
+fn two_tracks() -> Vec<File> {
+    vec![file("one", 1, 20), file("two", 2, 15)]
+}
+
+fn plays_an_album(mode: Mode) {
+    let mut player = Player::playing(two_tracks(), mode);
+    if mode != Mode::NoPosition {
+        let now = player.wait("the second track", |now| Player::title(now) == "two");
+        assert_eq!(now.queue_index, Some(1));
+    }
+    player.wait("the end", |now| now.playback == Playback::Idle);
+    let expected: Vec<u16> = numbers(1, 20).chain(numbers(2, 15)).collect();
+    assert_eq!(player.frames(), expected);
+    assert!(!player.fakes.amp.lock().has_waited);
+    // Nothing goes to the amp at the change of the track.
+    let mut commands = player.commands();
+    commands.retain(|command| command != "Stop");
+    assert_eq!(commands, ["SetAVTransportURI", "Play"]);
+    // The `Stop` after a stream that never says `STOPPED` can still be on its
+    // way.
+    assert_ne!(player.quit(), StopResult::NotConfirmed);
+}
+
+#[test]
+fn an_album_plays_as_one_stream() {
+    plays_an_album(Mode::Normal);
+}
+
+#[test]
+fn an_album_plays_on_an_amp_like_the_sa2() {
+    plays_an_album(Mode::LikeSa2);
+}
+
+#[test]
+fn an_album_plays_on_an_amp_without_a_position() {
+    plays_an_album(Mode::NoPosition);
+}
+
+#[test]
+fn tracks_that_do_not_match_play_one_after_the_other() {
+    let files = vec![
+        file("one", 1, 20),
+        file_at("two", 2, 30, 96_000),
+        other("three"),
+        file("four", 4, 15),
+    ];
+    let mut player = Player::playing(files, Mode::LikeSa2);
+    player.wait("the reason of the gap", |now| {
+        now.next == NextTrack::Gap(GapReason::OtherFormat)
+    });
+    let now = player.wait("two", |now| Player::title(now) == "two");
+    assert_eq!(now.next, NextTrack::Gap(GapReason::NotFlac));
+    player.wait("three", |now| Player::title(now) == "three");
+    player.wait("four", |now| Player::title(now) == "four");
+    player.wait("the end", |now| now.playback == Playback::Idle);
+    assert_eq!(player.frames(), numbers(4, 15).collect::<Vec<_>>());
+    player.quit();
+}
+
+#[test]
+fn a_joined_stream_goes_on_after_a_pause() {
+    let mut player = Player::playing(vec![file("one", 1, 60)], Mode::LikeSa2);
+    player.wait("two seconds", |now| {
+        let position = now.current.as_ref().and_then(|track| track.position);
+        position.is_some_and(|position| position.reported >= Duration::from_secs(2))
+    });
+    player.handle.send(Command::TogglePause);
+    let now = player.wait("the pause", |now| now.playback == Playback::Paused);
+    let position = now.current.as_ref().unwrap().position.unwrap().reported;
+    std::thread::sleep(Duration::from_millis(500));
+    player.handle.send(Command::TogglePause);
+    player.wait("the music", |now| now.playback == Playback::Playing);
+    std::thread::sleep(Duration::from_millis(500));
+    // The stream starts with the next whole frame.
+    let first_frame = (position.as_millis() * 44_100).div_ceil(1000 * u128::from(BLOCK));
+    let first_frame = 0x0100 + u16::try_from(first_frame).unwrap();
+    assert_eq!(player.frames().first(), Some(&first_frame));
+    assert_eq!(player.quit(), StopResult::Stopped);
+}
+
+#[test]
+fn a_direct_track_uses_the_commands_of_the_amp() {
+    let mut player = Player::playing(vec![other("one")], Mode::Normal);
+    player.handle.send(Command::Pause);
+    player.wait("the pause", |now| now.playback == Playback::Paused);
+    player.handle.send(Command::SeekTo(Duration::from_secs(1)));
+    std::thread::sleep(Duration::from_millis(300));
+    player.handle.send(Command::Play);
+    player.wait("the music", |now| now.playback == Playback::Playing);
+    let commands = player.commands();
+    assert_eq!(
+        commands,
+        [
+            "SetAVTransportURI",
+            "Play",
+            "Pause",
+            "Seek 00:00:01",
+            "Play"
+        ]
+    );
+    assert_eq!(player.quit(), StopResult::Stopped);
+}
+
+#[test]
+fn a_skip_starts_a_new_stream() {
+    let files = vec![file("one", 1, 100), file("two", 2, 100)];
+    let mut player = Player::playing(files, Mode::LikeSa2);
+    player.handle.send(Command::Next);
+    player.wait("two", |now| {
+        Player::title(now) == "two" && now.playback == Playback::Playing
+    });
+    assert_eq!(player.frames().first(), Some(&0x0200));
+    assert_eq!(player.quit(), StopResult::Stopped);
+}
+
+#[test]
+fn an_amp_that_never_opens_the_stream_is_reported() {
+    let mut player = Player::new(two_tracks(), Mode::NeverOpens);
+    player.play_album();
+    let now = player.wait("the error", |now| now.error.is_some());
+    assert_eq!(now.error, Some(PlayerError::NeverOpened));
+    assert_eq!(now.playback, Playback::Stopped);
+    player.quit();
+}
+
+#[test]
+fn a_media_server_that_fails_stops_the_queue() {
+    let mut broken = file("one", 1, 30);
+    // The file breaks after 2 s of music.
+    broken.breaks_at = Some(broken.bytes.len() * 2 / 3);
+    let mut player = Player::playing(vec![broken, file("two", 2, 15)], Mode::LikeSa2);
+    let now = player.wait("the stop", |now| now.playback == Playback::Stopped);
+    assert!(matches!(now.error, Some(PlayerError::TrackFailed(..))));
+    assert_eq!(Player::title(&now), "one");
+    player.quit();
+}
+
+#[test]
+fn nothing_reaches_the_music_of_another_app() {
+    let mut player = Player::playing(vec![file("one", 1, 100)], Mode::Normal);
+    player.fakes.amp.take_over();
+    player.wait("the other app", |now| now.playback == Playback::OtherApp);
+    player.handle.send(Command::Pause);
+    player.handle.send(Command::Stop);
+    assert_eq!(player.quit(), StopResult::NothingToStop);
+    assert_eq!(player.commands(), ["SetAVTransportURI", "Play"]);
+}
+
+#[test]
+fn a_quit_does_not_wait_for_an_amp_that_is_silent() {
+    let mut player = Player::playing(vec![file("one", 1, 100)], Mode::IgnoresStop);
+    let start = Instant::now();
+    assert_eq!(player.quit(), StopResult::NotConfirmed);
+    assert!(start.elapsed() <= Duration::from_millis(2100));
+}
+
+#[test]
+fn a_dropped_controller_ends_the_stream_and_sends_nothing() {
+    let mut player = Player::playing(vec![file("one", 1, 100)], Mode::Normal);
+    drop(player.controller.take());
+    std::thread::sleep(Duration::from_millis(500));
+    // The amp has what was sent, and no more comes.
+    assert!(player.fakes.amp.lock().is_complete());
+    assert_eq!(player.commands(), ["SetAVTransportURI", "Play"]);
+}
+
+#[test]
+fn a_key_press_changes_the_volume_by_one_step() {
+    let mut player = Player::new(vec![], Mode::Normal);
+    player.wait("the volume", |now| now.volume == Some(20));
+    player.handle.send(Command::VolumeUp);
+    player.wait("the change", |now| now.volume == Some(22));
+    assert_eq!(player.commands(), ["SetVolume 22"]);
+    player.quit();
+}
+
+#[test]
+fn the_library_can_be_browsed() {
+    let mut player = Player::new(two_tracks(), Mode::Normal);
+    let browse = |id: &str| {
+        let page = player.handle.browse(ObjectId::new(id), 0);
+        page.blocking_recv().unwrap().unwrap().objects
+    };
+    assert!(matches!(browse("0").as_slice(), [Object::Container(_)]));
+    assert_eq!(browse("album").len(), 2);
+
+    let empty = ObjectId::new("empty");
+    player.handle.add_container(empty, AddMode::Append);
+    assert_eq!(player.handle.snapshot().queue.len(), 0);
+    let now = player.wait("the error", |now| now.error.is_some());
+    assert_eq!(
+        (&now.error, now.adding),
+        (&Some(PlayerError::NothingToAdd), 0)
+    );
+    // This does not start the music.
+    let album = ObjectId::new("album");
+    player.handle.add_container(album, AddMode::Append);
+    let now = player.wait("the album", |now| now.queue.len() == 2);
+    assert_eq!(now.playback, Playback::Idle);
+    player.quit();
+}

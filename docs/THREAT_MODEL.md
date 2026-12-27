@@ -2,7 +2,7 @@
 
 Update this document in the same commit as any behaviour it describes.
 
-**Status:** M1 and M2 are done, and M3 comes next. The commit that adds the test for a control changes its status to `done` and names the test.
+**Status:** M1, M2 and M3 are done, and M4 comes next. The commit that adds the test for a control changes its status to `done` and names the test.
 
 ## Trust boundary
 
@@ -23,18 +23,18 @@ The config file and the command line are trusted. The person who runs the progra
 
 | Threat | Control | Milestone | Status |
 |---|---|---|---|
-| Remote connection to this program | One TCP port, and only from the start of a joined stream until the amp plays it. See "Listening port". The only other bound socket is the temporary UDP socket for discovery | M2 | done: tests in `stream_server.rs`, and `discovery.rs` closes its socket after each search. Only the example `stream_probe` uses the stream server so far. Check with `ss` in M5 |
+| Remote connection to this program | One TCP port, and only from the start of a joined stream until the amp plays it. See "Listening port". The only other bound socket is the temporary UDP socket for discovery | M2 | done: tests in `stream_server.rs`, and `discovery.rs` closes its socket after each search. `step` asks for the close, and `playback.rs` tests the whole player. Check with `ss` in M5 |
 | Hostile audio file | See "Audio data" | M2 | done: tests in `flac.rs`, `flac_joiner.rs`, `flac_track.rs` and `track_reader.rs`, and the fuzz target `flac` |
 | A device sends us to another host | See "Address policy" | M1 | done: tests in `address.rs`, `description.rs` and `discovery.rs`, redirect test in `http.rs`. No code reads names or proxy settings |
 | Hostile track URL, used by the amp or by this program | The URL must be `http` and on the media server's host. Otherwise the item is shown as unplayable | M1 | done: tests in `didl.rs` |
 | Oversized or slow replies | See "Limits" | M1 | done: tests in `http.rs`, `track_reader.rs` and `discovery.rs` |
-| Endless container | See "Limits". Stop at an empty page, whatever `TotalMatches` says | M2 | done: tests in `content_directory.rs`. The queue sets its limit in M3 |
+| Endless container | See "Limits". Stop at an empty page, whatever `TotalMatches` says | M2 | done: tests in `content_directory.rs` and `queue.rs` |
 | XML attacks | Reject any `DOCTYPE`. Resolve only the five predefined entities and character references. No recursion on nesting depth. No comparison of each attribute with all others | M1 | done: tests in `xml.rs` |
 | Terminal escape codes | See "Display text" | M1 | done: tests in `text.rs`, `soap.rs`, `description.rs`, `didl.rs` and `connection_manager.rs` |
 | SOAP or DIDL injection | One function builds all SOAP and one builds all DIDL. Each escapes every text value. No other code writes XML. Never forward the server's DIDL to the amp | M1 | done: tests in `soap.rs`, `metadata.rs` and `av_transport.rs` |
 | Panic on bad input | Parsers return `Result`. No `unwrap`, `expect` or unchecked indexing on network data. Clippy enforces this in `dlna-ctl-upnp` | M1 | done for each parser so far: the lint, and tests of bad input in each module |
 | Bad numbers | Checked parsing for position, duration, volume, counts and source format. No arithmetic that can overflow | M1 | done: tests in `didl.rs`, `time.rs`, `av_transport.rs` and `rendering_control.rs` |
-| Volume change that nobody asked for | See "Volume" | M3 | planned |
+| Volume change that nobody asked for | See "Volume" | M3 | done: tests in `player/tests.rs` and `playback.rs`. The random tests check that each write follows one key press |
 | Another device takes the place of a pinned one | If a pinned device does not answer, search for it, and accept only a reply from the same address. The port can differ, because the SA2 changes it after a restart. Never use another device | M2 | done: tests in `pinned.rs` |
 | Private data in logs | Log only to `--log-file`. Log titles and addresses only at debug level. Remove control characters from logged text | M4 | planned |
 | Supply chain | Short dependency list, committed lockfile, `cargo-deny` and `cargo-audit` in CI, and a weekly `cargo-audit` | M0 | done: `ci.yml`, `scheduled.yml` |

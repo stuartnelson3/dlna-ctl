@@ -18,13 +18,13 @@ const FAULT: Result<Reply, AmpError> = Err(AmpError::Fault(Some(701)));
 const NO_REPLY: Result<Reply, AmpError> = Err(AmpError::NoReply);
 
 /// The player, and a clock that the test moves.
-struct Sim {
-    state: PlayerState,
-    now: Duration,
+pub(crate) struct Sim {
+    pub(crate) state: PlayerState,
+    pub(crate) now: Duration,
 }
 
 impl Sim {
-    fn new(tracks: Vec<Track>) -> Self {
+    pub(crate) fn new(tracks: Vec<Track>) -> Self {
         let mut sim = Self {
             state: PlayerState::new(None),
             now: Duration::ZERO,
@@ -41,7 +41,7 @@ impl Sim {
     }
 
     /// A player whose joined stream plays from track 0.
-    fn joined(tracks: Vec<Track>) -> Self {
+    pub(crate) fn joined(tracks: Vec<Track>) -> Self {
         let mut sim = Self::new(tracks);
         sim.command(Command::Play);
         sim.start_joined();
@@ -49,14 +49,14 @@ impl Sim {
     }
 
     /// A player whose direct track plays.
-    fn direct(tracks: Vec<Track>) -> Self {
+    pub(crate) fn direct(tracks: Vec<Track>) -> Self {
         let mut sim = Self::new(tracks);
         assert_eq!(sim.requests_of(Command::Play), ["SetUri"]);
         sim.start_direct();
         sim
     }
 
-    fn send(&mut self, input: Input) -> Vec<Effect> {
+    pub(crate) fn send(&mut self, input: Input) -> Vec<Effect> {
         let state = self.state.clone();
         let (state, effects) = step(state, self.now, input);
         self.state = state;
@@ -64,30 +64,30 @@ impl Sim {
         effects
     }
 
-    fn command(&mut self, command: Command) -> Vec<Effect> {
+    pub(crate) fn command(&mut self, command: Command) -> Vec<Effect> {
         self.send(Input::Command(command))
     }
 
     /// The names of the requests that a command causes at once.
-    fn requests_of(&mut self, command: Command) -> Vec<String> {
+    pub(crate) fn requests_of(&mut self, command: Command) -> Vec<String> {
         names(&self.command(command))
     }
 
-    fn reply(&mut self, result: Result<Reply, AmpError>) -> Vec<Effect> {
+    pub(crate) fn reply(&mut self, result: Result<Reply, AmpError>) -> Vec<Effect> {
         let number = self.state.in_flight.as_ref().expect("a request").number;
         self.send(Input::Done(number, result))
     }
 
-    fn accept(&mut self) -> Vec<Effect> {
+    pub(crate) fn accept(&mut self) -> Vec<Effect> {
         self.reply(Ok(Reply::Accepted))
     }
 
-    fn volume(&mut self, volume: Option<u16>) -> Vec<Effect> {
+    pub(crate) fn volume(&mut self, volume: Option<u16>) -> Vec<Effect> {
         let range = Some(RANGE);
         self.reply(Ok(Reply::Volume { volume, range }))
     }
 
-    fn poll(
+    pub(crate) fn poll(
         &mut self,
         state: TransportState,
         track_uri: Option<&str>,
@@ -102,7 +102,7 @@ impl Sim {
     }
 
     /// Waits until a poll is in flight. Answers a look at the volume.
-    fn wait_for_poll(&mut self) -> Vec<Effect> {
+    pub(crate) fn wait_for_poll(&mut self) -> Vec<Effect> {
         let mut effects = Vec::new();
         for _ in 0..200 {
             match self.in_flight() {
@@ -119,33 +119,33 @@ impl Sim {
     }
 
     /// The next poll says this about our own music.
-    fn hears(&mut self, state: TransportState, position: u64) -> Vec<Effect> {
+    pub(crate) fn hears(&mut self, state: TransportState, position: u64) -> Vec<Effect> {
         self.wait_for_poll();
         let uri = self.state.loaded.clone();
         self.poll(state, uri.as_ref().map(HttpUrl::as_str), Some(position))
     }
 
-    fn in_flight(&self) -> Option<AmpRequest> {
+    pub(crate) fn in_flight(&self) -> Option<AmpRequest> {
         self.state
             .in_flight
             .as_ref()
             .map(|flight| flight.request.clone())
     }
 
-    fn news(&mut self, news: News) -> Vec<Effect> {
+    pub(crate) fn news(&mut self, news: News) -> Vec<Effect> {
         self.send(Input::Stream(self.state.generation, news))
     }
 
-    fn port(&self) -> HttpUrl {
+    pub(crate) fn port(&self) -> HttpUrl {
         url(&format!("{}.flac", self.state.generation))
     }
 
     /// Goes from the open port to the first `PLAYING`.
-    fn start_joined(&mut self) {
+    pub(crate) fn start_joined(&mut self) {
         self.start_joined_at(Some(0));
     }
 
-    fn start_joined_at(&mut self, position: Option<u64>) {
+    pub(crate) fn start_joined_at(&mut self, position: Option<u64>) {
         let port = self.port();
         assert_eq!(names(&self.news(News::Ready(port.clone()))), ["SetUri"]);
         assert_eq!(names(&self.accept()), ["Play"]);
@@ -159,7 +159,7 @@ impl Sim {
     }
 
     /// Waits for an error, while the amp says that it will play soon.
-    fn wait_for_error(&mut self) -> PlayerError {
+    pub(crate) fn wait_for_error(&mut self) -> PlayerError {
         for _ in 0..200 {
             match (&self.state.error, self.in_flight()) {
                 (Some(error), _) => return error.clone(),
@@ -178,7 +178,7 @@ impl Sim {
         panic!("no error");
     }
 
-    fn start_direct(&mut self) {
+    pub(crate) fn start_direct(&mut self) {
         assert_eq!(names(&self.accept()), ["Play"]);
         assert_eq!(names(&self.accept()), ["Poll"]);
         let loaded = self.state.loaded.clone().unwrap();
@@ -187,19 +187,19 @@ impl Sim {
         self.following();
     }
 
-    fn following(&self) -> &Following {
+    pub(crate) fn following(&self) -> &Following {
         match &self.state.phase {
             Phase::Following(following) => following,
             other => panic!("{other:?}"),
         }
     }
 
-    fn entry(&self, index: usize) -> Entry {
+    pub(crate) fn entry(&self, index: usize) -> Entry {
         self.state.queue.get(index).unwrap().clone()
     }
 
     /// The feeder sent track `index`, which ends at `end` in the stream.
-    fn sent(&mut self, end: u64) -> Option<Entry> {
+    pub(crate) fn sent(&mut self, end: u64) -> Option<Entry> {
         match self.news(News::TrackSent(seconds(end))).as_slice() {
             [Effect::Append(next)] => next.clone(),
             other => panic!("{other:?}"),
@@ -207,7 +207,7 @@ impl Sim {
     }
 
     /// The feeder joins the next track at `start`.
-    fn append(&mut self, start: u64) -> EntryId {
+    pub(crate) fn append(&mut self, start: u64) -> EntryId {
         let entry = self.sent(start).expect("a next track");
         let id = entry.id;
         self.news(News::TrackStarted(Segment {
@@ -218,12 +218,12 @@ impl Sim {
         id
     }
 
-    fn cursor(&self) -> Cursor {
+    pub(crate) fn cursor(&self) -> Cursor {
         self.state.queue.cursor()
     }
 
     /// The place at which a stream starts now.
-    fn opened_at(&self, effects: &[Effect]) -> (EntryId, Duration) {
+    pub(crate) fn opened_at(&self, effects: &[Effect]) -> (EntryId, Duration) {
         let places: Vec<_> = effects
             .iter()
             .filter_map(|effect| match effect {
@@ -845,6 +845,22 @@ fn a_stream_that_never_says_stopped_ends_the_queue() {
     // `Play` starts the queue again.
     let effects = sim.command(Command::Play);
     assert_eq!(sim.opened_at(&effects).0, sim.entry(0).id);
+}
+
+#[test]
+fn a_last_track_that_no_poll_saw_does_not_play_again() {
+    // The second track is too short for the time between two polls. Or the amp
+    // never gives a position.
+    let mut sim = Sim::joined(tracks(2));
+    sim.append(200);
+    assert_eq!(sim.sent(201), None);
+    sim.hears(Playing, 199);
+    assert_eq!(sim.cursor(), Cursor::At(0));
+    sim.now += seconds(4);
+    assert_eq!(changes(&sim.hears(Transitioning, 201)), ["Stop"]);
+    assert_eq!(sim.cursor(), Cursor::Before(2));
+    assert_eq!(sim.accept(), [Effect::CloseStream]);
+    assert!(matches!(sim.state.phase, Phase::Idle));
 }
 
 #[test]

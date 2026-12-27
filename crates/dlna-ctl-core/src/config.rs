@@ -1,0 +1,172 @@
+//! The settings of the user, and the rules for them. A frontend reads them
+//! from where it wants, for example from a TOML file.
+
+use std::time::Duration;
+
+use dlna_ctl_upnp::address::{AddressPolicy, HttpUrl, UrlError};
+use serde::Deserialize;
+
+use crate::devices::Finder;
+
+const DEFAULT_SEARCH: Duration = Duration::from_secs(3);
+/// A search takes all of its time, so more than this is a mistake.
+const MAX_SEARCH: u64 = 60;
+
+/// The settings as the user writes them. Each one is optional.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Config {
+    pub server: DeviceConfig,
+    pub renderer: DeviceConfig,
+    pub discovery: DiscoveryConfig,
+    pub player: PlayerConfig,
+    pub stream: StreamConfig,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct DeviceConfig {
+    /// The URL of the description of the device.
+    pub location: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct DiscoveryConfig {
+    /// For example `eth0`. A VPN or a Docker bridge can make it necessary.
+    pub interface: Option<String>,
+    /// How long to search, for example `3s`.
+    pub timeout: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct PlayerConfig {
+    /// A key press never makes the amp louder than this.
+    pub max_volume: Option<u16>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct StreamConfig {
+    /// The port that the amp connects to. Without it, the system chooses one.
+    pub port: Option<u16>,
+}
+
+/// Settings that follow the rules.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settings {
+    /// Missing if the user must still choose.
+    pub server: Option<HttpUrl>,
+    pub renderer: Option<HttpUrl>,
+    pub finder: Finder,
+    pub max_volume: Option<u16>,
+    pub stream_port: Option<u16>,
+}
+
+/// The first setting that breaks a rule.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigError {
+    ServerLocation(UrlError),
+    RendererLocation(UrlError),
+    /// It must be a number of seconds from 1 to 60, such as `3s`.
+    SearchTime,
+    /// A port below 1024 needs root on many systems.
+    StreamPort,
+}
+
+impl Config {
+    /// `policy` is [`AddressPolicy::PrivateLan`], except in a test.
+    pub fn check(&self, policy: AddressPolicy) -> Result<Settings, ConfigError> {
+        let location = |device: &DeviceConfig| {
+            let location = device.location.as_deref();
+            location.map(|url| HttpUrl::parse(url, policy)).transpose()
+        };
+        let duration = match &self.discovery.timeout {
+            Some(text) => seconds(text).ok_or(ConfigError::SearchTime)?,
+            None => DEFAULT_SEARCH,
+        };
+        if self.stream.port.is_some_and(|port| port < 1024) {
+            return Err(ConfigError::StreamPort);
+        }
+        Ok(Settings {
+            server: location(&self.server).map_err(ConfigError::ServerLocation)?,
+            renderer: location(&self.renderer).map_err(ConfigError::RendererLocation)?,
+            finder: Finder {
+                interface: self.discovery.interface.clone(),
+                duration,
+                policy,
+            },
+            max_volume: self.player.max_volume,
+            stream_port: self.stream.port,
+        })
+    }
+}
+
+fn seconds(text: &str) -> Option<Duration> {
+    let number: u64 = text.strip_suffix('s')?.parse().ok()?;
+    (1..=MAX_SEARCH)
+        .contains(&number)
+        .then(|| Duration::from_secs(number))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn check(config: &Config) -> Result<Settings, ConfigError> {
+        config.check(AddressPolicy::PrivateLan)
+    }
+
+    #[test]
+    fn no_settings_are_fine() {
+        let settings = check(&Config::default()).unwrap();
+        assert_eq!((settings.server, settings.renderer), (None, None));
+        assert_eq!(settings.finder.duration, seconds("3s").unwrap());
+        assert_eq!(settings.max_volume, None);
+    }
+
+    #[test]
+    fn a_location_must_be_in_the_local_network() {
+        let device = |url: &str| DeviceConfig {
+            location: Some(url.to_string()),
+        };
+        let mut config = Config {
+            server: device("http://192.168.1.10:8200/description.xml"),
+            renderer: device("http://10.0.0.2:49152/description.xml"),
+            ..Config::default()
+        };
+        let settings = check(&config).unwrap();
+        assert_eq!(settings.server.unwrap().port(), 8200);
+        config.renderer = device("http://8.8.8.8/x");
+        assert!(matches!(
+            check(&config),
+            Err(ConfigError::RendererLocation(_))
+        ));
+        config.server = device("amp.local");
+        assert!(matches!(
+            check(&config),
+            Err(ConfigError::ServerLocation(_))
+        ));
+    }
+
+    #[test]
+    fn a_search_time_is_a_number_of_seconds() {
+        assert_eq!(seconds("60s"), Some(Duration::from_secs(60)));
+        for text in ["", "s", "3", "0s", "61s", "-1s", "3m", "3 s", "1.5s"] {
+            assert_eq!(seconds(text), None, "{text:?}");
+        }
+        let mut config = Config::default();
+        config.discovery.timeout = Some("soon".to_string());
+        assert_eq!(check(&config), Err(ConfigError::SearchTime));
+    }
+
+    #[test]
+    fn a_port_must_not_need_root() {
+        let mut config = Config::default();
+        config.stream.port = Some(80);
+        assert_eq!(check(&config), Err(ConfigError::StreamPort));
+        config.stream.port = Some(8202);
+        assert_eq!(check(&config).unwrap().stream_port, Some(8202));
+    }
+}
