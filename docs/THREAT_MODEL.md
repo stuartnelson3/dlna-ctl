@@ -2,7 +2,7 @@
 
 Update this document in the same commit as any behaviour it describes.
 
-**Status:** no code exists yet, so every control is planned. The commit that adds the test for a control changes its status to `done` and names the test.
+**Status:** the crates are still empty. The commit that adds the test for a control changes its status to `done` and names the test.
 
 ## Trust boundary
 
@@ -31,12 +31,12 @@ The config file and the command line are trusted. The person who runs the progra
 | XML attacks | Reject any `DOCTYPE`. Resolve only the five predefined entities and character references. No recursion on nesting depth | M1 | planned |
 | Terminal escape codes | See "Display text" | M1 | planned |
 | SOAP or DIDL injection | One builder function escapes every value. No hand-made XML anywhere else. Never forward the server's DIDL to the amp | M1 | planned |
-| Panic on bad input | Parsers return `Result`. No `unwrap`, `expect` or unchecked indexing on network data | M1 | planned |
+| Panic on bad input | Parsers return `Result`. No `unwrap`, `expect` or unchecked indexing on network data. Clippy enforces this in `dlna-ctl-upnp` | M1 | lint done, parsers planned |
 | Bad numbers | Checked parsing for position, duration, volume, counts and source format. No arithmetic that can overflow | M1 | planned |
 | Volume change that nobody asked for | See "Volume" | M3 | planned |
 | Another device takes the place of a pinned one | If a pinned device does not answer, show an error. Never fall back to discovery | M3 | planned |
 | Private data in logs | Log only to `--log-file`. Log titles and addresses only at debug level. Remove control characters from logged text | M4 | planned |
-| Supply chain | Short dependency list, committed lockfile, `cargo-deny` and `cargo-audit` in CI | M0 | planned |
+| Supply chain | Short dependency list, committed lockfile, `cargo-deny` and `cargo-audit` in CI, and a weekly `cargo-audit` | M0 | done: `ci.yml`, `scheduled.yml` |
 
 ### Address policy
 

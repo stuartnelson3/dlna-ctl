@@ -1,0 +1,13 @@
+[package]
+name = "dlna-ctl-upnp"
+description = "UPnP/DLNA protocol clients for dlna-ctl"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

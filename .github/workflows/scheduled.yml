@@ -1,0 +1,23 @@
+name: Scheduled checks
+
+# Finds new RUSTSEC advisories against the locked versions, even when nobody
+# pushes a change.
+on:
+  schedule:
+    - cron: "0 6 * * 1" # every Monday
+  workflow_dispatch:
+
+jobs:
+  audit:
+    name: cargo audit
+    runs-on: ubuntu-latest
+    # On a schedule, audit-check also opens an issue for each finding.
+    permissions:
+      contents: read
+      checks: write
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}

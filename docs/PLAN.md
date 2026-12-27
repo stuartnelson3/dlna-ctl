@@ -14,14 +14,15 @@ M0 and M1 are in detail. M2 to M5 are outlines, because the M1 gate decides whet
 
 - [x] Licenses, `MIT OR Apache-2.0`
 - [x] `CLAUDE.md`, `docs/PLAN.md`, `docs/DESIGN.md`, `docs/THREAT_MODEL.md`
-- [ ] Workspace with `crates/dlna-ctl-upnp`, `crates/dlna-ctl-core` and `crates/dlna-ctl`. Edition 2024, `rust-version = "1.90"`, shared package fields and lints in the root `Cargo.toml`
-- [ ] `#![forbid(unsafe_code)]` in all three crates
-- [ ] Add each dependency in the commit that first uses it, not now
-- [ ] `deny.toml` from dlna-rs, without its `RUSTSEC-2024-0436` exception
-- [ ] `.github/workflows/ci.yml` from dlna-rs: build and test on stable, build on 1.90, `fmt`, `clippy -D warnings`, `cargo audit`, `cargo deny`
-- [ ] A CI job that fails if `cargo tree -p dlna-ctl-core -e normal` contains `ratatui` or `crossterm`
-- [ ] The same job fails if `cargo tree -p dlna-ctl-upnp -e normal` contains `toml`, `ratatui` or `crossterm`
-- [ ] A weekly `cargo audit` and `.github/dependabot.yml`, as in dlna-rs
+- [x] Workspace with `crates/dlna-ctl-upnp`, `crates/dlna-ctl-core` and `crates/dlna-ctl`. Edition 2024, `rust-version = "1.90"`, shared package fields and lints in the root `Cargo.toml`
+- [x] `#![forbid(unsafe_code)]` in all three crates
+- [x] In `dlna-ctl-upnp`, clippy rejects `unwrap`, `expect` and indexing outside tests
+- [x] Add each dependency in the commit that first uses it, not now
+- [x] `deny.toml` from dlna-rs, without its `RUSTSEC-2024-0436` exception
+- [x] `.github/workflows/ci.yml` from dlna-rs: build and test on stable, build on 1.90, `fmt`, `clippy -D warnings`, `cargo audit`, `cargo deny`
+- [x] `scripts/check-crate-boundaries.sh`, run by a CI job, fails if `cargo tree -p dlna-ctl-core -e normal` contains `ratatui` or `crossterm`
+- [x] The same script fails if `cargo tree -p dlna-ctl-upnp -e normal` contains `toml`, `ratatui` or `crossterm`
+- [x] A weekly `cargo audit` and `.github/dependabot.yml`, as in dlna-rs
 
 No fuzz job yet. There is nothing to fuzz until M2.
 
