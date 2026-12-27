@@ -25,7 +25,7 @@ pub struct Snapshot {
     pub amp_max_volume: Option<u16>,
     /// The last problem. The next command removes it.
     pub error: Option<PlayerError>,
-    /// How many containers are on their way into the queue.
+    /// How many containers and tracks are on their way into the queue.
     pub adding: usize,
 }
 

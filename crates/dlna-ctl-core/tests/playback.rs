@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use dlna_ctl_core::config::Config;
 use dlna_ctl_core::controller::{AddMode, Controller, Handle};
 use dlna_ctl_core::player::{Command, PlayerError, StopResult};
+use dlna_ctl_core::queue::Track;
 use dlna_ctl_core::snapshot::{GapReason, NextTrack, Playback, Snapshot};
 use dlna_ctl_upnp::address::AddressPolicy;
 use dlna_ctl_upnp::didl::{Object, ObjectId};
@@ -292,6 +293,37 @@ fn a_lost_range_does_not_turn_off_the_volume_check() {
         player.commands(),
         ["SetVolume 20", "SetAVTransportURI", "Play"]
     );
+    player.quit();
+}
+
+#[test]
+fn tracks_arrive_in_the_order_of_the_key_presses() {
+    let mut player = Player::new(two_tracks(), Mode::Normal);
+    let album = || ObjectId::new("album");
+    let page = player.handle.browse(album(), 0).blocking_recv().unwrap();
+    let Some(Object::Item(first)) = page.unwrap().objects.into_iter().next() else {
+        panic!("no track");
+    };
+    let track = Track::new(first).unwrap();
+    // The album takes a moment, and the track does not.
+    for mode in [AddMode::Append, AddMode::Replace] {
+        player.handle.add_container(album(), mode);
+        player.handle.send(Command::Add(vec![track.clone()]));
+        let now = player.wait("all tracks", |now| now.adding == 0 && now.queue.len() == 3);
+        let titles = now
+            .queue
+            .iter()
+            .map(|entry| entry.track.item.title.as_str());
+        assert_eq!(titles.collect::<Vec<_>>(), ["one", "two", "one"]);
+        player.handle.send(Command::Clear);
+        player.wait("the clear", |now| now.queue.is_empty());
+    }
+    // A clear counts also for what is still on its way.
+    player.handle.add_container(album(), AddMode::Append);
+    player.handle.send(Command::Clear);
+    std::thread::sleep(Duration::from_millis(500));
+    let now = player.handle.snapshot();
+    assert_eq!((now.queue.len(), now.adding), (0, 0));
     player.quit();
 }
 

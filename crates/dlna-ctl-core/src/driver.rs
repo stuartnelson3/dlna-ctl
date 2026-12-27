@@ -41,7 +41,16 @@ pub(crate) enum Message {
 #[derive(Debug)]
 enum Event {
     Input(Input),
-    Listed(AddMode, Result<Listing, LibraryError>),
+    /// The result of a job in the line, and the number of that line.
+    Arrived(u64, Vec<Input>),
+}
+
+/// Something to add to the queue.
+#[derive(Debug)]
+enum Job {
+    Container(ObjectId, AddMode),
+    /// The user chose these after a container that is still on its way.
+    Tracks(Vec<Track>),
 }
 
 pub(crate) struct Driver {
@@ -56,9 +65,13 @@ pub(crate) struct Driver {
     request: Option<AbortHandle>,
     events: mpsc::UnboundedSender<Event>,
     incoming: mpsc::UnboundedReceiver<Event>,
-    /// Containers are read one after the other, so that they arrive in order.
-    containers: mpsc::UnboundedSender<(ObjectId, AddMode)>,
-    container_jobs: Option<mpsc::UnboundedReceiver<(ObjectId, AddMode)>>,
+    /// One job after the other, so that everything arrives in order.
+    line: mpsc::UnboundedSender<(u64, Job)>,
+    jobs: Option<mpsc::UnboundedReceiver<(u64, Job)>>,
+    /// The number of the line. A clear starts a new one, and then the results
+    /// of the old one have no use.
+    line_number: u64,
+    /// How many jobs are in the line.
     adding: usize,
     progress: watch::Sender<Option<Progress>>,
     snapshots: watch::Sender<Arc<Snapshot>>,
@@ -74,7 +87,7 @@ impl Driver {
     ) -> (Self, watch::Receiver<Arc<Snapshot>>) {
         let start = Instant::now();
         let (events, incoming) = mpsc::unbounded_channel();
-        let (containers, jobs) = mpsc::unbounded_channel();
+        let (line, jobs) = mpsc::unbounded_channel();
         let first = snapshot(&state, start.into_std(), 0);
         let (snapshots, changes) = watch::channel(Arc::new(first));
         let driver = Self {
@@ -88,8 +101,9 @@ impl Driver {
             request: None,
             events,
             incoming,
-            containers,
-            container_jobs: Some(jobs),
+            line,
+            jobs: Some(jobs),
+            line_number: 0,
             adding: 0,
             progress: watch::Sender::new(None),
             snapshots,
@@ -104,8 +118,8 @@ impl Driver {
         mut inbox: mpsc::UnboundedReceiver<Message>,
         mut quits: oneshot::Receiver<blocking::Sender<StopResult>>,
     ) {
-        if let Some(jobs) = self.container_jobs.take() {
-            tokio::spawn(list_containers(
+        if let Some(jobs) = self.jobs.take() {
+            tokio::spawn(run_line(
                 Arc::clone(&self.library),
                 jobs,
                 self.events.clone(),
@@ -145,12 +159,18 @@ impl Driver {
 
     fn message(&mut self, message: Message) {
         match message {
-            Message::Command(command) => self.step(Input::Command(command)),
+            Message::Command(Command::Add(tracks)) if self.adding > 0 => {
+                self.enqueue(Job::Tracks(tracks));
+            }
+            Message::Command(command) => {
+                if matches!(command, Command::Clear | Command::Replace(_)) {
+                    self.line_number += 1;
+                    self.adding = 0;
+                }
+                self.step(Input::Command(command));
+            }
             Message::AddContainer(container, mode) => {
-                self.adding += 1;
-                // The other end lives as long as the runtime.
-                let _ = self.containers.send((container, mode));
-                self.publish();
+                self.enqueue(Job::Container(container, mode));
             }
             Message::Browse(container, start, reply) => {
                 let library = Arc::clone(&self.library);
@@ -162,15 +182,23 @@ impl Driver {
         }
     }
 
+    fn enqueue(&mut self, job: Job) {
+        self.adding += 1;
+        // The other end lives as long as the runtime.
+        let _ = self.line.send((self.line_number, job));
+        self.publish();
+    }
+
     fn event(&mut self, event: Event) {
         match event {
             Event::Input(input) => self.step(input),
-            Event::Listed(mode, listing) => {
+            Event::Arrived(line, inputs) if line == self.line_number => {
                 self.adding = self.adding.saturating_sub(1);
-                for input in add_listing(mode, listing) {
+                for input in inputs {
                     self.step(input);
                 }
             }
+            Event::Arrived(..) => {}
         }
     }
 
@@ -250,14 +278,17 @@ impl Driver {
     }
 }
 
-async fn list_containers(
+async fn run_line(
     library: Arc<Library>,
-    mut jobs: mpsc::UnboundedReceiver<(ObjectId, AddMode)>,
+    mut jobs: mpsc::UnboundedReceiver<(u64, Job)>,
     events: mpsc::UnboundedSender<Event>,
 ) {
-    while let Some((container, mode)) = jobs.recv().await {
-        let listing = library.all(&container).await;
-        if events.send(Event::Listed(mode, listing)).is_err() {
+    while let Some((line, job)) = jobs.recv().await {
+        let inputs = match job {
+            Job::Container(container, mode) => add_listing(mode, library.all(&container).await),
+            Job::Tracks(tracks) => vec![Input::Command(Command::Add(tracks))],
+        };
+        if events.send(Event::Arrived(line, inputs)).is_err() {
             return;
         }
     }
