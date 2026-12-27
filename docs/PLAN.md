@@ -215,11 +215,11 @@ Write the results to `docs/SA2.md`.
 
 **Goal:** something to install and keep.
 
-- [ ] Update the README, which describes the goal so far: status, install steps, config and keys
-- [ ] Example config
+- [x] Update the README: status, build, config and keys
+- [x] Example config, in the README
 - [ ] Release build and dependency check
-- [ ] Each fuzz target runs for 120 seconds without a crash
-- [ ] `ss -ltnp` shows one listening socket while a joined stream starts, and none at any other time
+- [x] Each fuzz target runs for 120 seconds without a crash. Done on 2026-12-27. Repeat it before a release
+- [x] `ss -ltnp` shows one listening socket while a joined stream starts, and none at any other time. Done on 2026-12-27: it was open for 1.2 s
 
 **Exit criterion:** section 12 of the brief is true. No tag, push or release without a go-ahead.
 

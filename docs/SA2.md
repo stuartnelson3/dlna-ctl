@@ -149,6 +149,7 @@ The headless example and the terminal program played these on 2026-12-27. The ch
 
 - **Ten starts within four seconds**, from quick skips. Each one before the last ended without harm. The amp played 7 s after the last key press.
 - **Eight tracks in one stream, 12:40 in total.** The amp played without an interruption. The player sent nothing to it at the changes.
+- **A FLAC track of 25 s, and then two MP3 files.** The next track started by itself both times. In an MP3 file, a pause, a resume and ten quick seeks went to the right place.
 - **Play, skip, seek, pause for 6 s, resume and quit.** Each new stream started after 4.5 to 8 s, at the right place. The amp confirmed the `Stop` at the quit in 20 ms.
 - **The computer changed its Wi-Fi access point while music played.** The amp did not answer for some time, then it reported `STOPPED`. After that it worked as before.
 
