@@ -137,6 +137,7 @@ On Linux, the program puts itself on the session D-Bus, with the MPRIS interface
 - A request for a position must name the current track, and be inside its length.
 - When another app controls the amp, only a stop is accepted, and that does nothing. The program does not show what the other app plays.
 - Text goes to D-Bus after the control characters are removed.
+- The program passes on the address of the cover, and never loads the picture. The address must be on the media server, by the rule for the music files. The widget of the desktop then loads it. So a hostile server can give that widget a bad picture, or a redirect to another host. This program cannot prevent that.
 - Without a D-Bus, the program works as before.
 
 ## Process hardening

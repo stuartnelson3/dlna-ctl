@@ -95,6 +95,7 @@ mod tests {
             title: DisplayText::new("Q & A <live> \"1\" </dc:title>"),
             artist: Some(DisplayText::new("Danger Mouse & Black Thought")),
             album: Some(DisplayText::new("<Album>")),
+            cover: None,
             resource: Ok(resource.clone()),
         };
         (item, resource)

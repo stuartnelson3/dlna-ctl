@@ -148,6 +148,7 @@ struct Track {
     title: String,
     artist: Option<String>,
     album: Option<String>,
+    cover: Option<String>,
     length: Option<Duration>,
 }
 
@@ -218,6 +219,7 @@ fn track(current: &CurrentTrack) -> Track {
         title: item.title.to_string(),
         artist: item.artist.as_ref().map(ToString::to_string),
         album: item.album.as_ref().map(ToString::to_string),
+        cover: item.cover.as_ref().map(|url| url.as_str().to_string()),
         length: current.duration,
     }
 }
@@ -237,6 +239,9 @@ fn metadata(track: Option<&Track>) -> HashMap<&'static str, Variant<'static>> {
     }
     if let Some(album) = &track.album {
         values.insert("xesam:album", Variant::from(album.clone()));
+    }
+    if let Some(cover) = &track.cover {
+        values.insert("mpris:artUrl", Variant::from(cover.clone()));
     }
     if let Some(length) = track.length {
         values.insert("mpris:length", Variant::from(microseconds(length)));
@@ -569,13 +574,15 @@ mod tests {
         let state = with(Playback::Playing);
         let values = metadata(state.track.as_ref());
         let path = state.track.unwrap().path;
-        assert_eq!(values.len(), 5);
+        assert_eq!(values.len(), 6);
         let path = ObjectPath::try_from(path).unwrap();
         assert_eq!(values["mpris:trackid"], Variant::from(path));
         assert_eq!(values["mpris:length"], Variant::from(200_000_000_i64));
         assert_eq!(values["xesam:title"], Variant::from("track 2"));
         assert_eq!(values["xesam:artist"], Variant::from(vec!["The Artist"]));
         assert_eq!(values["xesam:album"], Variant::from("The Album"));
+        let cover = "http://10.0.0.1/cover";
+        assert_eq!(values["mpris:artUrl"], Variant::from(cover));
     }
 
     #[test]

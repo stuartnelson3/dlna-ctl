@@ -33,6 +33,7 @@ pub(crate) fn track(title: &str, file_type: FileType) -> Track {
         title: DisplayText::new(title),
         artist: None,
         album: None,
+        cover: None,
         resource: Ok(resource),
     })
     .unwrap()

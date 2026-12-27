@@ -33,6 +33,10 @@ impl ObjectId {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a full list of 10,000 objects needs only 3 MB"
+)]
 pub enum Object {
     Container(Container),
     Item(Item),
@@ -53,6 +57,8 @@ pub struct Item {
     pub title: DisplayText,
     pub artist: Option<DisplayText>,
     pub album: Option<DisplayText>,
+    /// A picture of the album, on the media server.
+    pub cover: Option<HttpUrl>,
     /// The file to play, or the reason that there is none.
     pub resource: Result<Resource, Unplayable>,
 }
@@ -145,6 +151,7 @@ fn read_item(
     let mut artist = None;
     let mut creator = None;
     let mut album = None;
+    let mut cover = None;
     let mut resource = Err(Unplayable::NoHttpResource);
     loop {
         match reader.next()? {
@@ -153,6 +160,13 @@ fn read_item(
                 "artist" => keep_first(&mut artist, reader.read_text()?),
                 "creator" => keep_first(&mut creator, reader.read_text()?),
                 "album" => keep_first(&mut album, reader.read_text()?),
+                "albumArtURI" => {
+                    let url = reader.read_text()?;
+                    // An empty one would be the URL of the server itself.
+                    if cover.is_none() && !url.is_empty() {
+                        cover = server.resolve(&url).ok();
+                    }
+                }
                 "res" => {
                     let url = reader.read_text()?;
                     // The first file that can play wins.
@@ -173,6 +187,7 @@ fn read_item(
         title: title.unwrap_or_default(),
         artist: artist.or(creator),
         album,
+        cover,
         resource,
     })
 }
@@ -345,6 +360,34 @@ mod tests {
         assert_eq!(artist("<dc:creator>B&#27;</dc:creator>"), name("B"));
         let both = "<dc:creator>B</dc:creator><upnp:artist>C &amp; D</upnp:artist>";
         assert_eq!(artist(both), name("C & D"));
+    }
+
+    #[test]
+    fn a_cover_must_be_on_the_media_server() {
+        let cover = |urls: &[&str]| {
+            let art = |url: &&str| format!("<upnp:albumArtURI>{url}</upnp:albumArtURI>");
+            let art: String = urls.iter().map(art).collect();
+            let item = read_one(&didl(&format!(r#"<item id="1">{art}</item>"#)));
+            item.cover.map(|url| url.as_str().to_string())
+        };
+        let good = "http://192.168.1.10:8200/art/albums$1f";
+        assert_eq!(cover(&[good]).as_deref(), Some(good));
+        assert_eq!(cover(&["/art/albums$1f"]).as_deref(), Some(good));
+        let bad = [
+            "http://192.168.1.1/art",
+            "http://example.com/art",
+            "https://192.168.1.10/art",
+            "file:///etc/passwd",
+            "",
+            " ",
+        ];
+        for url in bad {
+            assert_eq!(cover(&[url]), None, "{url:?}");
+        }
+        assert_eq!(cover(&[]), None);
+        // The first good one counts.
+        let more = [bad[0], good, "/other"];
+        assert_eq!(cover(&more).as_deref(), Some(good));
     }
 
     #[test]

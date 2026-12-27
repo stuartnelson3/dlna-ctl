@@ -205,6 +205,7 @@ Write the results to `docs/SA2.md`.
 - [x] Decide the visual design: the layout of the brief, with the colours of the terminal. No colour is the only sign of something. The two extra keys are Page Up/Down with Home/End, and `r` to read a list again
 - [x] Review desktop media controls
 - [x] MPRIS on Linux, in a module of its own. It uses `zbus`, which adds 13 crates to 94. `mpris-server` adds 25, and its license is not on the list in `deny.toml`. The volume goes up only in small steps, because MPRIS lets a program set any volume at once
+- [x] The cover in the media controls. The program passes on the address that the server gives. The widget loads the picture
 - [x] In words: whether the next track follows without a gap, and if not, why
 - [x] Key bindings
 - [x] A filter for the list on the screen, by title and artist. It loads the whole list first. It does not match a letter with an accent to the same letter without one
@@ -237,6 +238,5 @@ Not part of any milestone. Decide on each one before work starts.
   - `SetAVTransportURI` during the pause saves nothing, because the amp reads only after `Play`.
   - More audio at the start saves nothing.
 - **Go on after a lost connection.** When the computer changes its Wi-Fi access point, the amp loses the stream. The player then shows `Stopped`, and the user must press play. It could go on by itself at the last place. But it must not do so after someone stopped the amp with another remote.
-- **Artwork in the desktop media controls.** A media widget wants the URL of an image. Cover art is on the "Not in v1" list, but the server may give a URL to pass on.
 - **Album art as ASCII art.** An idea in the brief. Cover art is on the "Not in v1" list.
 - **Add a whole artist to the queue.** An artist contains albums and no tracks, so "add container" finds nothing there. This needs a walk through the levels below, with a limit on depth and size, and a question before a very large add. Until then, the program says that the container has no tracks of its own.

@@ -37,6 +37,7 @@ pub fn item(title: &str) -> Item {
         title: DisplayText::new(title),
         artist: Some(DisplayText::new("The Artist")),
         album: Some(DisplayText::new("The Album")),
+        cover: Some(HttpUrl::parse("http://10.0.0.1/cover", AddressPolicy::PrivateLan).unwrap()),
         resource: Ok(Resource {
             url: HttpUrl::parse(url, AddressPolicy::PrivateLan).unwrap(),
             protocol_info: "http-get:*:audio/flac:*".to_string(),

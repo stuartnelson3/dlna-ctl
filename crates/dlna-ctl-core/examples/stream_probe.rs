@@ -828,6 +828,7 @@ mod tests {
             title: DisplayText::new(name),
             artist: None,
             album: None,
+            cover: None,
             resource: Ok(Resource {
                 url: HttpUrl::parse(&url, AddressPolicy::PrivateLan).unwrap(),
                 protocol_info: "http-get:*:audio/x-flac:*".to_string(),

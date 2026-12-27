@@ -42,7 +42,8 @@ into one stream, and that plays without a gap. See
 - Show the current track with its length and a progress bar.
 - On Linux, work with the media keys and media widgets of the desktop, and
   with `playerctl` (MPRIS). They can make it quieter at once, and louder
-  only in small steps.
+  only in small steps. They also get the address of the cover, if the
+  server gives one.
 - Show the format, bitrate, sample rate and bit depth of the source file,
   when the server gives them. The amplifier can still convert the audio,
   so this is not a claim about its output.
@@ -50,9 +51,9 @@ into one stream, and that plays without a gap. See
 ## What it does not do
 
 No search in the whole library, saved playlists, shuffle, repeat or cover
-art. No Chromecast, AirPlay or OpenHome. No decoding or transcoding: to join FLAC files,
-`dlna-ctl` changes frame headers and checksums, and never the audio data.
-No IPv6.
+art in the terminal. No Chromecast, AirPlay or OpenHome. No decoding or
+transcoding: to join FLAC files, `dlna-ctl` changes frame headers and
+checksums, and never the audio data. No IPv6.
 
 ## Use
 
