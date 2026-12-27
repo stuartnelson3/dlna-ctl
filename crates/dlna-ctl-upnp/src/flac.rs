@@ -1,0 +1,850 @@
+//! FLAC, as far as it is needed to join files: where each frame begins and
+//! ends. This does not decode audio.
+//!
+//! The format is in RFC 9639. A file has a marker, some metadata blocks and
+//! then frames. A frame does not say how long it is, so the reader has to look
+//! for its end.
+
+use std::time::Duration;
+
+use bytes::{Buf, Bytes, BytesMut};
+
+const MARKER: &[u8] = b"fLaC";
+const STREAM_INFO: u8 = 0;
+const STREAM_INFO_LENGTH: usize = 34;
+
+/// The longest frame header: 4 fixed bytes, a number of up to 7, a block size
+/// and a sample rate of up to 2 each, and a checksum.
+const MAX_HEADER: usize = 16;
+
+/// The largest frame. A stereo frame of 65,535 samples with 32 bits, and no
+/// compression at all, has 512 KB.
+const MAX_FRAME: usize = 2 * 1024 * 1024;
+
+/// The most metadata to pass over. It can hold large pictures.
+const MAX_METADATA: usize = 64 * 1024 * 1024;
+
+/// What two files must have in common to be in one stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamFormat {
+    pub sample_rate: u32,
+    pub channels: u8,
+    pub bits_per_sample: u8,
+}
+
+impl StreamFormat {
+    /// How long it takes to play this many samples.
+    pub fn duration(&self, samples: u64) -> Duration {
+        let rate = u64::from(self.sample_rate.max(1));
+        let rest = samples % rate * 1_000_000_000 / rate;
+        Duration::from_secs(samples / rate) + Duration::from_nanos(rest)
+    }
+}
+
+/// One frame, with a correct checksum.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Frame {
+    /// The frame as it is in the file.
+    pub bytes: Bytes,
+    /// How many samples it has for each channel.
+    pub samples: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlacError {
+    /// It is another type of file, or it does not begin with the marker.
+    NotFlac,
+    /// The metadata or the first frame is not valid.
+    Malformed,
+    TooMuchMetadata,
+    FrameTooLarge,
+    /// A frame does not have the format that the file promised.
+    FormatChanged,
+    /// The file ends in the middle of a frame or of the metadata.
+    Truncated,
+}
+
+/// Reads a file that arrives in pieces.
+///
+/// Call [`push`](Self::push) for each piece, and then
+/// [`next_frame`](Self::next_frame) until it gives `None`. It keeps no more
+/// than one frame and the last piece in memory.
+#[derive(Debug)]
+pub struct FrameReader {
+    buffer: BytesMut,
+    ended: bool,
+    state: State,
+    format: Option<StreamFormat>,
+    metadata: usize,
+    /// How much of the frame at the start of `buffer` was searched for its
+    /// end, and the checksum of that part.
+    searched: usize,
+    checksum: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum State {
+    Marker,
+    MetadataHeader,
+    /// Inside a block that does not matter here.
+    Metadata {
+        left: usize,
+        is_last: bool,
+    },
+    Frames,
+    Done,
+}
+
+impl Default for FrameReader {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FrameReader {
+    pub fn new() -> Self {
+        Self {
+            buffer: BytesMut::new(),
+            ended: false,
+            state: State::Marker,
+            format: None,
+            metadata: 0,
+            searched: 0,
+            checksum: 0,
+        }
+    }
+
+    /// Adds the next piece of the file.
+    pub fn push(&mut self, piece: &[u8]) {
+        if self.state != State::Done {
+            self.buffer.extend_from_slice(piece);
+        }
+    }
+
+    /// Says that the file has no more pieces.
+    pub fn end(&mut self) {
+        self.ended = true;
+    }
+
+    /// The format of the file. It is known before the first frame.
+    pub fn format(&self) -> Option<StreamFormat> {
+        self.format
+    }
+
+    /// Gives the next whole frame. `None` means that it needs another piece,
+    /// or after [`end`](Self::end), that there are no more frames.
+    ///
+    /// After an error, it gives only `None`.
+    pub fn next_frame(&mut self) -> Result<Option<Frame>, FlacError> {
+        let result = self.advance();
+        if result.is_err() {
+            self.finish();
+        }
+        result
+    }
+
+    fn finish(&mut self) {
+        self.state = State::Done;
+        self.buffer = BytesMut::new();
+    }
+
+    fn advance(&mut self) -> Result<Option<Frame>, FlacError> {
+        loop {
+            let has_moved = match self.state {
+                State::Marker => self.read_marker()?,
+                State::MetadataHeader => self.read_metadata_header()?,
+                State::Metadata { left, is_last } => self.pass_metadata(left, is_last)?,
+                State::Frames => return self.read_frame(),
+                State::Done => return Ok(None),
+            };
+            if !has_moved {
+                return if self.ended {
+                    Err(FlacError::Truncated)
+                } else {
+                    Ok(None)
+                };
+            }
+        }
+    }
+
+    // The next three return whether there was enough data to move on.
+
+    fn read_marker(&mut self) -> Result<bool, FlacError> {
+        let length = self.buffer.len().min(MARKER.len());
+        if self.buffer.get(..length) != MARKER.get(..length) || (self.ended && length == 0) {
+            return Err(FlacError::NotFlac);
+        }
+        if length < MARKER.len() {
+            return Ok(false);
+        }
+        self.buffer.advance(length);
+        self.state = State::MetadataHeader;
+        Ok(true)
+    }
+
+    fn read_metadata_header(&mut self) -> Result<bool, FlacError> {
+        let Some(&[kind, a, b, c]) = self.buffer.first_chunk() else {
+            return Ok(false);
+        };
+        let is_last = kind & 0x80 != 0;
+        let length = u32::from_be_bytes([0, a, b, c]) as usize;
+        self.metadata += length;
+        if self.metadata > MAX_METADATA {
+            return Err(FlacError::TooMuchMetadata);
+        }
+        if self.format.is_none() {
+            // The first block must be this one.
+            if kind & 0x7f != STREAM_INFO || length != STREAM_INFO_LENGTH {
+                return Err(FlacError::Malformed);
+            }
+            let Some(info) = self.buffer.get(4..4 + STREAM_INFO_LENGTH) else {
+                return Ok(false);
+            };
+            self.format = Some(read_stream_info(info).ok_or(FlacError::Malformed)?);
+        }
+        self.buffer.advance(4);
+        self.state = State::Metadata {
+            left: length,
+            is_last,
+        };
+        Ok(true)
+    }
+
+    fn pass_metadata(&mut self, left: usize, is_last: bool) -> Result<bool, FlacError> {
+        let length = left.min(self.buffer.len());
+        self.buffer.advance(length);
+        let left = left - length;
+        self.state = match (left, is_last) {
+            (0, true) => State::Frames,
+            (0, false) => State::MetadataHeader,
+            _ => State::Metadata { left, is_last },
+        };
+        Ok(left == 0)
+    }
+
+    fn read_frame(&mut self) -> Result<Option<Frame>, FlacError> {
+        if self.buffer.len() < MAX_HEADER && !self.ended {
+            return Ok(None);
+        }
+        if self.buffer.is_empty() {
+            self.finish();
+            return Ok(None);
+        }
+        let format = self.format.ok_or(FlacError::Malformed)?;
+        let Some(header) = FrameHeader::read(&self.buffer, format) else {
+            return Err(if is_cut_off_header(&self.buffer) {
+                FlacError::Truncated
+            } else {
+                FlacError::Malformed
+            });
+        };
+        if header.format != format {
+            return Err(FlacError::FormatChanged);
+        }
+        let Some(length) = self.find_end(header.length, format)? else {
+            return Ok(None);
+        };
+        self.searched = 0;
+        self.checksum = 0;
+        Ok(Some(Frame {
+            bytes: self.buffer.split_to(length).freeze(),
+            samples: header.samples,
+        }))
+    }
+
+    /// Finds the length of the frame at the start of the buffer. `None` means
+    /// that it needs another piece.
+    ///
+    /// The checksum at the end of a frame makes the checksum of the whole
+    /// frame zero. That alone happens by chance in one of 65,536 places, so
+    /// the header of another frame must follow.
+    fn find_end(
+        &mut self,
+        header_length: usize,
+        format: StreamFormat,
+    ) -> Result<Option<usize>, FlacError> {
+        if self.searched == 0 {
+            self.search_on(header_length);
+        }
+        loop {
+            let rest = self.buffer.get(self.searched..).unwrap_or_default();
+            let to_sync = rest.iter().position(|byte| *byte == 0xff);
+            self.search_on(to_sync.unwrap_or(rest.len()));
+            if self.searched > MAX_FRAME {
+                return Err(FlacError::FrameTooLarge);
+            }
+            let rest = self.buffer.get(self.searched..).unwrap_or_default();
+            if rest.len() < MAX_HEADER && !self.ended {
+                return Ok(None);
+            }
+            if rest.is_empty() {
+                return self.find_last_end().map(Some);
+            }
+            if self.checksum == 0 && FrameHeader::read(rest, format).is_some() {
+                return Ok(Some(self.searched));
+            }
+            self.search_on(1);
+        }
+    }
+
+    /// Adds the next bytes to the checksum.
+    fn search_on(&mut self, length: usize) {
+        let end = self.searched + length;
+        if let Some(bytes) = self.buffer.get(self.searched..end) {
+            self.checksum = crc16(self.checksum, bytes);
+            self.searched = end;
+        }
+    }
+
+    /// Finds the end of the last frame. Three things can follow it that are
+    /// not a frame: a tag, zeros, or a header that is cut off.
+    fn find_last_end(&mut self) -> Result<usize, FlacError> {
+        let length = self.buffer.len();
+        let zeros = self.buffer.iter().rev().take_while(|b| **b == 0).count();
+        let mut checksum = 0;
+        for (position, byte) in self.buffer.iter().enumerate() {
+            if checksum == 0 && position > 0 {
+                let rest = self.buffer.get(position..).unwrap_or_default();
+                // Zeros do not change a checksum of zero. One or two can be
+                // the checksum itself.
+                let is_padding = rest.len() > 2 && rest.len() <= zeros;
+                if is_padding || is_tag(rest) {
+                    self.buffer.truncate(position);
+                    return Ok(position);
+                }
+                if is_cut_off_header(rest) {
+                    return Ok(position);
+                }
+            }
+            checksum = crc16(checksum, &[*byte]);
+        }
+        if checksum == 0 {
+            Ok(length)
+        } else {
+            Err(FlacError::Truncated)
+        }
+    }
+}
+
+fn is_cut_off_header(bytes: &[u8]) -> bool {
+    bytes.len() < MAX_HEADER && matches!(bytes, [0xff] | [0xff, 0xf8 | 0xf9, ..])
+}
+
+fn is_tag(bytes: &[u8]) -> bool {
+    [b"TAG".as_slice(), b"APETAGEX", b"ID3"]
+        .iter()
+        .any(|tag| bytes.starts_with(tag))
+}
+
+fn read_stream_info(block: &[u8]) -> Option<StreamFormat> {
+    // 20 bits of sample rate, 3 of channels and 5 of sample size.
+    let (_, rest) = block.split_at_checked(10)?;
+    let bits = u32::from_be_bytes(*rest.first_chunk()?);
+    let format = StreamFormat {
+        sample_rate: bits >> 12,
+        channels: (bits >> 9 & 0b111) as u8 + 1,
+        bits_per_sample: (bits >> 4 & 0b1_1111) as u8 + 1,
+    };
+    (format.sample_rate > 0 && format.bits_per_sample >= 4).then_some(format)
+}
+
+struct FrameHeader {
+    /// In bytes, with the checksum.
+    length: usize,
+    samples: u32,
+    format: StreamFormat,
+}
+
+impl FrameHeader {
+    /// Reads the header at the start of `bytes`. A header can leave out parts
+    /// of the format, and `file` then has them.
+    fn read(bytes: &[u8], file: StreamFormat) -> Option<Self> {
+        let (&[0xff, sync, sizes, layout], rest) = bytes.split_first_chunk()? else {
+            return None;
+        };
+        if sync & 0xfe != 0xf8 || layout & 1 != 0 {
+            return None;
+        }
+        let number_length = coded_number_length(rest)?;
+        let mut rest = rest.get(number_length..)?;
+
+        let samples = match sizes >> 4 {
+            0 => return None,
+            1 => 192,
+            code @ 2..=5 => 576 << (code - 2),
+            6 => u32::from(take::<1>(&mut rest)?[0]) + 1,
+            7 => u32::from(u16::from_be_bytes(take(&mut rest)?)) + 1,
+            code => 256 << (code - 8),
+        };
+        let sample_rate = match sizes & 0x0f {
+            0 => file.sample_rate,
+            1 => 88_200,
+            2 => 176_400,
+            3 => 192_000,
+            4 => 8_000,
+            5 => 16_000,
+            6 => 22_050,
+            7 => 24_000,
+            8 => 32_000,
+            9 => 44_100,
+            10 => 48_000,
+            11 => 96_000,
+            12 => u32::from(take::<1>(&mut rest)?[0]) * 1000,
+            13 => u32::from(u16::from_be_bytes(take(&mut rest)?)),
+            14 => u32::from(u16::from_be_bytes(take(&mut rest)?)) * 10,
+            _ => return None,
+        };
+        let channels = match layout >> 4 {
+            code @ 0..=7 => code + 1,
+            // Two channels, stored as one and a difference.
+            8..=10 => 2,
+            _ => return None,
+        };
+        let bits_per_sample = match layout >> 1 & 0b111 {
+            0 => file.bits_per_sample,
+            1 => 8,
+            2 => 12,
+            4 => 16,
+            5 => 20,
+            6 => 24,
+            7 => 32,
+            _ => return None,
+        };
+
+        let without_checksum = bytes.len() - rest.len();
+        let [checksum] = take(&mut rest)?;
+        if crc8(bytes.get(..without_checksum)?) != checksum {
+            return None;
+        }
+        Some(Self {
+            length: without_checksum + 1,
+            samples,
+            format: StreamFormat {
+                sample_rate,
+                channels,
+                bits_per_sample,
+            },
+        })
+    }
+}
+
+/// The number of a frame or a sample has a form like UTF-8, with up to 7
+/// bytes. The first byte says how many there are.
+fn coded_number_length(bytes: &[u8]) -> Option<usize> {
+    let length = match bytes.first()?.leading_ones() {
+        0 => 1,
+        ones @ 2..=7 => ones as usize,
+        _ => return None,
+    };
+    let others = bytes.get(1..length)?;
+    others
+        .iter()
+        .all(|byte| byte & 0xc0 == 0x80)
+        .then_some(length)
+}
+
+fn take<const N: usize>(bytes: &mut &[u8]) -> Option<[u8; N]> {
+    let (taken, rest) = bytes.split_first_chunk()?;
+    *bytes = rest;
+    Some(*taken)
+}
+
+const CRC8: [u8; 256] = {
+    let wide = crc_table(0x07 << 8);
+    let mut table = [0; 256];
+    let mut index = 0;
+    while index < 256 {
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "a bad index in a const does not compile"
+        )]
+        {
+            table[index] = (wide[index] >> 8) as u8;
+        }
+        index += 1;
+    }
+    table
+};
+const CRC16: [u16; 256] = crc_table(0x8005);
+
+/// The checksum of each single byte, most significant bit first. A polynomial
+/// of 8 bits goes in the upper half.
+const fn crc_table(polynomial: u16) -> [u16; 256] {
+    let mut table = [0; 256];
+    let mut index = 0;
+    while index < 256 {
+        let mut value = (index as u16) << 8;
+        let mut bit = 0;
+        while bit < 8 {
+            let carry = value & 0x8000 != 0;
+            value <<= 1;
+            if carry {
+                value ^= polynomial;
+            }
+            bit += 1;
+        }
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "a bad index in a const does not compile"
+        )]
+        {
+            table[index] = value;
+        }
+        index += 1;
+    }
+    table
+}
+
+fn crc8(bytes: &[u8]) -> u8 {
+    bytes.iter().fold(0, |checksum, byte| {
+        let index = usize::from(checksum ^ byte);
+        CRC8.get(index).copied().unwrap_or_default()
+    })
+}
+
+fn crc16(checksum: u16, bytes: &[u8]) -> u16 {
+    bytes.iter().fold(checksum, |checksum, byte| {
+        let [high, low] = checksum.to_be_bytes();
+        let value = CRC16.get(usize::from(high ^ byte)).copied();
+        value.unwrap_or_default() ^ u16::from(low) << 8
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CD: StreamFormat = StreamFormat {
+        sample_rate: 44_100,
+        channels: 2,
+        bits_per_sample: 16,
+    };
+
+    /// A frame with 16-bit stereo samples and no compression. `number` is
+    /// already in its coded form.
+    fn frame_with(sync: u8, sizes: u8, layout: u8, number: &[u8], audio: &[u8]) -> Vec<u8> {
+        assert_eq!(audio.len() % 4, 0);
+        let mut bytes = vec![0xff, sync, 0x70 | sizes, layout];
+        bytes.extend(number);
+        bytes.extend((audio.len() as u16 / 4 - 1).to_be_bytes());
+        bytes.push(crc8(&bytes));
+        for channel in audio.chunks(audio.len() / 2) {
+            bytes.push(0b0000_0010); // "not compressed"
+            bytes.extend(channel);
+        }
+        bytes.extend(crc16(0, &bytes).to_be_bytes());
+        bytes
+    }
+
+    fn frame(number: u8, audio: &[u8]) -> Vec<u8> {
+        frame_with(0xf8, 9, 0x18, &[number], audio)
+    }
+
+    fn metadata(kind: u8, content: &[u8]) -> Vec<u8> {
+        let mut bytes = (content.len() as u32).to_be_bytes().to_vec();
+        bytes[0] = kind;
+        bytes.extend(content);
+        bytes
+    }
+
+    fn stream_info(format: StreamFormat) -> Vec<u8> {
+        let mut content = vec![0; STREAM_INFO_LENGTH];
+        let bits = format.sample_rate << 12
+            | u32::from(format.channels - 1) << 9
+            | u32::from(format.bits_per_sample - 1) << 4;
+        content[10..14].copy_from_slice(&bits.to_be_bytes());
+        content
+    }
+
+    fn file(frames: &[Vec<u8>]) -> Vec<u8> {
+        let mut bytes = MARKER.to_vec();
+        bytes.extend(metadata(STREAM_INFO, &stream_info(CD)));
+        bytes.extend(metadata(0x84, b"some tags"));
+        bytes.extend(frames.concat());
+        bytes
+    }
+
+    /// Reads a file in pieces of one size.
+    fn read(bytes: &[u8], piece: usize) -> (Vec<Vec<u8>>, Result<(), FlacError>) {
+        let mut reader = FrameReader::new();
+        let mut frames = Vec::new();
+        let mut pieces = bytes.chunks(piece);
+        loop {
+            match pieces.next() {
+                Some(piece) => reader.push(piece),
+                None => reader.end(),
+            }
+            loop {
+                match reader.next_frame() {
+                    Ok(Some(frame)) => frames.push(frame.bytes.to_vec()),
+                    Ok(None) => break,
+                    Err(error) => {
+                        assert_eq!(reader.next_frame(), Ok(None));
+                        return (frames, Err(error));
+                    }
+                }
+            }
+            if reader.ended {
+                return (frames, Ok(()));
+            }
+        }
+    }
+
+    fn read_whole(bytes: &[u8]) -> (Vec<Vec<u8>>, Result<(), FlacError>) {
+        read(bytes, usize::MAX)
+    }
+
+    fn three_frames() -> Vec<Vec<u8>> {
+        vec![frame(0, &[7; 64]), frame(1, &[0xff; 64]), frame(2, &[9; 8])]
+    }
+
+    #[test]
+    fn the_checksums_are_those_of_flac() {
+        // The check values of CRC-8/SMBUS and CRC-16/UMTS.
+        assert_eq!(crc8(b"123456789"), 0xf4);
+        assert_eq!(crc16(0, b"123456789"), 0xfee8);
+    }
+
+    #[test]
+    fn a_file_in_pieces_of_any_size_gives_the_same_frames() {
+        let bytes = file(&three_frames());
+        for piece in 1..=bytes.len() {
+            assert_eq!(read(&bytes, piece), (three_frames(), Ok(())), "{piece}");
+        }
+    }
+
+    #[test]
+    fn the_format_and_the_samples_are_read() {
+        let mut reader = FrameReader::new();
+        assert_eq!(reader.format(), None);
+        reader.push(&file(&three_frames()));
+        let frame = reader.next_frame().unwrap().unwrap();
+        assert_eq!(frame.samples, 16);
+        assert_eq!(reader.format(), Some(CD));
+
+        let hi_res = StreamFormat {
+            sample_rate: 192_000,
+            channels: 8,
+            bits_per_sample: 24,
+        };
+        assert_eq!(read_stream_info(&stream_info(hi_res)), Some(hi_res));
+    }
+
+    #[test]
+    fn the_duration_is_exact_and_does_not_overflow() {
+        assert_eq!(CD.duration(1_470_000), Duration::from_nanos(33_333_333_333));
+        assert_eq!(CD.duration(44_100 * 3600), Duration::from_secs(3600));
+        assert!(CD.duration(u64::MAX) > Duration::from_secs(1 << 40));
+    }
+
+    #[test]
+    fn each_way_to_write_a_header_is_known() {
+        let header = |bytes: &[u8]| {
+            let mut bytes = bytes.to_vec();
+            bytes.push(crc8(&bytes));
+            FrameHeader::read(&bytes, CD).map(|h| {
+                assert_eq!(h.length, bytes.len());
+                (
+                    h.samples,
+                    h.format.sample_rate,
+                    h.format.channels,
+                    h.format.bits_per_sample,
+                )
+            })
+        };
+        // The form that most files have: 4096 samples, 44.1 kHz.
+        assert_eq!(
+            header(&[0xff, 0xf8, 0xc9, 0x18, 0]),
+            Some((4096, 44_100, 2, 16))
+        );
+        // Stereo as a difference, 24-bit/192 kHz.
+        assert_eq!(
+            header(&[0xff, 0xf8, 0xc3, 0xac, 0]),
+            Some((4096, 192_000, 2, 24))
+        );
+        // Nothing but what the file says.
+        assert_eq!(
+            header(&[0xff, 0xf8, 0x10, 0x10, 0]),
+            Some((192, 44_100, 2, 16))
+        );
+        // Block size and sample rate after the number.
+        assert_eq!(
+            header(&[0xff, 0xf9, 0x6c, 0x08, 0, 99, 96]),
+            Some((100, 96_000, 1, 16))
+        );
+        assert_eq!(
+            header(&[0xff, 0xf9, 0x7d, 0x08, 0, 0xff, 0xff, 0xac, 0x44]),
+            Some((65_536, 44_100, 1, 16))
+        );
+        assert_eq!(
+            header(&[0xff, 0xf9, 0x5e, 0x08, 0, 0x11, 0x3a]),
+            Some((4608, 44_100, 1, 16))
+        );
+        // The longest number.
+        let long = [
+            0xff, 0xf9, 0xc9, 0x18, 0xfe, 0xbf, 0xbf, 0xbf, 0xbf, 0xbf, 0xbf,
+        ];
+        assert!(header(&long).is_some());
+
+        for bad in [
+            [0xff, 0xfa, 0xc9, 0x18, 0],    // a reserved bit
+            [0xff, 0xf8, 0xc9, 0x19, 0],    // another one
+            [0xff, 0xf8, 0x09, 0x18, 0],    // no block size
+            [0xff, 0xf8, 0xcf, 0x18, 0],    // no sample rate
+            [0xff, 0xf8, 0xc9, 0xb8, 0],    // no such layout
+            [0xff, 0xf8, 0xc9, 0x16, 0],    // no such sample size
+            [0xff, 0xf8, 0xc9, 0x18, 0x80], // a number cannot begin like this
+            [0xff, 0xf8, 0xc9, 0x18, 0xc2], // a number that is cut off
+        ] {
+            assert_eq!(header(&bad), None, "{bad:x?}");
+        }
+    }
+
+    #[test]
+    fn audio_that_looks_like_a_header_does_not_end_a_frame() {
+        let header = &frame(1, &[0; 8])[..8];
+        assert!(FrameHeader::read(header, CD).is_some());
+        let frames = vec![frame(0, &header.repeat(8)), frame(1, &header.repeat(4))];
+        assert_eq!(read_whole(&file(&frames)), (frames, Ok(())));
+    }
+
+    #[test]
+    fn a_checksum_that_is_right_by_chance_does_not_end_a_frame() {
+        let mut bad_header = frame(1, &[0; 8])[..8].to_vec();
+        bad_header[7] ^= 1;
+        for follows in [vec![0xff; 8], bad_header] {
+            // The audio has the checksum of all that comes before it.
+            let start = &frame(0, &[0; 32])[..9];
+            let mut audio = crc16(0, start).to_be_bytes().to_vec();
+            audio.extend(follows);
+            audio.resize(32, 5);
+            let frames = vec![frame(0, &audio), frame(1, &[9; 8])];
+            assert_eq!(read_whole(&file(&frames)), (frames, Ok(())));
+        }
+    }
+
+    #[test]
+    fn a_tag_after_the_last_frame_is_dropped() {
+        for tag in ["TAG and 125 bytes", "APETAGEX and more", "ID3"] {
+            let mut bytes = file(&three_frames());
+            bytes.extend(tag.as_bytes());
+            for piece in [1, 10, bytes.len()] {
+                assert_eq!(read(&bytes, piece), (three_frames(), Ok(())), "{tag}");
+            }
+        }
+    }
+
+    #[test]
+    fn zeros_after_the_last_frame_are_dropped() {
+        for count in [3, 100, 5000] {
+            let mut bytes = file(&three_frames());
+            bytes.extend(vec![0; count]);
+            for piece in [1, 10, bytes.len()] {
+                assert_eq!(read(&bytes, piece), (three_frames(), Ok(())), "{count}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_checksum_that_ends_with_zero_is_kept() {
+        let last = (0..=u16::MAX)
+            .map(|value| frame(1, &[value.to_be_bytes(), [1, 2], [3, 4], [5, 6]].concat()))
+            .find(|frame| frame.ends_with(&[0]))
+            .unwrap();
+        let frames = vec![frame(0, &[7; 64]), last];
+        assert_eq!(read_whole(&file(&frames)), (frames, Ok(())));
+    }
+
+    #[test]
+    fn a_file_that_is_cut_off_gives_its_whole_frames() {
+        let whole = file(&three_frames());
+        let last = three_frames()[2].len();
+        for missing in 1..last {
+            let (frames, result) = read_whole(&whole[..whole.len() - missing]);
+            assert_eq!(frames, three_frames()[..2], "{missing}");
+            assert_eq!(result, Err(FlacError::Truncated), "{missing}");
+        }
+        for length in 1..whole.len() - three_frames().concat().len() {
+            let result = read_whole(&whole[..length]);
+            assert_eq!(result, (Vec::new(), Err(FlacError::Truncated)), "{length}");
+        }
+    }
+
+    #[test]
+    fn a_damaged_frame_never_comes_out() {
+        let whole = file(&three_frames());
+        let start = whole.len() - three_frames().concat().len();
+        for position in start..whole.len() {
+            let mut damaged = whole.clone();
+            damaged[position] ^= 0x10;
+            let (frames, result) = read_whole(&damaged);
+            assert!(result.is_err(), "{position}");
+            assert!(frames.len() < 3, "{position}");
+            assert!(frames.iter().all(|f| three_frames().contains(f)));
+        }
+    }
+
+    #[test]
+    fn a_frame_with_another_format_is_refused() {
+        for (sizes, layout) in [(10, 0x18), (9, 0x08), (9, 0x1c)] {
+            let other = frame_with(0xf8, sizes, layout, &[1], &[0; 16]);
+            let bytes = file(&[frame(0, &[7; 64]), other]);
+            let expected = (vec![frame(0, &[7; 64])], Err(FlacError::FormatChanged));
+            assert_eq!(read_whole(&bytes), expected);
+        }
+    }
+
+    #[test]
+    fn other_files_are_refused() {
+        for bytes in [&b""[..], b"ID3 and an MP3", b"RIFF", b"fLa!", b"OggS"] {
+            assert_eq!(read_whole(bytes), (Vec::new(), Err(FlacError::NotFlac)));
+        }
+        let not_first = [MARKER, &metadata(0x84, b"tags")].concat();
+        let too_short = [MARKER, &metadata(0x80, &[0; 33])].concat();
+        let no_rate = [MARKER, &metadata(0x80, &[0; 34])].concat();
+        let no_frame = [file(&[]), vec![0; 100]].concat();
+        for bytes in [not_first, too_short, no_rate, no_frame] {
+            assert_eq!(read_whole(&bytes), (Vec::new(), Err(FlacError::Malformed)));
+        }
+        assert_eq!(read_whole(&file(&[])), (Vec::new(), Ok(())));
+    }
+
+    #[test]
+    fn metadata_has_a_limit_and_is_not_kept() {
+        let mut reader = FrameReader::new();
+        reader.push(MARKER);
+        reader.push(&metadata(STREAM_INFO, &stream_info(CD)));
+        let block = metadata(6, &vec![0; 0xff_ffff]);
+        for _ in 0..3 {
+            assert_eq!(reader.next_frame(), Ok(None));
+            for piece in block.chunks(65_536) {
+                reader.push(piece);
+                assert_eq!(reader.next_frame(), Ok(None));
+                assert!(reader.buffer.len() < MAX_HEADER);
+            }
+        }
+        reader.push(&block[..4]);
+        assert_eq!(reader.next_frame(), Err(FlacError::TooMuchMetadata));
+    }
+
+    #[test]
+    fn a_frame_without_an_end_is_refused_soon() {
+        // The slowest content: each byte could begin a header.
+        let started = std::time::Instant::now();
+        let mut reader = FrameReader::new();
+        reader.push(&file(&[]));
+        reader.push(&frame(0, &[0; 8])[..10]);
+        let piece = [0xff; 1000];
+        let mut pushed = 0;
+        let error = loop {
+            reader.push(&piece);
+            pushed += piece.len();
+            if let Err(error) = reader.next_frame() {
+                break error;
+            }
+        };
+        assert_eq!(error, FlacError::FrameTooLarge);
+        assert!(pushed < MAX_FRAME + 2 * piece.len());
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+}

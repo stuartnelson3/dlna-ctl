@@ -47,7 +47,7 @@ Cases that need a test:
 - A frame number that needs more bytes than before
 - A file that already has variable block sizes
 - Audio data that looks like a frame header
-- Data after the last frame, such as an old tag: drop it
+- Data after the last frame, such as an old tag or zeros: drop it
 - A frame whose format differs from the header of its file: refuse it
 - A file that is cut off: keep each complete frame, then report the error
 - A file that is not FLAC, whatever the server says: play it direct

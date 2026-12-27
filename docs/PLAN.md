@@ -129,7 +129,7 @@ The experiments used scripts and one minute of music. This milestone starts with
 
 Each step is at least one commit with its tests.
 
-- [ ] **FLAC frames.** Read a file in pieces and find each frame. Tests use small files that the test code makes. Cases are in `docs/DESIGN.md`
+- [x] **FLAC frames.** Read a file in pieces and find each frame. Tests use small files that the test code makes. Cases are in `docs/DESIGN.md`
 - [ ] **FLAC joiner.** One header, new sample numbers, new checksums. Test: the audio data of each frame does not change. By hand: compare the samples of real tracks with a decoder
 - [ ] **Audio from the media server.** Read a track in pieces, with a limit on the wait and not on the total. Continue with `Range` after a lost connection
 - [ ] **Stream server.** The rules in "Listening port". Tests: wrong address, wrong path, wrong method, slow request, third connection, two requests for one stream, closed port after the end

@@ -14,6 +14,7 @@ pub mod content_directory;
 pub mod description;
 pub mod didl;
 pub mod discovery;
+pub mod flac;
 pub mod http;
 pub mod metadata;
 pub mod service;
