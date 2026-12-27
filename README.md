@@ -81,7 +81,8 @@ port = 8202          # the port for the amplifier, to allow in a firewall
 
 | Key | Action |
 |---|---|
-| `j` `k`, arrows, Page Up, Page Down, Home, End | Move |
+| `j` `k`, arrows, Home, End | Move |
+| `Ctrl+D` / `Ctrl+U`, `Ctrl+A` | Move 10 rows down / up. Page Down and Page Up too |
 | `Enter`, `l` | Open a container, add a track, or play from the queue |
 | `Backspace`, `h` | Go up one level |
 | `a` | Add the track, or all tracks of the container |

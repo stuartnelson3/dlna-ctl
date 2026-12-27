@@ -20,8 +20,12 @@ use crate::text;
 /// The width of `1:02:05`.
 const TIME_WIDTH: u16 = 7;
 
-const HELP: [(&str, &str); 17] = [
-    ("j k, arrows", "Move. Page Up, Page Down, Home and End too"),
+const HELP: [(&str, &str); 18] = [
+    ("j k, arrows", "Move. Home and End too"),
+    (
+        "Ctrl+D Ctrl+U",
+        "Move 10 rows. Page Down, Page Up and Ctrl+A too",
+    ),
     (
         "Enter, l",
         "Open a container, add a track, or play from the queue",

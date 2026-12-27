@@ -13,7 +13,7 @@ use std::time::Duration;
 use crate::text;
 
 const SEEK_STEP: Duration = Duration::from_secs(10);
-/// How many rows Page Up and Page Down move.
+/// How many rows Page Up, Page Down and the control keys move.
 const PAGE_STEP: usize = 10;
 /// Get the next page when the selection is this close to the end.
 const LOAD_AHEAD: usize = 60;
@@ -155,8 +155,14 @@ impl App {
         }
         self.note = None;
         if key.modifiers.contains(KeyModifiers::CONTROL) {
-            // The terminal sends no signal for this in raw mode.
-            return (key.code == KeyCode::Char('c')).then_some(Action::Quit);
+            let code = match key.code {
+                // The terminal sends no signal for this in raw mode.
+                KeyCode::Char('c') => return Some(Action::Quit),
+                KeyCode::Char('d') => KeyCode::PageDown,
+                KeyCode::Char('u' | 'a') => KeyCode::PageUp,
+                _ => return None,
+            };
+            return self.key(KeyEvent::from(code), now);
         }
         if self.shows_help && key.code != KeyCode::Char('q') {
             self.shows_help = false;
@@ -354,6 +360,26 @@ mod tests {
         assert_eq!(press(&mut app(), "q"), Some(Action::Quit));
         let control_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
         assert_eq!(app().key(control_c, &snapshot(0)), Some(Action::Quit));
+    }
+
+    #[test]
+    fn control_keys_move_ten_rows() {
+        let now = snapshot(30);
+        let mut app = app();
+        press(&mut app, "\t");
+        for (key, row) in [
+            ('d', 10),
+            ('d', 20),
+            ('u', 10),
+            ('d', 20),
+            ('a', 10),
+            ('x', 10),
+        ] {
+            let key = KeyEvent::new(KeyCode::Char(key), KeyModifiers::CONTROL);
+            // Above all, it removes nothing.
+            assert_eq!(app.key(key, &now), None);
+            assert_eq!(app.queue_row(30), row, "{key:?}");
+        }
     }
 
     #[test]
