@@ -130,6 +130,7 @@ More tries on 2026-12-27, with the pause of the amp and an open connection. At t
 - **A new stream is only a little slower.** `PLAYING` came 3.9 to 5.1 s after `Play` in 11 starts, and the sound begins up to 1 s before that. With the pause of the amp it was 3.1 to 3.5 s.
 - **More audio at the start does not help.** With 60 s at once, `PLAYING` came after 4.9 s.
 - **The amp does not read a stream before `Play`.** After `SetAVTransportURI` alone, no request came in 12 s. The state was `TRANSITIONING`, and later `PAUSED_PLAYBACK`.
+- **`Play` just after `Pause` is refused.** The amp accepted a `Pause`, and answered a `Play` 15 ms later with fault 701. This was an MP3 file that the amp read by itself.
 - **The state can be old after `Stop`.** The amp accepted a `Stop`, and still reported `PAUSED_PLAYBACK` just after it.
 
 #### A very short frame between two tracks

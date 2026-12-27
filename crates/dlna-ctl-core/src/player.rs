@@ -312,6 +312,9 @@ pub(crate) struct Following {
     settles_at: Duration,
     /// The user wants this, and the amp does not know it yet.
     pause_wanted: Option<bool>,
+    /// Do not send `Pause` or `Play` before this time.
+    pause_not_before: Duration,
+    pause_retries: u32,
     seek_wanted: Option<Duration>,
 }
 
@@ -924,6 +927,7 @@ impl PlayerState {
             }
             (Phase::Following(following), Ok(_)) => {
                 following.is_paused = *request == AmpRequest::Pause;
+                following.pause_retries = 0;
                 following.settles_at = now + SETTLE;
                 self.poll_at = now + POLL_PLAYING;
                 // The time of the pause does not count as playing time.
@@ -931,8 +935,20 @@ impl PlayerState {
                     progress.at = now;
                 }
             }
-            (Phase::Following(_), Err(AmpError::Fault(code))) => {
-                self.error = Some(PlayerError::Refused(code));
+            (Phase::Following(following), Err(AmpError::Fault(code))) => {
+                // The SA2 refuses a `Play` that comes just after a `Pause`.
+                let is_too_soon = matches!(code, Some(701 | 705));
+                let mut wanted = following.pause_wanted;
+                if is_too_soon && following.pause_retries < MAX_RETRIES {
+                    following.pause_retries += 1;
+                    following.pause_not_before = now + RETRY_AFTER;
+                    wanted = wanted.or(Some(*request == AmpRequest::Pause));
+                } else {
+                    following.pause_retries = 0;
+                    self.error = Some(PlayerError::Refused(code));
+                }
+                // A newer wish can be what the amp does already.
+                following.pause_wanted = wanted.filter(|wanted| *wanted != following.is_paused);
             }
             _ => {}
         }
@@ -1079,6 +1095,8 @@ impl PlayerState {
             is_paused: false,
             settles_at: self.now,
             pause_wanted: None,
+            pause_not_before: self.now,
+            pause_retries: 0,
             seek_wanted: None,
         });
         self.followed(poll);
@@ -1320,7 +1338,9 @@ impl PlayerState {
             }
         }
         if let Phase::Following(following) = &mut self.phase {
-            if let Some(pause) = following.pause_wanted.take() {
+            if self.now >= following.pause_not_before
+                && let Some(pause) = following.pause_wanted.take()
+            {
                 return Some(self.request(if pause {
                     AmpRequest::Pause
                 } else {

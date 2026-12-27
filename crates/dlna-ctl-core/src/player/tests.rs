@@ -1705,3 +1705,57 @@ fn a_start_after_the_end_of_a_track_goes_to_the_next_one() {
     assert_eq!(sim.state.phase, Phase::Idle);
     assert_eq!(sim.state.error, None);
 }
+
+#[test]
+fn a_pause_or_play_that_comes_too_soon_is_sent_again() {
+    let mut sim = Sim::direct(vec![mp3("a")]);
+    sim.command(Command::TogglePause);
+    sim.command(Command::TogglePause);
+    assert_eq!(changes(&sim.accept()), ["Play"]);
+    // The SA2 is still busy with the pause.
+    assert_eq!(changes(&sim.reply(FAULT)), [""; 0]);
+    assert!(sim.state.is_playing());
+    assert_eq!(sim.state.error, None);
+    sim.now += RETRY_AFTER;
+    // A look at the amp can be on its way.
+    let mut effects = sim.send(Input::Tick);
+    if sim.in_flight() == Some(AmpRequest::Poll) {
+        effects.extend(sim.hears(Paused, 3));
+    }
+    assert_eq!(changes(&effects), ["Play"]);
+    sim.accept();
+    assert!(!sim.following().is_paused);
+
+    // Another press during the wait takes the wish back.
+    sim.command(Command::TogglePause);
+    sim.reply(FAULT);
+    sim.command(Command::TogglePause);
+    sim.now += seconds(1);
+    assert_eq!(changes(&sim.send(Input::Tick)), [""; 0]);
+
+    // An amp that always refuses.
+    let mut sim = Sim::direct(vec![mp3("a")]);
+    let mut count = 0;
+    sim.command(Command::Pause);
+    while sim.state.error.is_none() {
+        match sim.in_flight() {
+            Some(AmpRequest::Pause) => {
+                count += 1;
+                sim.reply(FAULT);
+            }
+            Some(AmpRequest::Poll) => {
+                sim.hears(Playing, 3);
+            }
+            Some(_) => {
+                sim.volume(Some(24));
+            }
+            None => {
+                sim.now += Duration::from_millis(250);
+                sim.send(Input::Tick);
+            }
+        }
+    }
+    assert_eq!(sim.state.error, Some(PlayerError::Refused(Some(701))));
+    assert_eq!(count, 1 + MAX_RETRIES);
+    assert!(sim.state.is_playing());
+}
