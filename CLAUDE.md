@@ -1,0 +1,32 @@
+# dlna-ctl
+
+A small UPnP/DLNA controller in Rust. It browses a media server, queues music, and plays it on a network amplifier without gaps. `SPEC.md` is the brief; it is local and not in git. See `docs/PLAN.md` for the work, `docs/DESIGN.md` for the playback design, and `docs/THREAT_MODEL.md` for security.
+
+## Rules
+
+- Work in small steps. Before you write code, state the plan in 2-3 lines.
+- Put business rules in pure functions and test them directly. Keep I/O at the edges.
+- Each change has a test. Fix a bug with a test that fails first.
+- Investigate with the real devices before you decide on a cause. Record what the amp really does in `docs/SA2.md`.
+- State edge cases and assumptions. Do not choose silently.
+- Do not add a dependency that is not in section 7 of `SPEC.md` without asking.
+- Do not add a feature from the "Not in v1" list without asking.
+- Keep the crate boundaries: `dlna-ctl` depends on `dlna-ctl-core`, which depends on `dlna-ctl-upnp`. Never the other way.
+- Update `docs/THREAT_MODEL.md` in the same commit as the behaviour it describes.
+- Use the `simple-made-easy` skill for design and review, and the `simple-english` skill for prose, if they are installed.
+
+## The amp
+
+- Ask before any command that makes the amp play or changes its volume. It drives speakers in a home.
+- Reads, such as `GetTransportInfo`, are fine.
+- Do not go past the M1 gate in `docs/PLAN.md` without a go-ahead.
+
+## Commits
+
+- Work on `main`. Do not create branches.
+- Ask before each commit. Show the files and the message, and wait for a yes.
+- Before each commit, these must pass for the workspace: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`.
+- One fix per commit. Each commit has its test.
+- Do not commit LAN addresses, hostnames, device UUIDs or the content of the library. The repository is public.
+- End the message with the `Co-Authored-By` line from the session.
+- Do not push, tag or release unless asked.

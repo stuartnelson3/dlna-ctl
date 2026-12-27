@@ -1,0 +1,156 @@
+# Implementation plan
+
+Each milestone has a goal, tasks and an exit criterion that you can check. Tick a task (`[x]`) in the commit that completes it. If the design changes, change this file in the same commit.
+
+M0 and M1 are in detail. M2 to M5 are outlines, because the M1 gate decides whether they happen.
+
+`docs/DESIGN.md` says how the player works. `docs/THREAT_MODEL.md` says what each security control is.
+
+---
+
+## M0: Skeleton
+
+**Goal:** a workspace that builds, lints and has CI, before any protocol code exists.
+
+- [x] Licenses, `MIT OR Apache-2.0`
+- [x] `CLAUDE.md`, `docs/PLAN.md`, `docs/DESIGN.md`, `docs/THREAT_MODEL.md`
+- [ ] Workspace with `crates/dlna-ctl-upnp`, `crates/dlna-ctl-core` and `crates/dlna-ctl`. Edition 2024, `rust-version = "1.90"`, shared package fields and lints in the root `Cargo.toml`
+- [ ] `#![forbid(unsafe_code)]` in all three crates
+- [ ] Add each dependency in the commit that first uses it, not now
+- [ ] `deny.toml` from dlna-rs, without its `RUSTSEC-2024-0436` exception
+- [ ] `.github/workflows/ci.yml` from dlna-rs: build and test on stable, build on 1.90, `fmt`, `clippy -D warnings`, `cargo audit`, `cargo deny`
+- [ ] A CI job that fails if `cargo tree -p dlna-ctl-core -e normal` contains `ratatui` or `crossterm`
+- [ ] The same job fails if `cargo tree -p dlna-ctl-upnp -e normal` contains `toml`, `ratatui` or `crossterm`
+- [ ] A weekly `cargo audit` and `.github/dependabot.yml`, as in dlna-rs
+
+No fuzz job yet. There is nothing to fuzz until M2.
+
+**Exit criterion:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` and `cargo deny check` pass locally, on stable and on 1.90. CI passes after the first push, which needs a go-ahead.
+
+---
+
+## M1: Gapless probe
+
+**Goal:** find out whether the SA2 plays without gaps over UPnP. This is the main risk of the project.
+
+All of this is real code in `dlna-ctl-upnp`. Later milestones use it.
+
+### Build
+
+Each step is at least one commit with its tests.
+
+- [ ] **Address policy.** A value, passed in. Tests: public address, hostname, IPv6, link-local, loopback, a different host in `LOCATION` and in a control URL
+- [ ] **HTTP client.** Hyper's low-level HTTP/1 connection API, with the byte limits and timeouts. Tests against a local server: too large, wrong `Content-Length`, too slow, redirect not followed
+- [ ] **XML text and SOAP.** One builder that escapes every value, and a reply parser that returns faults with their code. Port `find_body`, `read_text_until_end` and `resolve_general_ref` from `src/core/soap.rs` in dlna-rs, with credit. Tests: `&amp;` between words, all five entities, character references, `DOCTYPE` rejected
+- [ ] **Display text.** The function that removes control characters. Test it with `&#27;`
+- [ ] **Device description.** Name, services, control URLs. Test with and without `URLBase`
+- [ ] **Discovery.** `M-SEARCH`, reply parser, 64-device limit, choice of interface
+- [ ] **ContentDirectory `Browse`.** One page. DIDL containers and items, with IDs kept byte for byte. Tests: DIDL escaped twice, a title with `&`, `<` and quotes, an unplayable URL
+- [ ] **Resource attributes.** `duration`, `sampleFrequency` and `bitsPerSample` as optional values. Tests: 24-bit/192 kHz, MP3 without a bit depth, no attributes, zero, text, a number too large for the type
+- [ ] **DIDL builder** for the metadata that goes to the amp. `protocolInfo` stays unchanged
+- [ ] **AVTransport.** `SetAVTransportURI`, `SetNextAVTransportURI`, `Play`, `Stop`, `Seek`, `GetTransportInfo`, `GetPositionInfo`, `GetMediaInfo` (the source of `NextURI`)
+- [ ] **ConnectionManager.** `GetProtocolInfo` only
+- [ ] **`examples/gapless_probe.rs`**
+
+### The probe
+
+It takes the two description URLs and a container ID, and then does this:
+
+1. Print the amp's `Sink` value.
+2. Print the source format of both tracks. For run B, refuse to start unless both are 24-bit/192 kHz.
+3. Play the first track and seek to 30 seconds before its end.
+4. Arm the second track.
+5. Print a line with the time whenever the transport state, `TrackURI` or `NextURI` changes, and when the position goes backwards.
+
+A flag selects each variant: arm at once, no seek, and full, minimal or no metadata. The probe never changes the volume.
+
+### Run
+
+**Ask before each run. It plays sound in a home.** The listener sets the volume.
+
+- [ ] Discover the SA2 and read its descriptions. This is silent
+- [ ] Write the `Sink` value to `docs/SA2.md`. It lists what the amp says it accepts. It does not prove what the amp outputs
+- [ ] **Run A:** an album whose tracks run into each other, 16-bit/44.1 kHz
+- [ ] **Run B:** two consecutive 24-bit/192 kHz tracks
+- [ ] During each run, watch on the server when the amp asks for track 2
+
+If there is a gap, try these one at a time:
+
+- [ ] Arm right after `PLAYING`
+- [ ] Play the whole track, without the seek
+- [ ] Full metadata, minimal metadata, no metadata
+- [ ] Another 16-bit/44.1 kHz album
+
+### Record in `docs/SA2.md`
+
+No addresses, device IDs or titles. The design of `step` depends on these answers:
+
+- [ ] Does the amp return our `TrackURI` byte for byte?
+- [ ] Does `TrackURI` change at an advance, and does the position go back to zero?
+- [ ] After `Play`, `Stop` and `Seek`, how long does the amp report the old state?
+- [ ] Does a seek drop the armed track?
+- [ ] Does the amp accept an empty next URI?
+- [ ] Does it accept `SetAVTransportURI` while it plays, or does it return 705?
+- [ ] Which actions return a fault, and with which code?
+
+### Gate
+
+**Stop here and report in every case.**
+
+| Result | Next |
+|---|---|
+| Runs A and B are gapless | Go on to M2 after a go-ahead |
+| Partial: A is gapless, B is not | Report. Stuart decides whether to go on |
+| A gap in every variant | Do not build the rest. The likely alternative is one continuous stream per album from dlna-rs, which is a separate project |
+
+---
+
+## M2: Protocol crate
+
+**Goal:** finish `dlna-ctl-upnp`.
+
+- [ ] Pages of 200, with the stop at an empty page
+- [ ] RenderingControl: volume, and its range from the service description
+- [ ] The remaining controls in the threat model
+- [ ] Fuzz targets `ssdp_response`, `description`, `soap_response` and `didl`, and a CI job for them
+- [ ] A fake server, and a fake renderer with four modes: normal, rejects `SetNext`, accepts but ignores it, never updates `TrackURI`
+
+**Exit criterion:** every row in the threat model for M1 and M2 names a test.
+
+## M3: Core crate
+
+**Goal:** `step`, the driver, the controller API and the headless example.
+
+- [ ] Correct `docs/DESIGN.md` from `docs/SA2.md` first
+- [ ] Queue and cursor, then `observe`, then `next_effect`
+- [ ] Property tests and the `step` fuzz target
+- [ ] Driver: runs effects, and returns exactly one result for each
+- [ ] Controller, snapshot with `SourceFormat`, config types
+- [ ] `examples/headless.rs`
+
+**Exit criterion:** every case and every trap in `docs/DESIGN.md` has a test. The headless example plays an album on the SA2 without gaps.
+
+## M4: Terminal UI
+
+**Goal:** the `dlna-ctl` binary.
+
+- [ ] Config file, arguments, log file
+- [ ] Library, queue and status line, usable at 80x24. Test the layout with `TestBackend`
+- [ ] Source format as `source: 24-bit / 192 kHz`, with only the known parts. No text calls it the output format
+- [ ] Gapless state in words
+- [ ] Key bindings
+- [ ] Restore the terminal on exit, error and panic
+
+**Exit criterion:** Stuart can find an album, play it without gaps, seek, change the volume and quit, without help.
+
+## M5: Finish
+
+**Goal:** something to install and keep.
+
+- [ ] README: what it does, the lack of UPnP security, run as a normal user, and what happens to the music after quit
+- [ ] Example config
+- [ ] Release build and dependency check
+- [ ] Each fuzz target runs for 120 seconds without a crash
+- [ ] `ss -ltnp` shows no listening socket while the program runs
+
+**Exit criterion:** section 12 of the brief is true. No tag, push or release without a go-ahead.
