@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dlna_ctl_core::pacing::{Progress, send_limit};
 use dlna_ctl_upnp::address::{AddressPolicy, HttpUrl};
-use dlna_ctl_upnp::av_transport::{AvTransport, TransportState};
+use dlna_ctl_upnp::av_transport::{AvTransport, PositionInfo, TransportState};
 use dlna_ctl_upnp::content_directory::ContentDirectory;
 use dlna_ctl_upnp::description;
 use dlna_ctl_upnp::didl::{Item, Object, ObjectId, Resource};
@@ -39,7 +39,9 @@ SERVER and RENDERER are description URLs. CONTAINER is the ID of an album.
   --skip-after S    go to the next track when the stream is at this second; with
                     a pause, this is the stream after the pause
   --no-stop         do not send Stop before the new stream of a skip
-  --keep-port       leave the port open when the renderer plays";
+  --keep-port       leave the port open when the renderer plays
+  --direct          give the renderer the URL of the first track, of any type,
+                    and pause with its own Pause and Play";
 
 /// How long the renderer can take to start. The SA2 needs almost 10 seconds.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -69,6 +71,7 @@ struct Options {
     skip_after: Option<Duration>,
     stop_before_skip: bool,
     keep_port: bool,
+    direct: bool,
 }
 
 fn parse_options(arguments: impl IntoIterator<Item = String>) -> Result<Options, String> {
@@ -87,6 +90,7 @@ fn parse_options(arguments: impl IntoIterator<Item = String>) -> Result<Options,
         skip_after: None,
         stop_before_skip: true,
         keep_port: false,
+        direct: false,
     };
     while let Some(argument) = arguments.next() {
         let mut number = || {
@@ -99,6 +103,7 @@ fn parse_options(arguments: impl IntoIterator<Item = String>) -> Result<Options,
             "--play" => options.play = true,
             "--no-stop" => options.stop_before_skip = false,
             "--keep-port" => options.keep_port = true,
+            "--direct" => options.direct = true,
             "--first" => options.skip = from_one(number()?)?,
             "--count" => options.count = Some(from_one(number()?)? as usize + 1),
             "--start-at" => options.start_at = seconds(number()?),
@@ -128,7 +133,11 @@ struct Track {
 }
 
 /// Takes the first `count` objects, which must be FLAC tracks.
-fn choose_tracks(objects: Vec<Object>, count: Option<usize>) -> Result<Vec<Track>, String> {
+fn choose_tracks(
+    objects: Vec<Object>,
+    count: Option<usize>,
+    direct: bool,
+) -> Result<Vec<Track>, String> {
     let tracks: Vec<Track> = objects
         .into_iter()
         .take(count.unwrap_or(usize::MAX))
@@ -140,7 +149,7 @@ fn choose_tracks(objects: Vec<Object>, count: Option<usize>) -> Result<Vec<Track
                 .resource
                 .clone()
                 .map_err(|reason| format!("{}: cannot play: {reason:?}", item.title))?;
-            if resource.source_format.file_type != Some(FileType::Flac) {
+            if !direct && resource.source_format.file_type != Some(FileType::Flac) {
                 return Err(format!("{}: not a FLAC file", item.title));
             }
             Ok(Track { item, resource })
@@ -316,6 +325,80 @@ struct Probe<'a> {
 }
 
 impl Probe<'_> {
+    async fn play_tracks(&self, tracks: &[Track]) -> Result<(), ProbeError> {
+        match tracks {
+            [track, ..] if self.options.direct => self.play_direct(track).await,
+            _ => self.play_all(tracks).await,
+        }
+    }
+
+    /// Plays one track without a stream of our own, until it ends.
+    async fn play_direct(&self, track: &Track) -> Result<(), ProbeError> {
+        let url = &track.resource.url;
+        let metadata = metadata::write(&track.item, &track.resource, MetadataLevel::Full);
+        let play_sent = self.load(url, &metadata).await?;
+        let mut pause_after = self.options.pause_after;
+        let mut last_state = None;
+        let mut has_played = false;
+        while has_played || play_sent.elapsed() < PATIENCE {
+            let state = self.amp.transport_state().await;
+            let info = self.amp.position_info().await;
+            if let Ok(info) = &info {
+                self.check_owner(info, url)?;
+            }
+            let position = info.ok().and_then(|info| info.position);
+            if last_state.as_ref() != Some(&state) {
+                let position = position.map_or("?".to_string(), precise);
+                log(format!("state: {state:?} at {position}"));
+                last_state = Some(state.clone());
+            }
+            has_played |= state == Ok(TransportState::Playing);
+            if has_played && state == Ok(TransportState::Stopped) {
+                return Ok(());
+            }
+            let is_due = |after: &mut Duration| position.is_some_and(|now| now >= *after);
+            if has_played && pause_after.take_if(is_due).is_some() {
+                let started = Instant::now();
+                let result = self.amp.pause().await;
+                report("Pause", started, &result);
+                result.map_err(|_| "the renderer did not pause")?;
+                sleep(self.options.pause_for).await;
+                let started = Instant::now();
+                let result = self.amp.play().await;
+                report("Play after the pause", started, &result);
+                result.map_err(|_| "the renderer did not go on")?;
+                last_state = None;
+            }
+            sleep(POLL_INTERVAL).await;
+        }
+        Err("the renderer does not play the track".into())
+    }
+
+    /// Whether the renderer still has our URL.
+    fn check_owner(&self, info: &PositionInfo, url: &HttpUrl) -> Result<(), ProbeError> {
+        match &info.track_uri {
+            Some(uri) if uri != url.as_str() => {
+                // Debug output escapes control characters.
+                log(format!("another app uses the renderer: {uri:?}"));
+                Err(ProbeError::TakenOver)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Sends the URL and `Play`. Gives the time of the `Play`.
+    async fn load(&self, url: &HttpUrl, metadata: &str) -> Result<Instant, ProbeError> {
+        let started = Instant::now();
+        let result = self.amp.set_uri(url, metadata).await;
+        report("SetAVTransportURI", started, &result);
+        result.map_err(|_| "the renderer did not take the URL")?;
+        let play_sent = Instant::now();
+        let result = self.amp.play().await;
+        report("Play", play_sent, &result);
+        result.map_err(|_| "the renderer did not play")?;
+        Ok(play_sent)
+    }
+
     async fn play_all(&self, tracks: &[Track]) -> Result<(), ProbeError> {
         let mut actions = Actions {
             pause_after: self.options.pause_after,
@@ -404,14 +487,7 @@ impl Probe<'_> {
             return Err("there is no track to play".into());
         };
         let url = stream.server.url();
-        let started = Instant::now();
-        let result = self.amp.set_uri(url, &stream_metadata(track, url)).await;
-        report("SetAVTransportURI", started, &result);
-        result.map_err(|_| "the renderer did not take the stream")?;
-        let play_sent = Instant::now();
-        let result = self.amp.play().await;
-        report("Play", play_sent, &result);
-        result.map_err(|_| "the renderer did not play")?;
+        let play_sent = self.load(url, &stream_metadata(track, url)).await?;
 
         let mut has_changed = false;
         let mut last_state = None;
@@ -478,13 +554,7 @@ impl Probe<'_> {
                 }
             };
             // This comes first, so that no `Stop` reaches the music of another app.
-            if let Some(uri) = &info.track_uri
-                && uri != stream.server.url().as_str()
-            {
-                // Debug output escapes control characters.
-                log(format!("another app uses the renderer: {uri:?}"));
-                return Err(ProbeError::TakenOver);
-            }
+            self.check_owner(&info, stream.server.url())?;
             if state == TransportState::Stopped {
                 log(format!(
                     "stopped. Last position {}, sent {}",
@@ -602,7 +672,7 @@ async fn run(options: &Options) -> Result<(), String> {
         .browse(&ObjectId::new(options.container.as_str()), options.skip)
         .await
         .map_err(|error| format!("Browse: {error:?}"))?;
-    let tracks = choose_tracks(page.objects, options.count)?;
+    let tracks = choose_tracks(page.objects, options.count, options.direct)?;
     for (number, track) in (options.skip + 1..).zip(&tracks) {
         let length = track.resource.duration.map_or("?".to_string(), precise);
         let format = describe(track.resource.source_format);
@@ -628,7 +698,7 @@ async fn run(options: &Options) -> Result<(), String> {
 
     // From here on, the renderer must get a `Stop`, unless another app uses it.
     let result = tokio::select! {
-        result = probe.play_all(&tracks) => result,
+        result = probe.play_tracks(&tracks) => result,
         _ = tokio::signal::ctrl_c() => Err("interrupted".into()),
     };
     if result == Err(ProbeError::TakenOver) {
@@ -722,6 +792,8 @@ mod tests {
         assert!(!skip.stop_before_skip);
         assert!(!skip.keep_port);
         assert!(options("s r c --keep-port").unwrap().keep_port);
+        assert!(!skip.direct);
+        assert!(options("s r c --direct").unwrap().direct);
     }
 
     #[test]
@@ -743,7 +815,7 @@ mod tests {
     #[test]
     fn only_flac_tracks_are_taken() {
         let names = |objects, count| {
-            let tracks = choose_tracks(objects, count)?;
+            let tracks = choose_tracks(objects, count, false)?;
             let names = tracks.iter().map(|track| track.item.title.to_string());
             Ok::<Vec<String>, String>(names.collect())
         };
@@ -752,6 +824,8 @@ mod tests {
         assert_eq!(names(vec![flac("a"), mp3()], Some(1)).unwrap(), ["a"]);
         assert!(names(vec![flac("a"), mp3()], None).is_err());
         assert!(names(vec![], None).is_err());
+        // The renderer can play other types by itself.
+        assert_eq!(choose_tracks(vec![mp3()], None, true).unwrap().len(), 1);
         let unplayable = Item {
             resource: Err(Unplayable::NoHttpResource),
             ..item("a", FileType::Flac)
@@ -820,7 +894,9 @@ mod tests {
 
     #[test]
     fn the_renderer_gets_the_url_of_the_stream_and_no_length() {
-        let track = choose_tracks(vec![flac("a")], None).unwrap().remove(0);
+        let track = choose_tracks(vec![flac("a")], None, false)
+            .unwrap()
+            .remove(0);
         let url = HttpUrl::parse("http://10.0.0.2:8/1.flac", AddressPolicy::PrivateLan).unwrap();
         let text = stream_metadata(&track, &url);
         assert!(text.contains(">http://10.0.0.2:8/1.flac</res>"), "{text}");

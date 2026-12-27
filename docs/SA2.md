@@ -111,6 +111,12 @@ Three tries to go on after a pause of 30 s, at 0:20 of a stream. The amp had abo
 - **So the player does not use the pause of the amp for a joined stream.** It sends `Stop`, and later starts a new stream at the same place. In a run with a pause of 5 s, `PLAYING` came 4.9 s after `Play`. A person heard the music go on at the right place, without interruptions.
 - **A skip works with and without `Stop` before `SetAVTransportURI`.** `PLAYING` came 4.2 s after `Play` with it, and 6.0 s without it. This is one run each, and a normal start takes 4 to 8 s. A person heard about the same silence.
 
+- **The pause of the amp works for a track that it reads from the media server.** In a run with an MP3 and a pause of 30 s, `PLAYING` came 3.5 s after the second `Play`, at the same position. A person heard the music go on at the right place.
+
+#### A very short frame between two tracks
+
+The last frame of the first track had 12 samples. The amp played on into the next track, and the position went on without a break. A person heard no click and no dropout. The music is almost silent at that place, so a click would be easy to hear. So the joiner can keep such a frame as it is.
+
 #### Seek, a crash and a lost network
 
 - **A start at 5:00 in a 24-bit/192 kHz track** took 4.1 s from `Play` to `PLAYING`. That is a normal start. The search in the file took 0.25 s of it.

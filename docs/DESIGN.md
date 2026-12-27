@@ -45,7 +45,7 @@ An experiment proved this on two real tracks. Two decoders gave exactly the samp
 Cases that need a test:
 
 - A frame number that needs more bytes than before
-- A last frame with fewer than 16 samples. FLAC allows it only at the end of a stream. The joiner keeps it, because a decoder would be needed to change it. The `flac` program and `ffmpeg` both play it correctly in the middle
+- A last frame with fewer than 16 samples. FLAC allows it only at the end of a stream. The joiner keeps it, because a decoder would be needed to change it. The `flac` program, `ffmpeg` and the SA2 all play it correctly in the middle
 - A file that already has variable block sizes
 - Audio data that looks like a frame header
 - Data after the last frame, such as an old tag or zeros: drop it
@@ -84,7 +84,7 @@ The SA2 does not go on with a joined stream after its own pause. It needs new au
 - Resume takes as long as any start, 4 to 8 seconds on the SA2.
 - The amp reports whole seconds, so up to two seconds of the music can play again. Nothing is left out.
 
-A direct track uses `Pause` and `Play` of the amp. The amp reads it from the media server and can ask for the rest of the file. M2 must test this.
+A direct track uses `Pause` and `Play` of the amp. The amp reads it from the media server and can ask for the rest of the file. The SA2 went on after 3.5 s.
 
 ### When to choose the next track
 

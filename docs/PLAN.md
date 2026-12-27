@@ -147,10 +147,10 @@ cargo run --release -p dlna-ctl-core --example stream_probe -- SERVER RENDERER C
 ```
 
 - [x] **A whole album** at 16-bit/44.1 kHz, without a gap or a dropout. Done with ten tracks, 19:28
-- [ ] **A very short frame between two tracks.** The last frame of a track can have fewer than 16 samples. FLAC allows that only at the end of a stream. Two decoders accept it in the middle. Does the amp?
+- [x] **A very short frame between two tracks.** The last frame of a track can have fewer than 16 samples. FLAC allows that only at the end of a stream. Two decoders accept it in the middle, and so does the amp
 - [x] **Two 24-bit/192 kHz tracks** in one stream. This has about six times the data
 - [x] **Pause and resume.** The pause of the amp does not work with a joined stream, see `docs/SA2.md`. So a pause sends `Stop`, and a resume starts a new stream at the same place
-- [ ] **Pause of a direct track** for 30 seconds, with `Pause` and `Play` of the amp
+- [x] **Pause of a direct track** for 30 seconds, with `Pause` and `Play` of the amp. It goes on after 3.5 s, at the same place
 - [x] **Skip:** 4 to 6 s from the command to the sound, with or without `Stop` before `SetAVTransportURI`
 - [x] **Seek** in a 24-bit/192 kHz track: 4.1 s, the same as a normal start
 - [x] **A lost program:** the amp plays on for about 15 s after a forced kill
