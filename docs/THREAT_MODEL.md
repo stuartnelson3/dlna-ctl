@@ -24,9 +24,9 @@ The config file and the command line are trusted. The person who runs the progra
 | Threat | Control | Milestone | Status |
 |---|---|---|---|
 | Remote connection to this program | No TCP listener. The only bound socket is the temporary UDP socket for discovery | M1 | planned |
-| A device sends us to another host | See "Address policy" | M1 | URL rules done: tests in `address.rs`. No redirects, DNS or proxy: planned |
+| A device sends us to another host | See "Address policy" | M1 | done: tests in `address.rs`, redirect test in `http.rs`. No code reads names or proxy settings |
 | Hostile track URL passed to the amp | The URL must be `http` and on the media server's host. Otherwise the item is shown as unplayable | M1 | planned |
-| Oversized or slow replies | See "Limits" | M1 | planned |
+| Oversized or slow replies | See "Limits" | M1 | HTTP done: tests in `http.rs`. Discovery: planned |
 | Endless container | See "Limits". Stop at an empty page, whatever `TotalMatches` says | M2 | planned |
 | XML attacks | Reject any `DOCTYPE`. Resolve only the five predefined entities and character references. No recursion on nesting depth | M1 | planned |
 | Terminal escape codes | See "Display text" | M1 | planned |
@@ -57,6 +57,7 @@ Count the bytes that arrive. Do not trust `Content-Length`.
 | Discovery reply | 2 KB |
 | Device or service description | 64 KB |
 | URL | 2 KB |
+| Status line and headers of a reply | 16 KB |
 | Browse page | 4 MB |
 | Any other SOAP reply | 64 KB |
 | Connect timeout | 3 s |

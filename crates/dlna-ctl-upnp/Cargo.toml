@@ -8,6 +8,14 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+bytes.workspace = true
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["client", "http1"] }
+hyper-util = { workspace = true, features = ["tokio"] }
+tokio = { workspace = true, features = ["macros", "net", "time"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "rt"] }
 
 [lints]
 workspace = true

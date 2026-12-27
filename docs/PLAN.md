@@ -41,7 +41,7 @@ All of this is real code in `dlna-ctl-upnp`. Later milestones use it.
 Each step is at least one commit with its tests.
 
 - [x] **Address policy.** A value, passed in. Tests: public address, hostname, IPv6, link-local, loopback, a different host in `LOCATION` and in a control URL
-- [ ] **HTTP client.** Hyper's low-level HTTP/1 connection API, with the byte limits and timeouts. Tests against a local server: too large, wrong `Content-Length`, too slow, redirect not followed
+- [x] **HTTP client.** Hyper's low-level HTTP/1 connection API, with the byte limits and timeouts. Tests against a local server: too large, wrong `Content-Length`, too slow, redirect not followed
 - [ ] **XML text and SOAP.** One builder that escapes every value, and a reply parser that returns faults with their code. Port `find_body`, `read_text_until_end` and `resolve_general_ref` from `src/core/soap.rs` in dlna-rs, with credit. Tests: `&amp;` between words, all five entities, character references, `DOCTYPE` rejected
 - [ ] **Display text.** The function that removes control characters. Test it with `&#27;`
 - [ ] **Device description.** Name, services, control URLs. Test with and without `URLBase`
