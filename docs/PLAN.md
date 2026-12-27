@@ -44,7 +44,7 @@ Each step is at least one commit with its tests.
 - [x] **HTTP client.** Hyper's low-level HTTP/1 connection API, with the byte limits and timeouts. Tests against a local server: too large, wrong `Content-Length`, too slow, redirect not followed
 - [x] **XML text and SOAP.** One builder that escapes every value, and a reply parser that returns faults with their code. Port `find_body`, `read_text_until_end` and `resolve_general_ref` from `src/core/soap.rs` in dlna-rs, with credit. Tests: `&amp;` between words, all five entities, character references, `DOCTYPE` rejected
 - [x] **Display text.** The function that removes control characters. Test it with `&#27;`
-- [ ] **Device description.** Name, services, control URLs. Test with and without `URLBase`
+- [x] **Device description.** Name, services, control URLs. Test with and without `URLBase`
 - [ ] **Discovery.** `M-SEARCH`, reply parser, 64-device limit, choice of interface
 - [ ] **ContentDirectory `Browse`.** One page. DIDL containers and items, with IDs kept byte for byte. Tests: DIDL escaped twice, a title with `&`, `<` and quotes, an unplayable URL
 - [ ] **Resource attributes.** `duration`, `sampleFrequency` and `bitsPerSample` as optional values. Tests: 24-bit/192 kHz, MP3 without a bit depth, no attributes, zero, text, a number too large for the type

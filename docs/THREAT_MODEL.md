@@ -24,7 +24,7 @@ The config file and the command line are trusted. The person who runs the progra
 | Threat | Control | Milestone | Status |
 |---|---|---|---|
 | Remote connection to this program | No TCP listener. The only bound socket is the temporary UDP socket for discovery | M1 | planned |
-| A device sends us to another host | See "Address policy" | M1 | done: tests in `address.rs`, redirect test in `http.rs`. No code reads names or proxy settings |
+| A device sends us to another host | See "Address policy" | M1 | done: tests in `address.rs` and `description.rs`, redirect test in `http.rs`. No code reads names or proxy settings |
 | Hostile track URL passed to the amp | The URL must be `http` and on the media server's host. Otherwise the item is shown as unplayable | M1 | planned |
 | Oversized or slow replies | See "Limits" | M1 | HTTP done: tests in `http.rs`. Discovery: planned |
 | Endless container | See "Limits". Stop at an empty page, whatever `TotalMatches` says | M2 | planned |
@@ -42,7 +42,7 @@ The config file and the command line are trusted. The person who runs the progra
 
 - A host must be an IPv4 literal in `10.0.0.0/8`, `172.16.0.0/12` or `192.168.0.0/16`. Link-local and loopback addresses are refused.
 - The host in a discovery reply's `LOCATION` must equal the address that sent the reply.
-- `URLBase`, control URLs and `SCPDURL` must stay on the host of the description. The port can differ.
+- `URLBase`, control URLs and `SCPDURL` must stay on the host of the description. The port can differ. A `URLBase` that breaks this rule is ignored, and the location takes its place.
 - No redirects, no DNS, no proxy environment variables.
 - A URL is printable ASCII without spaces or backslashes. This stops a URL that adds lines to a request. A server that sends unescaped non-ASCII URLs gets unplayable items.
 
