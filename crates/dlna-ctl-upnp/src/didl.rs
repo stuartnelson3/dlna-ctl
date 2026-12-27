@@ -170,14 +170,24 @@ fn read_item(
     })
 }
 
-/// Reads a `<res>` element. The result is `None` if it is not for HTTP.
+/// Whether this is a picture or a video. An unknown type can still be music.
+fn is_seen(protocol_info: &str) -> bool {
+    let mime = protocol_info.split(':').nth(2).unwrap_or_default();
+    let kind = mime.split('/').next().unwrap_or_default();
+    ["image", "video"]
+        .iter()
+        .any(|seen| kind.eq_ignore_ascii_case(seen))
+}
+
+/// Reads a `<res>` element. The result is `None` if it is not for HTTP, or if
+/// it is a picture or a video.
 fn read_resource(
     element: &BytesStart<'_>,
     url: &str,
     server: &HttpUrl,
 ) -> Result<Option<Result<Resource, Unplayable>>, XmlError> {
     let protocol_info = attribute(element, "protocolInfo")?.unwrap_or_default();
-    if !protocol_info.starts_with("http-get:") {
+    if !protocol_info.starts_with("http-get:") || is_seen(&protocol_info) {
         return Ok(None);
     }
     let url = match server.resolve(url) {
@@ -358,6 +368,21 @@ mod tests {
                 read_one(&item(no_http)).resource,
                 Err(Unplayable::NoHttpResource)
             );
+        }
+    }
+
+    #[test]
+    fn a_picture_or_a_video_is_not_a_track() {
+        for mime in ["image/jpeg", "video/mp4", "IMAGE/png"] {
+            let picture =
+                format!(r#"<res protocolInfo="http-get:*:{mime}:*">http://192.168.1.10/a</res>"#);
+            assert_eq!(
+                read_one(&item(&picture)).resource,
+                Err(Unplayable::NoHttpResource)
+            );
+            // The cover can come before the music.
+            let all = format!("{picture}{}", res(""));
+            assert!(read_one(&item(&all)).resource.is_ok());
         }
     }
 
