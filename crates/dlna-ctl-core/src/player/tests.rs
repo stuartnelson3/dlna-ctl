@@ -522,6 +522,20 @@ fn an_amp_that_does_not_answer_keeps_the_current_track_in_the_queue() {
 }
 
 #[test]
+fn a_remove_during_a_pause_needs_no_amp() {
+    let mut sim = Sim::joined(tracks(2));
+    sim.command(Command::Pause);
+    sim.accept();
+    sim.wait_for_poll();
+    sim.reply(Err(AmpError::NoReply));
+    assert!(sim.state.is_offline());
+    let first = sim.entry(0).id;
+    assert_eq!(changes(&sim.command(Command::Remove(first))), [""; 0]);
+    assert_eq!(sim.state.error, None);
+    assert_eq!(sim.state.phase, Phase::Stopped(None));
+}
+
+#[test]
 fn a_remove_does_not_touch_the_music_of_another_app() {
     let mut sim = Sim::joined(tracks(3));
     sim.wait_for_poll();

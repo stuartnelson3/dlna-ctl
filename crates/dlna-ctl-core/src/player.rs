@@ -448,7 +448,8 @@ impl PlayerState {
         // Most changes to the queue need no amp.
         match command {
             Command::Add(tracks) => return self.add(tracks),
-            Command::Remove(id) if !self.has_music_of(id) => return self.queue.remove(id),
+            Command::Remove(id) if !self.is_current(id) => return self.queue.remove(id),
+            Command::Remove(id) if !self.has_music() => return self.remove_current(id),
             Command::Clear if !self.has_music() => {
                 self.queue.clear();
                 return self.end_queue();
@@ -508,13 +509,9 @@ impl PlayerState {
         )
     }
 
-    /// Whether this is the current track, and not only the place to go on.
-    fn has_music_of(&self, id: EntryId) -> bool {
-        let is_current = self
-            .queue
-            .current()
-            .is_some_and(|index| self.queue.index_of(id) == Some(index));
-        is_current && (self.has_music() || matches!(self.phase, Phase::Paused(_)))
+    fn is_current(&self, id: EntryId) -> bool {
+        let current = self.queue.current();
+        current.is_some() && current == self.queue.index_of(id)
     }
 
     /// The next track takes the place of the current one. It plays only if the
