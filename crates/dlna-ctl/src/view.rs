@@ -293,9 +293,34 @@ fn message_line(app: &App, now: &Snapshot) -> Line<'static> {
     if now.adding > 0 {
         return "Adding tracks...".yellow().into();
     }
-    "? help   q quit   Tab other side   a add   A play now   Space pause"
-        .dim()
-        .into()
+    key_line(app.focus, now)
+}
+
+/// The keys that are useful on this side. The help has all of them.
+fn key_line(focus: Pane, now: &Snapshot) -> Line<'static> {
+    let space = match now.playback {
+        Playback::Starting | Playback::Playing => "pause",
+        _ => "play",
+    };
+    let (first, second, other_side) = match focus {
+        Pane::Library => (("a", "add"), ("A", "play now"), "queue"),
+        Pane::Queue => (("d", "remove"), ("D", "clear"), "library"),
+    };
+    let keys = [
+        first,
+        second,
+        ("Tab", other_side),
+        ("Space", space),
+        ("?", "help"),
+        ("q", "quit"),
+    ];
+    let spans = keys.into_iter().flat_map(|(key, meaning)| {
+        [
+            Span::from(format!("[{key}]")),
+            format!(" {meaning}  ").dim(),
+        ]
+    });
+    Line::from_iter(spans)
 }
 
 fn draw_help(frame: &mut Frame) {
@@ -393,12 +418,27 @@ mod tests {
             "Playing track 2 - The Artist - The Album                                        ",
             "1:02 ━━━━━━━━━━━━━━━━━━─────────────────────────────────────────  3:20  volume 24",
             "source: FLAC 24-bit / 192 kHz, 5204 kbps                            next: no gap",
-            "? help   q quit   Tab other side   a add   A play now   Space pause             ",
+            "[a] add  [A] play now  [Tab] queue  [Space] pause  [?] help  [q] quit           ",
         ];
         assert_eq!(rows[20], status[0]);
         assert!(rows[21].starts_with("1:02 ━") && rows[21].ends_with(" 3:20  volume 24"));
         assert_eq!(rows[22], status[2]);
         assert_eq!(rows[23], status[3]);
+    }
+
+    #[test]
+    fn each_side_shows_its_own_keys() {
+        let mut app = app(vec![]);
+        app.focus = Pane::Queue;
+        let last_row = |now: &Snapshot| {
+            let rows = screen(&app, now, Instant::now(), (80, 24));
+            rows[23].trim_end().to_string()
+        };
+        assert_eq!(
+            last_row(&snapshot(1)),
+            "[d] remove  [D] clear  [Tab] library  [Space] play  [?] help  [q] quit"
+        );
+        assert!(last_row(&playing(Instant::now())).contains("[Space] pause"));
     }
 
     #[test]
