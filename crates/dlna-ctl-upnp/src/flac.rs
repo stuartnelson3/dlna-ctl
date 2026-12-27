@@ -414,7 +414,8 @@ impl FrameHeader {
             1 => 192,
             code @ 2..=5 => 576 << (code - 2),
             6 => u32::from(take::<1>(&mut rest)?[0]) + 1,
-            7 => u32::from(u16::from_be_bytes(take(&mut rest)?)) + 1,
+            // A block has at most 65,535 samples.
+            7 => u32::from(u16::from_be_bytes(take(&mut rest)?).checked_add(1)?),
             code => 256 << (code - 8),
         };
         let sample_rate = match sizes & 0x0f {
@@ -666,8 +667,8 @@ mod tests {
             Some((100, 96_000, 1, 16))
         );
         assert_eq!(
-            header(&[0xff, 0xf9, 0x7d, 0x08, 0, 0xff, 0xff, 0xac, 0x44]),
-            Some((65_536, 44_100, 1, 16))
+            header(&[0xff, 0xf9, 0x7d, 0x08, 0, 0xff, 0xfe, 0xac, 0x44]),
+            Some((65_535, 44_100, 1, 16))
         );
         assert_eq!(
             header(&[0xff, 0xf9, 0x5e, 0x08, 0, 0x11, 0x3a]),
@@ -679,6 +680,8 @@ mod tests {
         ];
         assert!(header(&long).is_some());
 
+        // One sample more than a file can have in a block.
+        assert_eq!(header(&[0xff, 0xf9, 0x79, 0x08, 0, 0xff, 0xff]), None);
         for bad in [
             [0xff, 0xfa, 0xc9, 0x18, 0],    // a reserved bit
             [0xff, 0xf8, 0xc9, 0x19, 0],    // another one
