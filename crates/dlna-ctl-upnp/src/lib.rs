@@ -27,4 +27,5 @@ mod test_flac;
 mod test_support;
 pub mod text;
 mod time;
+pub mod track_reader;
 pub mod xml;

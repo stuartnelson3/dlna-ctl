@@ -88,7 +88,9 @@ The feeder is the part that gets a track from the media server, joins it and sen
 
 ### Requests to the media server
 
-The feeder reads a track only as fast as it sends it, so a connection can stay open for minutes. If the server closes it, ask for the rest with a `Range` header. Do this at most three times per track.
+The feeder reads a track only as fast as it sends it, so a connection can stay open for minutes. If the connection breaks, ask for the rest with a `Range` header, after one second. Do this at most three times in a row without new data. A limit for the whole track would be wrong, because a server can close each slow connection after a while.
+
+If the server cannot send only the rest, or if the length of the file changed, report an error.
 
 To start inside a track, read it from its start and drop the frames before the target. This is simple, and a local server is fast: 45 MB took 0.7 seconds. If M2 shows that it is too slow for 24-bit/192 kHz, search with `Range` requests.
 
@@ -237,7 +239,7 @@ Each of these is a way for a simpler design to fail. Each one needs a test.
 | Jump, next, previous, or seek in a joined stream | A new stream, after some seconds of silence |
 | The amp opens the stream twice | Each request gets the stream from its start. The newest one wins |
 | The amp never opens the stream | An error that names the firewall |
-| The media server closes the connection | Ask for the rest. After three failures, an error |
+| The media server closes the connection | Ask for the rest. After three retries in a row without new data, an error |
 | Unknown `TrackURI` | Rule 2. Close the port. Slow polls continue |
 | Stop in the middle of a track | Rule 3. Close the port |
 | Fault 701 or 705 after `SetUri` | Three retries, 500 ms apart, then an error in the snapshot |

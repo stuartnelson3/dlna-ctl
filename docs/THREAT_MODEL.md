@@ -24,10 +24,10 @@ The config file and the command line are trusted. The person who runs the progra
 | Threat | Control | Milestone | Status |
 |---|---|---|---|
 | Remote connection to this program | One TCP port, and only while a joined stream plays. See "Listening port". The only other bound socket is the temporary UDP socket for discovery | M2 | UDP done: `discovery.rs` closes it after each search. TCP: planned. There is no listener yet. Check with `ss` in M5 |
-| Hostile audio file | See "Audio data" | M2 | partly done: tests in `flac.rs` and `flac_joiner.rs`. Fuzz target: planned |
+| Hostile audio file | See "Audio data" | M2 | partly done: tests in `flac.rs`, `flac_joiner.rs` and `track_reader.rs`. Fuzz target: planned |
 | A device sends us to another host | See "Address policy" | M1 | done: tests in `address.rs`, `description.rs` and `discovery.rs`, redirect test in `http.rs`. No code reads names or proxy settings |
 | Hostile track URL, used by the amp or by this program | The URL must be `http` and on the media server's host. Otherwise the item is shown as unplayable | M1 | done: tests in `didl.rs` |
-| Oversized or slow replies | See "Limits" | M1 | done: tests in `http.rs` and `discovery.rs` |
+| Oversized or slow replies | See "Limits" | M1 | done: tests in `http.rs`, `track_reader.rs` and `discovery.rs` |
 | Endless container | See "Limits". Stop at an empty page, whatever `TotalMatches` says | M2 | planned |
 | XML attacks | Reject any `DOCTYPE`. Resolve only the five predefined entities and character references. No recursion on nesting depth. No comparison of each attribute with all others | M1 | done: tests in `xml.rs` |
 | Terminal escape codes | See "Display text" | M1 | done: tests in `text.rs`, `soap.rs`, `description.rs`, `didl.rs` and `connection_manager.rs` |
@@ -98,7 +98,7 @@ Count the bytes that arrive. Do not trust `Content-Length`.
 | Any other SOAP reply | 64 KB |
 | Connect timeout | 3 s |
 | Total time for a request, except for audio | 10 s |
-| Wait for the next bytes of audio | 10 s, three times per track |
+| Wait for the next bytes of audio | 10 s, then up to three retries in a row |
 | Discovered devices | 64 |
 | Queue entries | 10,000 |
 

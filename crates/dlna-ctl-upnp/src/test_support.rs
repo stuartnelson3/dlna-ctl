@@ -51,3 +51,29 @@ pub(crate) async fn reply_once(
     };
     (url, serve)
 }
+
+/// A device that takes one connection for each reply, sends the reply as it is
+/// and closes the connection. The future gives the requests that arrived.
+pub(crate) async fn reply_in_turn(
+    replies: Vec<Vec<u8>>,
+) -> (HttpUrl, impl Future<Output = Vec<String>>) {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let url = format!("http://127.0.0.1:{port}/track");
+    let url = HttpUrl::parse(&url, AddressPolicy::PrivateLanAndLoopback).unwrap();
+    let serve = async move {
+        let mut requests = Vec::new();
+        for reply in replies {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(stream.read_u8().await.unwrap());
+            }
+            requests.push(String::from_utf8(request).unwrap());
+            // The client may close first.
+            let _ = stream.write_all(&reply).await;
+        }
+        requests
+    };
+    (url, serve)
+}

@@ -5,17 +5,16 @@
 //! settings, because nothing here does any of those things. See
 //! `docs/THREAT_MODEL.md`.
 
-use std::convert::Infallible;
-use std::future::pending;
 use std::io;
 use std::net::SocketAddrV4;
+use std::pin::pin;
 use std::time::Duration;
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
-use hyper::body::Incoming;
+use hyper::body::{Body, Incoming};
 use hyper::client::conn::http1;
-use hyper::{Request, header};
+use hyper::{HeaderMap, Request, header};
 use hyper_util::rt::TokioIo;
 use tokio::net::TcpStream;
 use tokio::time::timeout;
@@ -115,66 +114,124 @@ async fn send(
     limits: Limits,
 ) -> Result<Reply, HttpError> {
     let whole_request = async {
-        let address = SocketAddrV4::new(url.host(), url.port());
-        let stream = timeout(limits.connect_timeout, TcpStream::connect(address))
-            .await
-            .map_err(|_| HttpError::Timeout)?
-            .map_err(|error| HttpError::Connect(error.kind()))?;
-        exchange(stream, request, limits.max_body).await
+        let stream = connect(url, limits.connect_timeout).await?;
+        let mut reply = OpenReply::receive(stream, request).await?;
+        Ok(Reply {
+            status: reply.status,
+            body: reply.read_all(limits.max_body).await?,
+        })
     };
     timeout(limits.total_timeout, whole_request)
         .await
         .unwrap_or(Err(HttpError::Timeout))
 }
 
-async fn exchange(
-    stream: TcpStream,
-    request: Request<Full<Bytes>>,
-    max_body: usize,
-) -> Result<Reply, HttpError> {
-    let (mut sender, connection) = http1::Builder::new()
-        // Case has no meaning in a header name, but a simple device can expect
-        // the usual form, such as `Content-Length`.
-        .title_case_headers(true)
-        .max_buf_size(MAX_HEAD)
-        .handshake(TokioIo::new(stream))
-        .await
-        .map_err(protocol_error)?;
+/// Starts to get a file, from the byte at `start` to its end.
+pub(crate) async fn open(
+    url: &HttpUrl,
+    start: u64,
+    connect_timeout: Duration,
+) -> Result<OpenReply, HttpError> {
+    let mut request = Request::get(url.target())
+        .header(header::HOST, host_header(url))
+        .header(header::CONNECTION, "close");
+    if start > 0 {
+        request = request.header(header::RANGE, format!("bytes={start}-"));
+    }
+    let request = request
+        .body(Full::default())
+        .map_err(|_| HttpError::BadRequest)?;
+    OpenReply::receive(connect(url, connect_timeout).await?, request).await
+}
 
-    // The connection does its work only while something polls it. This polls it
-    // here and not in a task, so that a timeout also closes the socket. When
-    // the connection ends, the reply can still have data to read, so only the
-    // reply decides when this is done.
-    let run_connection = async {
-        // An error here also reaches the reply below.
-        let _ = connection.await;
-        pending::<Infallible>().await
-    };
-    let read_reply = async {
-        let reply = sender.send_request(request).await.map_err(protocol_error)?;
-        Ok(Reply {
-            status: reply.status().as_u16(),
-            body: read_body(reply.into_body(), max_body).await?,
+async fn connect(url: &HttpUrl, limit: Duration) -> Result<TcpStream, HttpError> {
+    let address = SocketAddrV4::new(url.host(), url.port());
+    timeout(limit, TcpStream::connect(address))
+        .await
+        .map_err(|_| HttpError::Timeout)?
+        .map_err(|error| HttpError::Connect(error.kind()))
+}
+
+type Connection = http1::Connection<TokioIo<TcpStream>, Full<Bytes>>;
+
+/// A reply whose body still arrives.
+///
+/// The connection does its work only while something polls it. This does that
+/// here and not in a task. So a timeout also closes the socket, and a device
+/// cannot send more than the caller reads.
+#[derive(Debug)]
+pub(crate) struct OpenReply {
+    pub(crate) status: u16,
+    pub(crate) headers: HeaderMap,
+    body: Incoming,
+    /// `None` after it ended. The body can still have data to read then.
+    connection: Option<Connection>,
+}
+
+impl OpenReply {
+    async fn receive(stream: TcpStream, request: Request<Full<Bytes>>) -> Result<Self, HttpError> {
+        let (mut sender, connection) = http1::Builder::new()
+            // Case has no meaning in a header name, but a simple device can
+            // expect the usual form, such as `Content-Length`.
+            .title_case_headers(true)
+            .max_buf_size(MAX_HEAD)
+            .handshake(TokioIo::new(stream))
+            .await
+            .map_err(protocol_error)?;
+        let mut connection = Some(connection);
+        let reply = run_with(&mut connection, sender.send_request(request))
+            .await
+            .map_err(protocol_error)?;
+        let (head, body) = reply.into_parts();
+        Ok(Self {
+            status: head.status.as_u16(),
+            headers: head.headers,
+            body,
+            connection,
         })
-    };
-    tokio::select! {
-        reply = read_reply => reply,
-        never = run_connection => match never {},
+    }
+
+    /// The length of the body, if the device gave one.
+    pub(crate) fn length(&self) -> Option<u64> {
+        self.body.size_hint().exact()
+    }
+
+    /// The next part of the body, or `None` at its end. It is safe to drop
+    /// the future and to call this again.
+    pub(crate) async fn next_piece(&mut self) -> Result<Option<Bytes>, HttpError> {
+        while let Some(frame) = run_with(&mut self.connection, self.body.frame()).await {
+            // The other kind of frame has headers that come after the body.
+            if let Ok(data) = frame.map_err(protocol_error)?.into_data() {
+                return Ok(Some(data));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Counts the bytes that arrive, because `Content-Length` can lie.
+    async fn read_all(&mut self, max_body: usize) -> Result<Vec<u8>, HttpError> {
+        let mut bytes = Vec::new();
+        while let Some(piece) = self.next_piece().await? {
+            if piece.len() > max_body - bytes.len() {
+                return Err(HttpError::TooLarge);
+            }
+            bytes.extend_from_slice(&piece);
+        }
+        Ok(bytes)
     }
 }
 
-/// Reads a body and counts the bytes that arrive. `Content-Length` can lie.
-async fn read_body(mut body: Incoming, max_body: usize) -> Result<Vec<u8>, HttpError> {
-    let mut bytes = Vec::new();
-    while let Some(frame) = body.frame().await {
-        if let Ok(data) = frame.map_err(protocol_error)?.into_data() {
-            if data.len() > max_body - bytes.len() {
-                return Err(HttpError::TooLarge);
-            }
-            bytes.extend_from_slice(&data);
+/// Waits for `work`, and lets the connection do its part of it.
+async fn run_with<T>(connection: &mut Option<Connection>, work: impl Future<Output = T>) -> T {
+    let mut work = pin!(work);
+    if let Some(running) = connection {
+        tokio::select! {
+            output = &mut work => return output,
+            // An error here also reaches the reply.
+            _ = running => *connection = None,
         }
     }
-    Ok(bytes)
+    work.await
 }
 
 fn protocol_error(error: hyper::Error) -> HttpError {
