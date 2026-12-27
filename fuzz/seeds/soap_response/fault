@@ -1,0 +1,1 @@
+<Envelope><Body><Fault><detail><UPnPError><errorCode>701</errorCode><errorDescription>No &#27; object</errorDescription></UPnPError></detail></Fault></Body></Envelope>

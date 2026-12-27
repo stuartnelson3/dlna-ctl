@@ -34,7 +34,7 @@ const SEARCH_TARGETS: [&str; 2] = [
 
 /// Why a reply was ignored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ReplyError {
+pub(crate) enum ReplyError {
     TooLong,
     /// It is not a successful reply to a search.
     NotAReply,
@@ -147,7 +147,7 @@ async fn receive_one(socket: &UdpSocket) -> io::Result<(Vec<u8>, Ipv4Addr)> {
 }
 
 /// Reads the `LOCATION` of a reply. It must name the device that sent it.
-fn read_reply(
+pub(crate) fn read_reply(
     reply: &[u8],
     sender: Ipv4Addr,
     policy: AddressPolicy,

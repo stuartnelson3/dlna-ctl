@@ -71,7 +71,7 @@ pub(crate) async fn fetch_document(location: &HttpUrl) -> Result<Vec<u8>, Descri
 }
 
 /// Reads a description that came from `location`.
-fn parse(document: &[u8], location: &HttpUrl) -> Result<Description, XmlError> {
+pub(crate) fn parse(document: &[u8], location: &HttpUrl) -> Result<Description, XmlError> {
     let mut reader = XmlReader::from_bytes(document)?;
     find_root(&mut reader)?;
 

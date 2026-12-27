@@ -84,7 +84,7 @@ fn build_request(service_type: &str, action: &str, arguments: &[(&str, &str)]) -
     )
 }
 
-fn read_reply(action: &str, reply: &Reply) -> Result<Arguments, SoapError> {
+pub(crate) fn read_reply(action: &str, reply: &Reply) -> Result<Arguments, SoapError> {
     match (parse_body(action, &reply.body), reply.status) {
         // UPnP sends a fault with status 500, but the body is what counts.
         (Ok(Body::Fault(fault)), _) => Err(SoapError::Fault(fault)),

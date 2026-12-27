@@ -1,0 +1,1 @@
+<DIDL-Lite><container id="a$1" childCount="2"><dc:title>Q &amp;amp; A</dc:title></container><item id="b"><dc:title>T &lt;1&gt;</dc:title><upnp:artist>A</upnp:artist><upnp:album>B</upnp:album><res protocolInfo="http-get:*:audio/flac:*" duration="0:04:09.533" bitrate="176400" sampleFrequency="44100" bitsPerSample="16">http://192.168.1.10:8200/i?x=1&amp;y=2</res></item></DIDL-Lite>

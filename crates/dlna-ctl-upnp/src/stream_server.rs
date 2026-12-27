@@ -21,7 +21,8 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode, Version, header};
 use hyper_util::rt::{TokioIo, TokioTimer};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::net::TcpListener;
 use tokio::sync::Notify;
 use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 use tokio::time::sleep;
@@ -183,7 +184,7 @@ async fn serve(listener: TcpListener, amp: Ipv4Addr, answer: Answer) {
 
 /// What one connection needs.
 #[derive(Clone)]
-struct Answer {
+pub(crate) struct Answer {
     path: Arc<str>,
     audio: Arc<Audio>,
     request_timeout: Duration,
@@ -192,7 +193,19 @@ struct Answer {
 type AnswerBody = Either<Reader, Empty<Bytes>>;
 
 impl Answer {
-    async fn run(self, stream: TcpStream) {
+    /// For a stream that has no audio and does not wait for more.
+    #[cfg(fuzzing)]
+    pub(crate) fn complete(path: Arc<str>, request_timeout: Duration) -> Self {
+        let audio = Arc::new(Audio::default());
+        audio.change(|state| state.is_complete = true);
+        Self {
+            path,
+            audio,
+            request_timeout,
+        }
+    }
+
+    pub(crate) async fn run(self, stream: impl AsyncRead + AsyncWrite + Unpin) {
         let service = service_fn(|request| ready(Ok::<_, Infallible>(self.reply(&request))));
         // An error means that the amp went away or sent something wrong. The
         // poll of the player shows what the amp does.
@@ -338,6 +351,7 @@ mod tests {
     use super::*;
     use std::time::Instant;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
     use tokio::time::timeout;
 
     const HERE: Ipv4Addr = Ipv4Addr::LOCALHOST;

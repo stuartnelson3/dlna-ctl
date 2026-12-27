@@ -2,7 +2,7 @@
 
 Update this document in the same commit as any behaviour it describes.
 
-**Status:** M1 is done, and M2 comes next. The commit that adds the test for a control changes its status to `done` and names the test.
+**Status:** M1 and M2 are done, and M3 comes next. The commit that adds the test for a control changes its status to `done` and names the test.
 
 ## Trust boundary
 
@@ -24,7 +24,7 @@ The config file and the command line are trusted. The person who runs the progra
 | Threat | Control | Milestone | Status |
 |---|---|---|---|
 | Remote connection to this program | One TCP port, and only from the start of a joined stream until the amp plays it. See "Listening port". The only other bound socket is the temporary UDP socket for discovery | M2 | done: tests in `stream_server.rs`, and `discovery.rs` closes its socket after each search. Only the example `stream_probe` uses the stream server so far. Check with `ss` in M5 |
-| Hostile audio file | See "Audio data" | M2 | partly done: tests in `flac.rs`, `flac_joiner.rs`, `flac_track.rs` and `track_reader.rs`. Fuzz target: planned |
+| Hostile audio file | See "Audio data" | M2 | done: tests in `flac.rs`, `flac_joiner.rs`, `flac_track.rs` and `track_reader.rs`, and the fuzz target `flac` |
 | A device sends us to another host | See "Address policy" | M1 | done: tests in `address.rs`, `description.rs` and `discovery.rs`, redirect test in `http.rs`. No code reads names or proxy settings |
 | Hostile track URL, used by the amp or by this program | The URL must be `http` and on the media server's host. Otherwise the item is shown as unplayable | M1 | done: tests in `didl.rs` |
 | Oversized or slow replies | See "Limits" | M1 | done: tests in `http.rs`, `track_reader.rs` and `discovery.rs` |
@@ -135,15 +135,19 @@ A hostile device that claims to be the amp can lie about the current volume. It 
 
 | Target | Milestone | Last run |
 |---|---|---|
-| `ssdp_response` | M2 | none |
-| `description` | M2 | none |
-| `soap_response` | M2 | none |
-| `didl` | M2 | none |
-| `flac` | M2 | none |
-| `stream_request` | M2 | none |
+| `ssdp_response` | M2 | 2026-12-27: 60 s, no crash |
+| `description` | M2 | 2026-12-27: 60 s, no crash |
+| `soap_response` | M2 | 2026-12-27: 60 s, no crash |
+| `didl` | M2 | 2026-12-27: 60 s, no crash |
+| `flac` | M2 | 2026-12-27: 60 s, no crash |
+| `stream_request` | M2 | 2026-12-27: 60 s, no crash |
 | `step` | M3 | none |
 
-Each one must run for 120 seconds without a crash before M5 ends.
+CI runs each one for 60 seconds. `fuzz/seeds/` has a valid example for each. Each one must run for 120 seconds without a crash before M5 ends.
+
+```
+cargo +nightly fuzz run didl fuzz/corpus/didl fuzz/seeds/didl -- -max_total_time=120
+```
 
 ## Risks that remain
 

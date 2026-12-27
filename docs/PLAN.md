@@ -172,9 +172,8 @@ Write the results to `docs/SA2.md`.
 - [x] Pages of 200, with the stop at an empty page
 - [x] RenderingControl: volume, and its range from the service description
 - [x] A pinned device that changed its port
-- [ ] The remaining controls in the threat model
-- [ ] Fuzz targets `ssdp_response`, `description`, `soap_response`, `didl`, `flac` and `stream_request`, and a CI job for them
-- [ ] A fake server, and a fake renderer that gets the stream. Modes: normal, opens the URL twice, never opens it, stops in the middle, reports no position
+- [x] The remaining controls in the threat model
+- [x] Fuzz targets `ssdp_response`, `description`, `soap_response`, `didl`, `flac` and `stream_request`, and a CI job for them
 
 **Exit criterion:** every row in the threat model for M1 and M2 names a test.
 
@@ -185,6 +184,7 @@ Write the results to `docs/SA2.md`.
 - [ ] Correct `docs/DESIGN.md` from the M2 runs first
 - [ ] Queue and cursor, segments and `locate`, then `observe`, then `next_effect`
 - [ ] Property tests and the `step` fuzz target
+- [ ] A fake server, and a fake renderer that gets the stream. Modes: normal, opens the URL twice, never opens it, stops in the middle, reports no position. Moved from M2, because the tests of the driver need them
 - [ ] Driver: runs effects, and returns exactly one result for each request
 - [ ] Feeder: gets, joins and sends the tracks, and asks `step` for the next one
 - [ ] Shutdown: stops the music and closes the port, within 2 seconds. Test it with a fake amp that never answers

@@ -17,6 +17,8 @@ pub mod discovery;
 pub mod flac;
 pub mod flac_joiner;
 pub mod flac_track;
+#[cfg(fuzzing)]
+pub mod fuzz_support;
 pub mod http;
 pub mod metadata;
 pub mod pinned;
@@ -25,7 +27,9 @@ pub mod service;
 pub mod soap;
 pub mod source_format;
 pub mod stream_server;
-#[cfg(test)]
+#[cfg(any(test, fuzzing))]
+#[cfg_attr(fuzzing, allow(dead_code))]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod test_flac;
 #[cfg(test)]
 mod test_support;

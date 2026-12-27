@@ -1,0 +1,58 @@
+# Not part of the main workspace, because it needs a nightly compiler.
+[workspace]
+
+[package]
+name = "dlna-ctl-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+tokio = { version = "1.53.1", features = ["io-util", "rt", "time"] }
+dlna-ctl-upnp = { path = "../crates/dlna-ctl-upnp" }
+
+[[bin]]
+name = "ssdp_response"
+path = "fuzz_targets/ssdp_response.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "description"
+path = "fuzz_targets/description.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "soap_response"
+path = "fuzz_targets/soap_response.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "didl"
+path = "fuzz_targets/didl.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "flac"
+path = "fuzz_targets/flac.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "stream_request"
+path = "fuzz_targets/stream_request.rs"
+test = false
+doc = false
+bench = false
