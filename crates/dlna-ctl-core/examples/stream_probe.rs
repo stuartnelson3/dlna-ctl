@@ -917,6 +917,7 @@ mod tests {
             id: ObjectId::new("1"),
             title: DisplayText::default(),
             child_count: None,
+            artist: None,
         };
         assert!(names(vec![Object::Container(container)], None).is_err());
     }

@@ -15,6 +15,17 @@ pub fn container(title: &str) -> Object {
         id: ObjectId::new(title),
         title: DisplayText::new(title),
         child_count: Some(12),
+        artist: None,
+    })
+}
+
+pub fn album(title: &str, artist: &str) -> Object {
+    let Object::Container(container) = container(title) else {
+        unreachable!()
+    };
+    Object::Container(Container {
+        artist: Some(DisplayText::new(artist)),
+        ..container
     })
 }
 

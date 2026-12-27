@@ -286,8 +286,14 @@ impl File {
 }
 
 fn container(album: &Album) -> String {
-    let Album { id, title, .. } = album;
-    format!("<container id=\"{id}\"><title>{title}</title></container>")
+    let Album {
+        id, title, artist, ..
+    } = album;
+    let count = album.files.len();
+    format!(
+        "<container id=\"{id}\" childCount=\"{count}\"><title>{title}</title>\
+         <artist>{artist}</artist></container>"
+    )
 }
 
 fn item(album: &Album, file: &File, host: &str) -> String {

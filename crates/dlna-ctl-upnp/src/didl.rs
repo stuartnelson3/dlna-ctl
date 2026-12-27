@@ -43,6 +43,8 @@ pub struct Container {
     pub id: ObjectId,
     pub title: DisplayText,
     pub child_count: Option<u32>,
+    /// The artist of an album.
+    pub artist: Option<DisplayText>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -112,12 +114,16 @@ fn read_container(
     element: &BytesStart<'_>,
 ) -> Result<Container, XmlError> {
     let mut title = None;
+    let mut artist = None;
+    let mut creator = None;
     loop {
         match reader.next()? {
-            Event::Start(child) if local_name(&child) == "title" => {
-                keep_first(&mut title, reader.read_text()?);
-            }
-            Event::Start(_) => reader.skip_element()?,
+            Event::Start(child) => match local_name(&child).as_str() {
+                "title" => keep_first(&mut title, reader.read_text()?),
+                "artist" => keep_first(&mut artist, reader.read_text()?),
+                "creator" => keep_first(&mut creator, reader.read_text()?),
+                _ => reader.skip_element()?,
+            },
             Event::End(_) => break,
             _ => {}
         }
@@ -126,6 +132,7 @@ fn read_container(
         id: read_id(element)?,
         title: title.unwrap_or_default(),
         child_count: attribute(element, "childCount")?.and_then(|count| time::number(&count)),
+        artist: artist.or(creator),
     })
 }
 
@@ -322,6 +329,22 @@ mod tests {
             summary,
             [("b$2", "B", Some(12)), ("z", "Z", None), ("a$1", "A", None)]
         );
+    }
+
+    #[test]
+    fn an_album_can_have_an_artist() {
+        let artist = |fields: &str| {
+            let text = format!(r#"<container id="1"><dc:title>A</dc:title>{fields}</container>"#);
+            match parse(&didl(&text), &server()).unwrap().pop() {
+                Some(Object::Container(container)) => container.artist,
+                other => panic!("not a container: {other:?}"),
+            }
+        };
+        let name = |name| Some(DisplayText::new(name));
+        assert_eq!(artist(""), None);
+        assert_eq!(artist("<dc:creator>B&#27;</dc:creator>"), name("B"));
+        let both = "<dc:creator>B</dc:creator><upnp:artist>C &amp; D</upnp:artist>";
+        assert_eq!(artist(both), name("C & D"));
     }
 
     #[test]

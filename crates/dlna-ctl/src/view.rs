@@ -5,7 +5,7 @@
 
 use std::time::Instant;
 
-use dlna_ctl_core::protocol::Object;
+use dlna_ctl_core::protocol::{DisplayText, Object};
 use dlna_ctl_core::queue::Track;
 use dlna_ctl_core::snapshot::{CurrentTrack, Playback, Snapshot};
 use ratatui::Frame;
@@ -107,18 +107,23 @@ fn draw_library(frame: &mut Frame, area: Rect, app: &App) {
         None => [inner, Rect::default()],
     };
     let first = first_row(level.selected, list.height.into(), level.objects.len());
-    let rows = (first..)
+    let shown: Vec<_> = (first..)
         .zip(level.objects.iter().skip(first))
         .take(list.height.into())
-        .map(|(index, object)| {
-            let row = Row::new(library_cells(object));
-            if index == level.selected {
-                row.style(selected(has_focus))
-            } else {
-                row
-            }
-        });
-    let widths = [Constraint::Fill(1), Constraint::Length(TIME_WIDTH)];
+        .map(|(index, object)| (index, library_cells(object, &level.title)))
+        .collect();
+    let longest = shown.iter().map(|(_, (_, right))| right.len()).max();
+    let rows = shown.into_iter().map(|(index, (left, right))| {
+        let right = Line::from(right).right_aligned().dim();
+        let row = Row::new([left, right]);
+        if index == level.selected {
+            row.style(selected(has_focus))
+        } else {
+            row
+        }
+    });
+    let longest = u16::try_from(longest.unwrap_or(0)).unwrap_or(u16::MAX);
+    let widths = [Constraint::Fill(1), Constraint::Length(longest)];
     frame.render_widget(Table::new(rows, widths), list);
     if let Some(text) = library_message(level) {
         let style = match level.load {
@@ -143,26 +148,27 @@ fn library_message(level: &Level) -> Option<String> {
     }
 }
 
-fn library_cells(object: &Object) -> [Cell<'_>; 2] {
-    let right = |text: String| Cell::from(Line::from(text).right_aligned().dim());
+/// The text on the left and on the right of a row.
+fn library_cells<'a>(object: &'a Object, list_title: &str) -> (Line<'a>, String) {
     match object {
         Object::Container(container) => {
+            let mut title = Line::from(container.title.as_str());
+            // In the list of an artist, each row would say the same.
+            let artist = container.artist.as_ref().map(DisplayText::as_str);
+            if let Some(artist) = artist.filter(|artist| *artist != list_title) {
+                title.push_span(" · ".dim());
+                title.push_span(artist.dim());
+            }
             let count = container.child_count;
             let count = count.map_or(String::new(), |count| count.to_string());
-            [
-                Cell::from(container.title.as_str()),
-                right(format!("{count} >")),
-            ]
+            (title, format!("{count} >"))
         }
         Object::Item(item) => match &item.resource {
             Ok(resource) => {
                 let duration = resource.duration.map(text::time).unwrap_or_default();
-                [Cell::from(item.title.as_str()), right(duration)]
+                (Line::from(item.title.as_str()), duration)
             }
-            Err(_) => [
-                Cell::from(item.title.as_str().dim()),
-                right("no file".to_string()),
-            ],
+            Err(_) => (Line::from(item.title.as_str()).dim(), "no file".to_string()),
         },
     }
 }
@@ -358,7 +364,7 @@ fn draw_help(frame: &mut Frame) {
 mod tests {
     use super::*;
     use crate::app::Action;
-    use crate::test_support::{container, item, snapshot, unplayable_item};
+    use crate::test_support::{album, container, item, snapshot, unplayable_item};
     use dlna_ctl_core::library::LibraryError;
     use dlna_ctl_core::player::PlayerError;
     use dlna_ctl_core::protocol::Page;
@@ -439,6 +445,36 @@ mod tests {
         assert!(rows[21].starts_with("1:02 ━") && rows[21].ends_with(" 3:20  volume 24"));
         assert_eq!(rows[22], status[2]);
         assert_eq!(rows[23], status[3]);
+    }
+
+    #[test]
+    fn an_album_shows_its_artist() {
+        let mut app = app(vec![
+            album("Greatest Hits", "Queen"),
+            album("Greatest Hits", "A Band With a Long Name"),
+            album("A Title That Needs Almost All Room", "Queen"),
+            container("No Artist"),
+        ]);
+        let list = |app: &App| {
+            let rows = screen(app, &snapshot(0), Instant::now(), (80, 24));
+            let left = |row: &String| row.chars().take(40).collect::<String>();
+            rows[1..5].iter().map(left).collect::<Vec<_>>()
+        };
+        // The title has more of the room than the artist.
+        assert_eq!(
+            list(&app),
+            [
+                "│Greatest Hits · Queen             12 >│",
+                "│Greatest Hits · A Band With a Lon 12 >│",
+                "│A Title That Needs Almost All Roo 12 >│",
+                "│No Artist                         12 >│",
+            ]
+        );
+        // In the list of an artist, each row would say the same.
+        app.level.title = "Queen".to_string();
+        let rows = list(&app);
+        assert!(!rows[0].contains("Queen"));
+        assert!(rows[1].contains("A Band"));
     }
 
     #[test]
