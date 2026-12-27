@@ -224,6 +224,20 @@ fn a_media_server_that_fails_stops_the_queue() {
 }
 
 #[test]
+fn a_file_without_audio_stops_the_queue() {
+    let files = vec![
+        file("one", 1, 20),
+        file("empty", 2, 0),
+        file("three", 3, 15),
+    ];
+    let mut player = Player::playing(files, Mode::LikeSa2);
+    let now = player.wait("the stop", |now| now.playback == Playback::Stopped);
+    assert!(matches!(now.error, Some(PlayerError::TrackFailed(..))));
+    assert_eq!(player.frames(), numbers(1, 20).collect::<Vec<_>>());
+    player.quit();
+}
+
+#[test]
 fn nothing_reaches_the_music_of_another_app() {
     let mut player = Player::playing(vec![file("one", 1, 100)], Mode::Normal);
     player.fakes.amp.take_over();

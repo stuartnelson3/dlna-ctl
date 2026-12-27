@@ -259,7 +259,7 @@ Each of these is a way for a simpler design to fail. Each one needs a test.
 - **An old position belongs to an old stream.** Each new stream starts at zero. Clear `last_position` at each start, or `place_at` names the wrong track.
 - **An old key press arrives late.** When the amp goes offline, drop every user action that waits. A volume press must not take effect minutes later.
 - **The amp is offline, but the music plays.** Polls can fail while the stream works. Continue to send.
-- **The media server fails in the middle of a track.** The stream is then complete, but too short. Go to `Stopped` with an error. Do not start the next track, because the fault would then run through the whole queue.
+- **The media server fails in the middle of a track.** The stream is then complete, but too short. Go to `Stopped` with an error. Do not start the next track, because the fault would then run through the whole queue. A FLAC file without any audio counts as such a fault.
 - **An old result keeps the slot.** See "One request to the amp at a time".
 
 ## Cases

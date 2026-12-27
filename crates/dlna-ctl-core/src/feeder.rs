@@ -199,7 +199,13 @@ impl Joined<'_> {
         loop {
             let position = track.position();
             let Some(frame) = track.next_frame().await.map_err(failed)? else {
-                return Ok(());
+                // After a seek, the place can be past the end.
+                let has_audio = is_started || !place.position.is_zero();
+                return if has_audio {
+                    Ok(())
+                } else {
+                    Err(failed(FlacError::Truncated.into()))
+                };
             };
             let format = frame.format();
             let joiner = self.joiner.get_or_insert_with(|| {
