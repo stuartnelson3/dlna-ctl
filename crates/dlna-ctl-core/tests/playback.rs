@@ -179,6 +179,9 @@ fn a_direct_track_uses_the_commands_of_the_amp() {
     std::thread::sleep(Duration::from_millis(300));
     player.handle.send(Command::Play);
     player.wait("the music", |now| now.playback == Playback::Playing);
+    // The screen shows the wish at once, and the amp gets it a little later.
+    let is_sent = || player.commands().last().is_some_and(|last| last == "Play");
+    player.wait("the last command", |_| is_sent());
     let commands = player.commands();
     assert_eq!(
         commands,

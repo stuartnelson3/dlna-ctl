@@ -1,4 +1,5 @@
 use std::io::ErrorKind;
+use std::time::Instant;
 
 use dlna_ctl_upnp::flac::FlacError;
 use proptest::prelude::*;
@@ -6,6 +7,7 @@ use proptest::prelude::*;
 use super::checker::{Event, check};
 use super::*;
 use crate::queue::Cursor;
+use crate::snapshot::Playback;
 use crate::test_support::{flac, mp3, tracks, url};
 use TransportState::{Paused, Playing, Stopped, Transitioning};
 
@@ -1634,13 +1636,29 @@ fn a_second_press_counts_while_the_first_is_on_its_way() {
     let mut sim = Sim::direct(vec![mp3("a")]);
     assert_eq!(changes(&sim.command(Command::TogglePause)), ["Pause"]);
     assert_eq!(changes(&sim.command(Command::TogglePause)), [""; 0]);
-    assert_eq!(changes(&sim.accept()), ["Play"]);
+    // The SA2 ignores a command that comes too soon after the one before it.
+    assert_eq!(changes(&sim.accept()), [""; 0]);
+    let now = crate::snapshot::snapshot(&sim.state, Instant::now(), 0);
+    assert_eq!(now.playback, Playback::Playing, "the last wish");
+    let position = now.current.and_then(|current| current.position);
+    assert!(!position.unwrap().is_moving, "nothing plays yet");
+    sim.now += PAUSE_GAP - Duration::from_millis(1);
+    assert_eq!(changes(&sim.send(Input::Tick)), [""; 0]);
+    if sim.in_flight() == Some(AmpRequest::Poll) {
+        sim.hears(Paused, 3);
+    }
+    sim.now += Duration::from_millis(1);
+    assert_eq!(changes(&sim.send(Input::Tick)), ["Play"]);
     assert_eq!(changes(&sim.command(Command::Pause)), [""; 0]);
-    assert_eq!(changes(&sim.accept()), ["Pause"]);
+    assert_eq!(changes(&sim.accept()), [""; 0]);
+    sim.now += PAUSE_GAP;
+    assert_eq!(changes(&sim.send(Input::Tick)), ["Pause"]);
     // The third press takes the second one back.
     sim.command(Command::Play);
     sim.command(Command::Pause);
-    assert_eq!(changes(&sim.accept()), [""; 0]);
+    sim.accept();
+    sim.now += PAUSE_GAP;
+    assert_eq!(changes(&sim.send(Input::Tick)), [""; 0]);
     assert!(sim.following().is_paused);
 }
 
@@ -1713,8 +1731,9 @@ fn a_start_after_the_end_of_a_track_goes_to_the_next_one() {
 fn a_pause_or_play_that_comes_too_soon_is_sent_again() {
     let mut sim = Sim::direct(vec![mp3("a")]);
     sim.command(Command::TogglePause);
-    sim.command(Command::TogglePause);
-    assert_eq!(changes(&sim.accept()), ["Play"]);
+    sim.accept();
+    sim.now += PAUSE_GAP;
+    assert_eq!(changes(&sim.command(Command::TogglePause)), ["Play"]);
     // The SA2 is still busy with the pause.
     assert_eq!(changes(&sim.reply(FAULT)), [""; 0]);
     assert!(sim.state.is_playing());
@@ -1730,7 +1749,8 @@ fn a_pause_or_play_that_comes_too_soon_is_sent_again() {
     assert!(!sim.following().is_paused);
 
     // Another press during the wait takes the wish back.
-    sim.command(Command::TogglePause);
+    sim.now += PAUSE_GAP;
+    assert_eq!(changes(&sim.command(Command::TogglePause)), ["Pause"]);
     sim.reply(FAULT);
     sim.command(Command::TogglePause);
     sim.now += seconds(1);

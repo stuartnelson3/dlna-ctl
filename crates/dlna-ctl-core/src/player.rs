@@ -34,6 +34,9 @@ const SEEK_PAUSE: Duration = Duration::from_millis(300);
 /// A seek stops this long before the end of a track.
 const SEEK_END: Duration = Duration::from_secs(1);
 const VOLUME_STEP: u16 = 2;
+/// The time between a `Pause` and a `Play`, in any order. For up to 2 s, the SA2
+/// accepts the second one and does nothing.
+const PAUSE_GAP: Duration = Duration::from_millis(2500);
 /// How long to wait with a `Stop` after a `Play`. For 0.1 s, the SA2 accepts it
 /// and then plays anyway.
 const STOP_AFTER_PLAY: Duration = Duration::from_millis(500);
@@ -938,6 +941,7 @@ impl PlayerState {
             (Phase::Following(following), Ok(_)) => {
                 following.is_paused = *request == AmpRequest::Pause;
                 following.pause_retries = 0;
+                following.pause_not_before = now + PAUSE_GAP;
                 following.settles_at = now + SETTLE;
                 self.poll_at = now + POLL_PLAYING;
                 // The time of the pause does not count as playing time.

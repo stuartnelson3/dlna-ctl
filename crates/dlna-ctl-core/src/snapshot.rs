@@ -139,7 +139,7 @@ fn current_track(state: &PlayerState, start: Instant) -> Option<CurrentTrack> {
                     let position = Position {
                         reported: place.position,
                         at: start + progress.at,
-                        is_moving: state.is_playing(),
+                        is_moving: state.is_playing() && !following.is_paused,
                     };
                     (place.entry, Some(position), end)
                 }
