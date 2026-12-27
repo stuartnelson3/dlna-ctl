@@ -1625,3 +1625,18 @@ fn a_quit_stops_the_music_after_a_stop_that_failed() {
     sim.poll(Playing, Some("http://192.168.1.9/other"), Some(5));
     assert_eq!(changes(&sim.send(Input::Shutdown)), [""; 0]);
 }
+
+#[test]
+fn a_second_press_counts_while_the_first_is_on_its_way() {
+    let mut sim = Sim::direct(vec![mp3("a")]);
+    assert_eq!(changes(&sim.command(Command::TogglePause)), ["Pause"]);
+    assert_eq!(changes(&sim.command(Command::TogglePause)), [""; 0]);
+    assert_eq!(changes(&sim.accept()), ["Play"]);
+    assert_eq!(changes(&sim.command(Command::Pause)), [""; 0]);
+    assert_eq!(changes(&sim.accept()), ["Pause"]);
+    // The third press takes the second one back.
+    sim.command(Command::Play);
+    sim.command(Command::Pause);
+    assert_eq!(changes(&sim.accept()), [""; 0]);
+    assert!(sim.following().is_paused);
+}

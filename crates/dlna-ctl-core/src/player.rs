@@ -601,16 +601,32 @@ impl PlayerState {
     pub(crate) fn is_playing(&self) -> bool {
         match &self.phase {
             Phase::Starting(_) => true,
-            Phase::Following(following) => !following.pause_wanted.unwrap_or(following.is_paused),
+            Phase::Following(following) => {
+                let is_paused = following.pause_wanted.or(self.pause_on_its_way());
+                !is_paused.unwrap_or(following.is_paused)
+            }
             _ => false,
         }
     }
 
+    /// What the request that is on its way does to a direct track.
+    fn pause_on_its_way(&self) -> Option<bool> {
+        let flight = self.in_flight.as_ref()?;
+        match flight.request {
+            _ if flight.generation != self.generation => None,
+            AmpRequest::Pause => Some(true),
+            AmpRequest::Play => Some(false),
+            _ => None,
+        }
+    }
+
     fn play(&mut self) {
+        let on_its_way = self.pause_on_its_way();
         match &mut self.phase {
             Phase::Starting(_) => {}
             Phase::Following(following) => {
-                following.pause_wanted = following.is_paused.then_some(false);
+                let is_paused = on_its_way.unwrap_or(following.is_paused);
+                following.pause_wanted = is_paused.then_some(false);
             }
             Phase::Paused(place) | Phase::Stopping(Halt::Paused(place)) => {
                 let place = place.clone();
@@ -625,6 +641,7 @@ impl PlayerState {
     }
 
     fn pause(&mut self) {
+        let on_its_way = self.pause_on_its_way();
         match &mut self.phase {
             Phase::Starting(starting) => {
                 if let Some(place) = starting.stream.first_place() {
@@ -632,7 +649,8 @@ impl PlayerState {
                 }
             }
             Phase::Following(following) if following.stream.source == Source::Direct => {
-                following.pause_wanted = (!following.is_paused).then_some(true);
+                let is_paused = on_its_way.unwrap_or(following.is_paused);
+                following.pause_wanted = (!is_paused).then_some(true);
             }
             Phase::Following(following) => {
                 // Without a position, go on at the start of the track.
