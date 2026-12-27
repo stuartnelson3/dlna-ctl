@@ -56,10 +56,14 @@ whether it is built yet.
 
 ## Quitting
 
-When you quit, the music does not stop at once. The current track plays
-to its end, and so does the next one if it is already on the amplifier.
-Then the music stops, because nothing sends the track after that. To keep
-an album going, run `dlna-ctl` inside tmux.
+When you quit, the music will stop. The same happens when you close the
+terminal window. If another app controls the amplifier at that moment,
+`dlna-ctl` will leave it alone. To keep an album going without the
+window, run `dlna-ctl` inside tmux and detach.
+
+If the program crashes, is killed by force or loses the network, it
+cannot stop anything. The amplifier then plays the current track to its
+end, and the next one if it already has it.
 
 ## Building from source
 

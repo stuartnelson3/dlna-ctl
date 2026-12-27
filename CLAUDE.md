@@ -27,6 +27,7 @@ A small UPnP/DLNA controller in Rust. It browses a media server, queues music, a
 - Ask before each commit. Show the files and the message, and wait for a yes.
 - Before each commit, these must pass for the workspace: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`.
 - One fix per commit. Each commit has its test.
+- Before each commit, check that `README.md` is still true. If it is not, update it in the same commit.
 - Do not commit LAN addresses, hostnames, device UUIDs or the content of the library. The repository is public.
 - End the message with the `Co-Authored-By` line from the session.
 - Do not push, tag or release unless asked.

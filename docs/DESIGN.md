@@ -170,6 +170,24 @@ A zero position is a real value at the start of a track. Only a zero duration be
 - **While offline:** changes to the queue work. Everything else is refused, with a reason in the snapshot.
 - **Several seeks before a reply:** each adds to the last target, and one request goes out.
 
+### Quit
+
+Quit stops the music. The amp holds at most the current track and the next one, and the queue is only in this program. So two requests are enough: `Stop`, then an empty next URI.
+
+1. `Shutdown` drops every waiting user action. `step` accepts no command after it, and does not poll or arm.
+2. If the phase is `Starting` or `Following`, send `Stop`. A paused track counts as `Following`.
+3. If `maybe_next` is not empty, send the empty next URI. If the amp rejects it, continue.
+4. Report that the player is done. The driver then ends its thread.
+
+- **In `Detached`, send nothing.** The music belongs to another app.
+- **When offline, try once.** The amp may be back.
+- **The driver allows 2 seconds in total.** It drops a poll that is in flight, because a poll changes nothing. It lets any other request finish first, so that a late `Play` cannot follow the `Stop`.
+- **The result is a typed value:** stopped, nothing to stop, or not confirmed. The frontend shows the last one after it restores the terminal.
+
+A crash, a forced kill or a lost network sends nothing. The amp then plays the current track and the armed one.
+
+The frontend calls this for the quit key, and for `SIGTERM`, `SIGINT` and `SIGHUP`. A closed terminal sends `SIGHUP`.
+
 ### Volume
 
 The amp drives speakers directly, so a wrong value is loud.
@@ -194,11 +212,12 @@ Each of these is a choice. Correct it here if it is wrong.
 - **Play after the queue ended** starts the first track that did not play yet. If there is none, it starts the queue again.
 - **Add to an empty queue** does not start playback.
 - **`TrackURI` is compared byte for byte.** M1 checks that the amp returns our URI unchanged.
+- **Another app takes over less than a second before a quit:** `step` does not know yet, so `Stop` stops that app's music.
 - **A track shorter than a poll interval** can play and end between two polls. The player can then lose its place and go to `Stopped`.
 
 ## Tests
 
-- One test for each row of the table above, and one for each trap.
+- One test for each row of the table above, one for each trap, and one for each phase at quit.
 - Property tests and a fuzz target with random sequences of inputs.
 
 The random tests check these invariants:
@@ -209,3 +228,4 @@ The random tests check these invariants:
 - After an advance to the wanted track, `step` does not send `SetUri` or `Play` until a user action or the end of a track.
 - Each volume write follows one key press.
 - While `Detached`, only a user action causes an effect other than a poll.
+- After `Shutdown`, the only effects are at most one `Stop` and one empty `SetNext`, and the player always reaches its end.

@@ -126,6 +126,7 @@ No addresses, device IDs or titles. The design of `step` depends on these answer
 - [ ] Queue and cursor, then `observe`, then `next_effect`
 - [ ] Property tests and the `step` fuzz target
 - [ ] Driver: runs effects, and returns exactly one result for each
+- [ ] Shutdown: stops the music and clears the next track, within 2 seconds. Test it with a fake amp that never answers
 - [ ] Controller, snapshot with `SourceFormat`, config types
 - [ ] `examples/headless.rs`
 
@@ -141,8 +142,9 @@ No addresses, device IDs or titles. The design of `step` depends on these answer
 - [ ] Gapless state in words
 - [ ] Key bindings
 - [ ] Restore the terminal on exit, error and panic
+- [ ] Stop the music on `q`, `SIGTERM`, `SIGINT` and `SIGHUP`. Say so if the amp did not confirm it
 
-**Exit criterion:** Stuart can find an album, play it without gaps, seek, change the volume and quit, without help.
+**Exit criterion:** Stuart can find an album, play it without gaps, seek, change the volume and quit, without help. The music stops on quit and when the terminal closes.
 
 ## M5: Finish
 
