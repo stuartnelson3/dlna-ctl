@@ -182,7 +182,8 @@ Write the results to `docs/SA2.md`.
 **Goal:** `step`, the driver, the controller API and the headless example.
 
 - [ ] Correct `docs/DESIGN.md` from the M2 runs first
-- [ ] Queue and cursor, segments and `locate`, then `observe`, then `next_effect`
+- [x] Queue and cursor, segments and the place in a track
+- [ ] `step`: `observe`, then `next_effect`
 - [ ] Property tests and the `step` fuzz target
 - [ ] A fake server, and a fake renderer that gets the stream. Modes: normal, opens the URL twice, never opens it, stops in the middle, reports no position. Moved from M2, because the tests of the driver need them
 - [ ] Driver: runs effects, and returns exactly one result for each request

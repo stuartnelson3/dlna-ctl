@@ -6,3 +6,7 @@
 #![forbid(unsafe_code)]
 
 pub mod pacing;
+pub mod queue;
+pub mod stream;
+#[cfg(test)]
+mod test_support;
