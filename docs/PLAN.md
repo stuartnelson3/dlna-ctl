@@ -148,7 +148,7 @@ No addresses, device IDs or titles. The design of `step` depends on these answer
 
 **Goal:** something to install and keep.
 
-- [ ] README: what it does, the lack of UPnP security, run as a normal user, and what happens to the music after quit
+- [ ] Update the README, which describes the goal so far: status, install steps, config and keys
 - [ ] Example config
 - [ ] Release build and dependency check
 - [ ] Each fuzz target runs for 120 seconds without a crash
