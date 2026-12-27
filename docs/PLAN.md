@@ -207,6 +207,7 @@ Write the results to `docs/SA2.md`.
 - [x] MPRIS on Linux, in a module of its own. It uses `zbus`, which adds 13 crates to 94. `mpris-server` adds 25, and its license is not on the list in `deny.toml`. The volume goes up only in small steps, because MPRIS lets a program set any volume at once
 - [x] In words: whether the next track follows without a gap, and if not, why
 - [x] Key bindings
+- [x] A filter for the list on the screen, by title and artist. It loads the whole list first. It does not match a letter with an accent to the same letter without one
 - [x] Restore the terminal on exit, error and panic
 - [x] Stop the music on `q`, `SIGTERM`, `SIGINT` and `SIGHUP`. Say so if the amp did not confirm it
 

@@ -20,7 +20,7 @@ use crate::text;
 /// The width of `1:02:05`.
 const TIME_WIDTH: u16 = 7;
 
-const HELP: [(&str, &str); 19] = [
+const HELP: [(&str, &str); 20] = [
     ("j k, arrows", "Move. Home and End too"),
     (
         "[ctrl]+d [ctrl]+u",
@@ -35,6 +35,7 @@ const HELP: [(&str, &str); 19] = [
     ("a", "Add the track, or all tracks of the container"),
     ("A", "Replace the queue, and play"),
     ("r", "Read this list again"),
+    ("/", "Filter this list. [enter] keeps it, [esc] clears it"),
     ("[tab]", "Go to the other side"),
     ("d", "Remove from the queue"),
     ("D", "Clear the queue, and stop"),
@@ -94,21 +95,31 @@ fn draw_library(frame: &mut Frame, area: Rect, app: &App) {
     };
     let mut block = pane(title, has_focus);
     let inner = block.inner(area);
-    let count = level.objects.len();
-    if count > inner.height.into() {
-        let total = level.total.map_or(count, |total| count.max(total as usize));
+    let has_filter = !level.filter.is_empty();
+    let count = level.rows.len();
+    if count > inner.height.into() || (has_filter && count > 0) {
+        let total = match level.total {
+            Some(total) if !has_filter => count.max(total as usize),
+            _ => count,
+        };
         let place = format!(" {} of {total} ", level.selected + 1);
         block = block.title_bottom(Line::from(place).right_aligned());
     }
     frame.render_widget(block, area);
 
+    let filter_height = u16::from(has_filter || app.is_typing);
+    let [filter, inner] =
+        Layout::vertical([Constraint::Length(filter_height), Constraint::Min(0)]).areas(inner);
+    draw_filter(frame, filter, app);
     let [list, message] = match library_message(level) {
+        Some(_) if count == 0 => [Rect::default(), inner],
         Some(_) => Layout::vertical([Constraint::Min(0), Constraint::Length(2)]).areas(inner),
         None => [inner, Rect::default()],
     };
-    let first = first_row(level.selected, list.height.into(), level.objects.len());
+    let first = first_row(level.selected, list.height.into(), count);
+    let objects = level.rows.iter().map(|place| &level.objects[*place]);
     let shown: Vec<_> = (first..)
-        .zip(level.objects.iter().skip(first))
+        .zip(objects.skip(first))
         .take(list.height.into())
         .map(|(index, object)| (index, library_cells(object, &level.title)))
         .collect();
@@ -135,11 +146,23 @@ fn draw_library(frame: &mut Frame, area: Rect, app: &App) {
     }
 }
 
+/// The text of the filter. If it is too long, its end is on the screen.
+fn draw_filter(frame: &mut Frame, area: Rect, app: &App) {
+    let mut line = Line::from(vec!["/".dim(), app.level.filter.as_str().into()]);
+    if app.is_typing {
+        line.push_span(" ".reversed());
+    }
+    let hidden = line.width().saturating_sub(area.width.into());
+    let hidden = u16::try_from(hidden).unwrap_or(u16::MAX);
+    frame.render_widget(Paragraph::new(line).scroll((0, hidden)), area);
+}
+
 /// What the user must know about a list that is not complete.
 fn library_message(level: &Level) -> Option<String> {
     match &level.load {
-        Load::Loading if level.objects.is_empty() => Some("Loading...".to_string()),
+        Load::Loading if level.rows.is_empty() => Some("Loading...".to_string()),
         Load::Complete if level.objects.is_empty() => Some("Nothing is here.".to_string()),
+        Load::Complete if level.rows.is_empty() => Some("Nothing matches.".to_string()),
         Load::Failed(error) => Some(format!(
             "{} Press [r] to try again.",
             text::library_error(error)
@@ -310,24 +333,37 @@ fn message_line(app: &App, now: &Snapshot, width: u16) -> Line<'static> {
     if now.adding > 0 {
         return "Adding tracks...".yellow().into();
     }
-    key_line(app.focus, now, width)
+    key_line(app, now, width)
 }
 
 /// The keys that are useful on this side. The help has all of them, so it
 /// stays when there is not enough room.
-fn key_line(focus: Pane, now: &Snapshot, width: u16) -> Line<'static> {
+fn key_line(app: &App, now: &Snapshot, width: u16) -> Line<'static> {
     let space = match now.playback {
         Playback::Starting | Playback::Playing => "pause",
         _ => "play",
     };
-    let (own, other_side): (&[_], _) = match focus {
+    let has_filter = !app.level.filter.is_empty();
+    let (own, other_side): (&[_], _) = match app.focus {
+        Pane::Library if has_filter => (
+            &[("esc", "show all"), ("a", "add"), ("A", "play now")],
+            "queue",
+        ),
         Pane::Library => (&[("a", "add"), ("A", "play now")], "queue"),
         Pane::Queue if now.queue.is_empty() => (&[], "library"),
         Pane::Queue => (&[("d", "remove"), ("D", "clear")], "library"),
     };
     let mut keys = own.to_vec();
     keys.extend([("tab", other_side), ("space", space)]);
-    let last = [("?", "help"), ("q", "quit")];
+    if app.focus == Pane::Library {
+        keys.push(("/", "find"));
+    }
+    let mut last = [("?", "help"), ("q", "quit")];
+    if app.is_typing {
+        // All other keys go into the filter.
+        keys.clear();
+        last = [("enter", "keep the filter"), ("esc", "show all")];
+    }
     loop {
         let shown = keys.iter().chain(&last);
         let texts: Vec<_> = shown
@@ -439,7 +475,7 @@ mod tests {
             "Playing track 2 - The Artist - The Album                                        ",
             "1:02 ━━━━━━━━━━━━━━━━━━─────────────────────────────────────────  3:20  volume 24",
             "source: FLAC 24-bit / 192 kHz, 5204 kbps                            next: no gap",
-            "[a] add  [A] play now  [tab] queue  [space] pause  [?] help  [q] quit           ",
+            "[a] add  [A] play now  [tab] queue  [space] pause  [/] find  [?] help  [q] quit ",
         ];
         assert_eq!(rows[20], status[0]);
         assert!(rows[21].starts_with("1:02 ━") && rows[21].ends_with(" 3:20  volume 24"));
@@ -512,6 +548,53 @@ mod tests {
             let rows = screen(&app(vec![]), &now, Instant::now(), (width, 24));
             assert_eq!(rows[23].trim_end(), expected);
         }
+    }
+
+    #[test]
+    fn a_filter_shows_what_the_user_typed() {
+        let mut app = app(vec![
+            album("Greatest Hits", "Queen"),
+            container("Night Bus"),
+            album("Greatest Hits", "Aerosmith"),
+        ]);
+        app.level.load = Load::Complete;
+        let type_in = |app: &mut App, text: &str| {
+            for key in text.chars() {
+                app.key(KeyEvent::from(KeyCode::Char(key)), &snapshot(0));
+            }
+        };
+        let rows = |app: &App| {
+            let rows = screen(app, &snapshot(0), Instant::now(), (80, 24));
+            let left = |row: &String| row.chars().take(40).collect::<String>();
+            let list: Vec<_> = rows[1..5].iter().map(left).collect();
+            (list, left(&rows[19]), rows[23].trim_end().to_string())
+        };
+        assert!(rows(&app).2.contains("[/] find"));
+        type_in(&mut app, "/hits");
+        let (list, bottom, keys) = rows(&app);
+        assert_eq!(
+            list,
+            [
+                "│/hits                                 │",
+                "│Greatest Hits · Queen             12 >│",
+                "│Greatest Hits · Aerosmith         12 >│",
+                "│                                      │",
+            ]
+        );
+        assert_eq!(bottom, "╰────────────────────────────── 1 of 2 ╯");
+        assert_eq!(keys, "[enter] keep the filter  [esc] show all");
+
+        // The end of a long text matters most.
+        type_in(&mut app, &format!("{}END", "x".repeat(50)));
+        let (list, bottom, _) = rows(&app);
+        assert!(list[0].ends_with("xEND │"), "{list:?}");
+        assert!(list[1].contains("Nothing matches."), "{list:?}");
+        assert!(!bottom.contains("of"));
+
+        app.key(KeyEvent::from(KeyCode::Enter), &snapshot(0));
+        assert!(rows(&app).2.starts_with("[esc] show all  [a] add"));
+        app.key(KeyEvent::from(KeyCode::Esc), &snapshot(0));
+        assert!(rows(&app).0[1].contains("Night Bus"));
     }
 
     #[test]

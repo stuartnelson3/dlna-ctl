@@ -4,7 +4,7 @@
 use dlna_ctl_core::controller::AddMode;
 use dlna_ctl_core::library::LibraryError;
 use dlna_ctl_core::player::Command;
-use dlna_ctl_core::protocol::{Item, Object, ObjectId, Page};
+use dlna_ctl_core::protocol::{DisplayText, Item, Object, ObjectId, Page};
 use dlna_ctl_core::queue::Track;
 use dlna_ctl_core::snapshot::Snapshot;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -45,6 +45,8 @@ pub enum Pane {
 pub struct App {
     pub focus: Pane,
     pub shows_help: bool,
+    /// The keys go into the filter of the list.
+    pub is_typing: bool,
     /// Something that the last key press should tell.
     pub note: Option<&'static str>,
     /// The containers above the one on the screen, from the top.
@@ -63,6 +65,11 @@ pub struct Level {
     id: ObjectId,
     pub title: String,
     pub objects: Vec<Object>,
+    /// What the user typed to see only a part of the objects.
+    pub filter: String,
+    /// The places in `objects` of those that match the filter.
+    pub rows: Vec<usize>,
+    /// A place in `rows`.
     pub selected: usize,
     pub load: Load,
     /// How many objects the server says there are.
@@ -87,6 +94,8 @@ impl Level {
             id,
             title,
             objects: Vec::new(),
+            filter: String::new(),
+            rows: Vec::new(),
             selected: 0,
             load: Load::Partial,
             total: None,
@@ -95,7 +104,39 @@ impl Level {
     }
 
     fn selected(&self) -> Option<&Object> {
-        self.objects.get(self.selected)
+        self.objects.get(*self.rows.get(self.selected)?)
+    }
+
+    /// Adds objects at the end. The selection does not move.
+    fn extend(&mut self, objects: Vec<Object>) {
+        let start = self.objects.len();
+        self.objects.extend(objects);
+        let new = (start..).zip(&self.objects[start..]);
+        let new = new.filter(|(_, object)| matches(object, &self.filter));
+        self.rows.extend(new.map(|(place, _)| place));
+    }
+
+    /// Shows only what matches. The selected object stays selected if it is
+    /// still there.
+    fn set_filter(&mut self, filter: String) {
+        let selected = self.rows.get(self.selected).copied();
+        self.filter = filter;
+        let all = self.objects.iter().enumerate();
+        self.rows = all
+            .filter(|(_, object)| matches(object, &self.filter))
+            .map(|(place, _)| place)
+            .collect();
+        let row = selected.and_then(|place| self.rows.binary_search(&place).ok());
+        self.selected = row.unwrap_or(0);
+        self.goes_to_end = false;
+    }
+
+    /// Whether the key moves the selection.
+    fn moves(&mut self, code: KeyCode) -> bool {
+        self.goes_to_end = code == KeyCode::End;
+        let row = moved(code, self.selected, self.rows.len());
+        self.selected = row.unwrap_or(self.selected);
+        row.is_some()
     }
 }
 
@@ -104,6 +145,7 @@ impl App {
         Self {
             focus: Pane::Library,
             shows_help: false,
+            is_typing: false,
             note: None,
             parents: Vec::new(),
             level: Level::new(0, ObjectId::root(), "Library".to_string()),
@@ -122,7 +164,9 @@ impl App {
     pub fn wanted_page(&mut self) -> Option<Action> {
         let level = &mut self.level;
         let is_near_end = level.selected + LOAD_AHEAD >= level.objects.len();
-        if level.load != Load::Partial || !is_near_end {
+        // A filter must see the whole list.
+        let needs_more = is_near_end || self.is_typing || !level.filter.is_empty();
+        if level.load != Load::Partial || !needs_more {
             return None;
         }
         level.load = Load::Loading;
@@ -143,11 +187,11 @@ impl App {
             Err(error) => Load::Failed(error),
             Ok(page) => {
                 let is_empty = page.objects.is_empty();
-                level.objects.extend(page.objects);
+                level.extend(page.objects);
                 level.total = page.total;
                 let count = level.objects.len();
                 if level.goes_to_end {
-                    level.selected = count.saturating_sub(1);
+                    level.selected = level.rows.len().saturating_sub(1);
                 }
                 let has_all = page.total.is_some_and(|total| count >= total as usize);
                 if is_empty || has_all || count >= MAX_OBJECTS {
@@ -178,6 +222,10 @@ impl App {
             self.shows_help = false;
             return None;
         }
+        if self.is_typing {
+            self.filter_key(key.code);
+            return None;
+        }
         let command = match key.code {
             KeyCode::Char('q') => return Some(Action::Quit),
             KeyCode::Char('?') => {
@@ -185,10 +233,7 @@ impl App {
                 return None;
             }
             KeyCode::Tab | KeyCode::BackTab => {
-                self.focus = match self.focus {
-                    Pane::Library => Pane::Queue,
-                    Pane::Queue => Pane::Library,
-                };
+                self.change_side();
                 return None;
             }
             KeyCode::Char(' ') => Command::TogglePause,
@@ -210,11 +255,44 @@ impl App {
         Some(Action::Send(command))
     }
 
+    fn change_side(&mut self) {
+        self.focus = match self.focus {
+            Pane::Library => Pane::Queue,
+            Pane::Queue => Pane::Library,
+        };
+    }
+
+    /// A key while the user types a filter. Letters have no other meaning then.
+    fn filter_key(&mut self, code: KeyCode) {
+        let level = &mut self.level;
+        let mut filter = level.filter.clone();
+        match code {
+            KeyCode::Char(letter) => {
+                filter.push(letter);
+                level.set_filter(filter);
+            }
+            KeyCode::Backspace => match filter.pop() {
+                Some(_) => level.set_filter(filter),
+                None => self.is_typing = false,
+            },
+            KeyCode::Enter => self.is_typing = false,
+            KeyCode::Esc => {
+                level.set_filter(String::new());
+                self.is_typing = false;
+            }
+            KeyCode::Tab | KeyCode::BackTab => {
+                self.is_typing = false;
+                self.change_side();
+            }
+            code => {
+                level.moves(code);
+            }
+        }
+    }
+
     fn library_key(&mut self, code: KeyCode) -> Option<Action> {
         let level = &mut self.level;
-        level.goes_to_end = code == KeyCode::End;
-        if let Some(row) = moved(code, level.selected, level.objects.len()) {
-            level.selected = row;
+        if level.moves(code) {
             return None;
         }
         match code {
@@ -238,8 +316,18 @@ impl App {
             }
             KeyCode::Char('r') => {
                 let (id, title) = (level.id.clone(), std::mem::take(&mut level.title));
+                let filter = std::mem::take(&mut level.filter);
                 self.level = Level::new(self.next_level, id, title);
+                self.level.set_filter(filter);
                 self.next_level += 1;
+                None
+            }
+            KeyCode::Char('/') => {
+                self.is_typing = true;
+                None
+            }
+            KeyCode::Esc => {
+                level.set_filter(String::new());
                 None
             }
             KeyCode::Char('a') => self.add(AddMode::Append),
@@ -269,6 +357,10 @@ impl App {
     }
 
     fn queue_key(&mut self, code: KeyCode, now: &Snapshot) -> Option<Command> {
+        if code == KeyCode::Char('/') {
+            self.note = Some("Press [tab] first, to go to the library.");
+            return None;
+        }
         let row = self.queue_row(now.queue.len());
         if let Some(row) = moved(code, row, now.queue.len()) {
             self.queue_selected = row;
@@ -288,6 +380,20 @@ fn track(item: &Item) -> Result<Track, &'static str> {
     Track::new(item.clone()).map_err(text::unplayable)
 }
 
+/// Whether each word is somewhere in the title or the artist. Upper and lower
+/// case are the same.
+fn matches(object: &Object, filter: &str) -> bool {
+    let (title, artist) = match object {
+        Object::Container(container) => (&container.title, &container.artist),
+        Object::Item(item) => (&item.title, &item.artist),
+    };
+    let artist = artist.as_ref().map_or("", DisplayText::as_str);
+    // No word can contain the line break, so none goes over the end of a part.
+    let text = format!("{title}\n{artist}").to_lowercase();
+    let filter = filter.to_lowercase();
+    filter.split_whitespace().all(|word| text.contains(word))
+}
+
 /// The new row, if this key moves the selection.
 fn moved(code: KeyCode, row: usize, length: usize) -> Option<usize> {
     let row = match code {
@@ -305,7 +411,7 @@ fn moved(code: KeyCode, row: usize, length: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{container, item, snapshot, unplayable_item};
+    use crate::test_support::{album, container, item, snapshot, unplayable_item};
 
     fn page(objects: Vec<Object>, total: Option<u32>) -> Result<Page, LibraryError> {
         Ok(Page { objects, total })
@@ -548,6 +654,169 @@ mod tests {
             app.key(KeyEvent::from(code), &now);
             assert_eq!(app.level.title, "two");
         }
+    }
+
+    /// The titles that the filter lets through.
+    fn shown(app: &App) -> Vec<&str> {
+        let level = &app.level;
+        let objects = level.rows.iter().map(|row| &level.objects[*row]);
+        objects
+            .map(|object| match object {
+                Object::Container(container) => container.title.as_str(),
+                Object::Item(item) => item.title.as_str(),
+            })
+            .collect()
+    }
+
+    fn albums() -> App {
+        let mut app = App::new();
+        app.wanted_page();
+        let objects = vec![
+            album("Greatest Hits", "Queen"),
+            album("Greatest Hits", "Aerosmith"),
+            album("Quiet Nights", "Miles Davis"),
+            container("ÉTUDES"),
+        ];
+        app.page(0, page(objects, Some(4)));
+        app
+    }
+
+    #[test]
+    fn a_filter_shows_what_has_each_word_in_its_title_or_artist() {
+        for (text, expected) in [
+            (
+                "",
+                vec!["Greatest Hits", "Greatest Hits", "Quiet Nights", "ÉTUDES"],
+            ),
+            ("queen hits", vec!["Greatest Hits"]),
+            ("  HITS ", vec!["Greatest Hits", "Greatest Hits"]),
+            ("qu", vec!["Greatest Hits", "Quiet Nights"]),
+            ("étu", vec!["ÉTUDES"]),
+            // One word must not go over the end of the title.
+            ("hitsqueen", vec![]),
+            ("nothing", vec![]),
+        ] {
+            let mut app = albums();
+            press(&mut app, "/");
+            press(&mut app, text);
+            assert_eq!(shown(&app), expected, "{text:?}");
+        }
+        // It also finds a track by its title or artist.
+        let mut app = app();
+        press(&mut app, "/the artist tra");
+        assert_eq!(shown(&app), ["track"]);
+    }
+
+    #[test]
+    fn keys_go_into_the_filter_until_it_is_done() {
+        let mut app = albums();
+        press(&mut app, "/");
+        // Each of these has another meaning outside the filter.
+        for key in "q nps[]-+?adDAjkhlr/".chars() {
+            assert_eq!(press(&mut app, &key.to_string()), None, "{key}");
+        }
+        assert_eq!(app.level.filter, "q nps[]-+?adDAjkhlr/");
+        assert!(!app.shows_help);
+        let control_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert_eq!(app.key(control_c, &snapshot(0)), Some(Action::Quit));
+
+        // Enter keeps the filter, and the keys work again.
+        let mut app = albums();
+        assert_eq!(press(&mut app, "/hits\n"), None);
+        assert!(!app.is_typing);
+        assert_eq!(app.level.filter, "hits");
+        let action = press(&mut app, "ja");
+        let id = ObjectId::new("Greatest Hits");
+        assert_eq!(action, Some(Action::AddContainer(id, AddMode::Append)));
+        assert_eq!(app.level.selected, 1);
+        press(&mut app, "j");
+        assert_eq!(app.level.selected, 1, "there is no third row");
+        // It can change later.
+        press(&mut app, "/ queen");
+        assert_eq!(app.level.filter, "hits queen");
+        assert_eq!(app.level.selected, 0);
+    }
+
+    #[test]
+    fn the_filter_goes_away() {
+        let code = |app: &mut App, code| app.key(KeyEvent::from(code), &snapshot(0));
+        // The selected album stays selected in the full list.
+        for keys in ["/quiet", "/quiet\n"] {
+            let mut app = albums();
+            press(&mut app, keys);
+            assert_eq!((shown(&app), app.level.selected), (vec!["Quiet Nights"], 0));
+            assert_eq!(code(&mut app, KeyCode::Esc), None);
+            assert_eq!((app.level.rows.len(), app.level.selected), (4, 2));
+            assert!(app.level.filter.is_empty() && !app.is_typing);
+        }
+        // Backspace removes a character, and at the end the filter.
+        let mut app = albums();
+        press(&mut app, "/qx");
+        assert!(shown(&app).is_empty());
+        assert_eq!(press(&mut app, "\n"), None);
+        assert_eq!(press(&mut app, "a"), None, "nothing is selected");
+        press(&mut app, "/");
+        code(&mut app, KeyCode::Backspace);
+        assert_eq!(shown(&app).len(), 2);
+        code(&mut app, KeyCode::Backspace);
+        assert!(app.is_typing);
+        code(&mut app, KeyCode::Backspace);
+        assert!(!app.is_typing);
+        // The queue has no filter.
+        press(&mut app, "\t/");
+        assert!(!app.is_typing && app.note.is_some());
+    }
+
+    #[test]
+    fn arrows_move_while_the_user_types() {
+        let mut app = albums();
+        press(&mut app, "/hits");
+        app.key(KeyEvent::from(KeyCode::Down), &snapshot(0));
+        assert_eq!(app.level.selected, 1);
+        assert!(app.is_typing);
+        app.key(KeyEvent::from(KeyCode::Up), &snapshot(0));
+        assert_eq!(app.level.selected, 0);
+        press(&mut app, "\t");
+        assert!(!app.is_typing && app.focus == Pane::Queue);
+    }
+
+    #[test]
+    fn a_filter_stays_when_a_container_closes_or_loads_again() {
+        let mut app = albums();
+        press(&mut app, "/quiet\nl");
+        assert_eq!(app.level.title, "Quiet Nights");
+        assert!(app.level.filter.is_empty());
+        press(&mut app, "h");
+        assert_eq!(shown(&app), ["Quiet Nights"]);
+        press(&mut app, "r");
+        app.wanted_page();
+        assert_eq!(app.level.filter, "quiet");
+        let number = app.level.number;
+        app.page(
+            number,
+            page(vec![container("x"), container("quiet")], Some(2)),
+        );
+        assert_eq!(shown(&app), ["quiet"]);
+    }
+
+    #[test]
+    fn a_filter_loads_the_whole_list() {
+        let many = |count| (0..count).map(|_| container("x")).collect::<Vec<_>>();
+        let mut app = App::new();
+        app.wanted_page();
+        app.page(0, page(many(200), Some(401)));
+        assert_eq!(app.wanted_page(), None);
+        press(&mut app, "/");
+        assert!(
+            app.wanted_page().is_some(),
+            "it can start before the first letter"
+        );
+        press(&mut app, "last");
+        app.page(0, page(many(200), Some(401)));
+        assert!(app.wanted_page().is_some());
+        app.page(0, page(vec![container("the last")], Some(401)));
+        assert_eq!(app.wanted_page(), None);
+        assert_eq!(shown(&app), ["the last"]);
     }
 
     #[test]

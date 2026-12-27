@@ -32,7 +32,7 @@ into one stream, and that plays without a gap. See
 
 - Find media servers and renderers with SSDP, or use fixed addresses from
   a config file.
-- Browse the library, one page at a time.
+- Browse the library, one page at a time, and filter a list as you type.
 - Keep a queue: add a track or a whole container, remove, clear, jump.
 - Play, pause, stop, next, previous, seek and volume.
 - Play FLAC tracks without gaps, if they have the same sample rate, bit
@@ -49,8 +49,8 @@ into one stream, and that plays without a gap. See
 
 ## What it does not do
 
-No search, saved playlists, shuffle, repeat or cover art. No Chromecast,
-AirPlay or OpenHome. No decoding or transcoding: to join FLAC files,
+No search in the whole library, saved playlists, shuffle, repeat or cover
+art. No Chromecast, AirPlay or OpenHome. No decoding or transcoding: to join FLAC files,
 `dlna-ctl` changes frame headers and checksums, and never the audio data.
 No IPv6.
 
@@ -93,6 +93,7 @@ port = 8202          # the port for the amplifier, to allow in a firewall
 | `a` | Add the track, or all tracks of the container |
 | `A` | Replace the queue, and play |
 | `r` | Read the list again |
+| `/` | Filter the list by title and artist. `[enter]` keeps the filter, `[esc]` clears it |
 | `[tab]` | Go to the other side |
 | `d` | Remove from the queue. If this track plays, the next one starts |
 | `D` | Clear the queue, and stop |
