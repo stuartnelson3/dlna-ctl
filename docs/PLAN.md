@@ -22,6 +22,7 @@ M0 and M1 are in detail. M2 to M5 are outlines, because the M1 gate decides whet
 - [x] `.github/workflows/ci.yml` from dlna-rs: build and test on stable, build on 1.90, `fmt`, `clippy -D warnings`, `cargo audit`, `cargo deny`
 - [x] `scripts/check-crate-boundaries.sh`, run by a CI job, fails if `cargo tree -p dlna-ctl-core -e normal` contains `ratatui` or `crossterm`
 - [x] The same script fails if `cargo tree -p dlna-ctl-upnp -e normal` contains `toml`, `ratatui` or `crossterm`
+- [x] CI also builds and tests on macOS, and compiles the two library crates for Windows
 - [x] A weekly `cargo audit` and `.github/dependabot.yml`, as in dlna-rs
 
 No fuzz job yet. There is nothing to fuzz until M2.

@@ -263,7 +263,16 @@ mod tests {
 
     #[test]
     fn an_interface_is_found_by_its_name() {
-        assert_eq!(interface_address("lo").unwrap(), Some(Ipv4Addr::LOCALHOST));
+        // The loopback interface is `lo` on Linux and `lo0` on macOS.
+        let loopback = if_addrs::get_if_addrs()
+            .unwrap()
+            .into_iter()
+            .find(|interface| interface.ip() == IpAddr::V4(Ipv4Addr::LOCALHOST))
+            .unwrap();
+        assert_eq!(
+            interface_address(&loopback.name).unwrap(),
+            Some(Ipv4Addr::LOCALHOST)
+        );
         assert_eq!(interface_address("no-such-interface").unwrap(), None);
     }
 

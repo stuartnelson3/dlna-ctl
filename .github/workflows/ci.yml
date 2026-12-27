@@ -13,14 +13,31 @@ permissions:
 
 jobs:
   test:
-    name: build & test (stable)
-    runs-on: ubuntu-latest
+    name: build & test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --locked --workspace --all-targets --all-features
       - run: cargo test --locked --workspace --all-features
+
+  # Windows is not supported, but the library crates must stay portable. This
+  # compiles them and does not run them.
+  windows-check:
+    name: check libraries (Windows)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --locked -p dlna-ctl-upnp -p dlna-ctl-core --target x86_64-pc-windows-msvc
 
   msrv:
     name: build (MSRV)

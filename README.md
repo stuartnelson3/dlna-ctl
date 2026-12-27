@@ -40,7 +40,7 @@ See [`docs/PLAN.md`](docs/PLAN.md) for the milestones.
 
 No search, saved playlists, shuffle, repeat or cover art. No Chromecast,
 AirPlay or OpenHome. No decoding or transcoding: the amplifier fetches
-each file from the server by itself. Linux and IPv4 only.
+each file from the server by itself. No IPv6.
 
 ## Security
 
@@ -70,6 +70,9 @@ end, and the next one if it already has it.
 ```
 cargo build --release
 ```
+
+Development happens on Linux. CI also builds and tests on macOS, but
+nobody has tried it there with a real amplifier. Windows is untested.
 
 This needs Rust 1.90 or later. There is no release yet, and the binary
 does nothing useful so far.

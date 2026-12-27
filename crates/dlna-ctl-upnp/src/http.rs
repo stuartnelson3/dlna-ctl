@@ -188,7 +188,7 @@ mod tests {
     use std::net::Ipv4Addr;
     use std::time::Instant;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::{TcpListener, TcpSocket};
+    use tokio::net::TcpListener;
 
     const TEST_LIMITS: Limits = Limits {
         max_body: 100,
@@ -419,10 +419,12 @@ mod tests {
         assert_eq!(result, Err(HttpError::Timeout));
     }
 
+    // Linux ignores new connections when the queue of a listener is full. Other
+    // systems can do something else, so this way to test works only there.
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_connection_that_never_opens_hits_the_connect_timeout() {
-        // Linux ignores new connections when the queue of a listener is full.
-        let socket = TcpSocket::new_v4().unwrap();
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
         socket.bind((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
         let listener = socket.listen(0).unwrap();
         let address = listener.local_addr().unwrap();
