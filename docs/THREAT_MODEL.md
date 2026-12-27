@@ -23,7 +23,7 @@ The config file and the command line are trusted. The person who runs the progra
 
 | Threat | Control | Milestone | Status |
 |---|---|---|---|
-| Remote connection to this program | One TCP port, and only from the start of a joined stream until the amp plays it. See "Listening port". The only other bound socket is the temporary UDP socket for discovery | M2 | done: tests in `stream_server.rs`, and `discovery.rs` closes its socket after each search. Nothing uses the stream server yet. Check with `ss` in M5 |
+| Remote connection to this program | One TCP port, and only from the start of a joined stream until the amp plays it. See "Listening port". The only other bound socket is the temporary UDP socket for discovery | M2 | done: tests in `stream_server.rs`, and `discovery.rs` closes its socket after each search. Only the example `stream_probe` uses the stream server so far. Check with `ss` in M5 |
 | Hostile audio file | See "Audio data" | M2 | partly done: tests in `flac.rs`, `flac_joiner.rs` and `track_reader.rs`. Fuzz target: planned |
 | A device sends us to another host | See "Address policy" | M1 | done: tests in `address.rs`, `description.rs` and `discovery.rs`, redirect test in `http.rs`. No code reads names or proxy settings |
 | Hostile track URL, used by the amp or by this program | The URL must be `http` and on the media server's host. Otherwise the item is shown as unplayable | M1 | done: tests in `didl.rs` |

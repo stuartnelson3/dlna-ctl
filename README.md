@@ -24,8 +24,8 @@ library of a media server, and send playback commands to an amplifier.
 The target amplifier is an Argon Audio SA2. It does not play without gaps
 through `SetNextAVTransportURI`: it accepts the next track, and stops at
 the end of the current one. An experiment with one joined FLAC stream
-played without a gap. The parts for that stream now exist, but no program
-uses them yet. See
+played without a gap. The parts for that stream now exist, and a test program
+uses them. See
 [`docs/SA2.md`](docs/SA2.md) for what the amplifier does, and
 [`docs/PLAN.md`](docs/PLAN.md) for the milestones.
 

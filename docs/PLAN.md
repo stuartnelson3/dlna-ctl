@@ -134,12 +134,16 @@ Each step is at least one commit with its tests.
 - [x] **Audio from the media server.** Read a track in pieces, with a limit on the wait and not on the total. Continue with `Range` after a lost connection
 - [x] **Stream server.** The rules in "Listening port". Tests: wrong address, wrong path, wrong method, slow request, third connection, two requests for one stream, closed port after the end
 - [x] **How far ahead to send.** The limit as a pure function. Test: it does not move on pause
-- [ ] **`examples/stream_probe.rs`.** It plays a container as one stream. Like the first probe, it makes no sound without `--play`, and always sends `Stop` at the end
+- [x] **`examples/stream_probe.rs`**, in `dlna-ctl-core`. It plays a container as one stream. Like the first probe, it makes no sound without `--play`, and always sends `Stop` at the end
 - [ ] Remove what the stream replaces: `gapless_probe.rs`, `set_next_uri`, `clear_next_uri`, `media_info` and the metadata levels
 
 ### Runs
 
-**Ask before each run. It plays sound in a home.**
+**Ask before each run. It plays sound in a home.** Set the volume first, because the probe never changes it.
+
+```
+cargo run --release -p dlna-ctl-core --example stream_probe -- SERVER RENDERER CONTAINER
+```
 
 - [ ] **A whole album** at 16-bit/44.1 kHz, without a gap or a dropout
 - [ ] **A very short frame between two tracks.** The last frame of a track can have fewer than 16 samples. FLAC allows that only at the end of a stream. Two decoders accept it in the middle. Does the amp?

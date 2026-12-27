@@ -26,6 +26,7 @@ name = "dlna-ctl-core"
 version = "0.1.0"
 dependencies = [
  "dlna-ctl-upnp",
+ "tokio",
 ]
 
 [[package]]

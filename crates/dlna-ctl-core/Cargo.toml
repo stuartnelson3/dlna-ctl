@@ -10,5 +10,13 @@ repository.workspace = true
 [dependencies]
 dlna-ctl-upnp.workspace = true
 
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt", "signal", "time"] }
+
+# Cargo does not run the tests of an example without this.
+[[example]]
+name = "stream_probe"
+test = true
+
 [lints]
 workspace = true
