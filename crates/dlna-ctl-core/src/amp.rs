@@ -6,8 +6,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use dlna_ctl_upnp::address::HttpUrl;
 use dlna_ctl_upnp::av_transport::AvTransport;
+use dlna_ctl_upnp::description::DescriptionError;
 use dlna_ctl_upnp::metadata;
-use dlna_ctl_upnp::rendering_control::{RenderingControl, VolumeError, VolumeRange};
+use dlna_ctl_upnp::rendering_control::{
+    RenderingControl, VolumeError, VolumeRange, VolumeRangeError,
+};
 use dlna_ctl_upnp::soap::SoapError;
 use dlna_ctl_upnp::source_format::SourceFormat;
 
@@ -72,6 +75,11 @@ impl Amp {
             Ok(control) => {
                 let range = control.volume_range().await;
                 log::debug!("volume range: {range:?}");
+                // It has a range, and we do not know it. Without the range,
+                // nobody can check the volume, so try again.
+                if let Err(VolumeRangeError::Document(DescriptionError::Http(_))) = range {
+                    return None;
+                }
                 Some((control, range.ok()))
             }
             Err(_) => None,

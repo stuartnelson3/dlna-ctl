@@ -22,7 +22,10 @@ struct Player {
 
 impl Player {
     fn new(files: Vec<File>, mode: Mode) -> Self {
-        let fakes = Fakes::start(files, mode);
+        Self::on(Fakes::start(files, mode))
+    }
+
+    fn on(fakes: Fakes) -> Self {
         let settings = Config::default()
             .check(AddressPolicy::PrivateLanAndLoopback)
             .unwrap();
@@ -273,6 +276,22 @@ fn a_key_press_changes_the_volume_by_one_step() {
     player.handle.send(Command::VolumeUp);
     player.wait("the change", |now| now.volume == Some(22));
     assert_eq!(player.commands(), ["SetVolume 22"]);
+    player.quit();
+}
+
+#[test]
+fn a_lost_range_does_not_turn_off_the_volume_check() {
+    let fakes = Fakes::start(two_tracks(), Mode::Normal);
+    fakes.amp.lock().volume = 40;
+    fakes.amp.lock().broken_ranges = 1;
+    let mut player = Player::on(fakes);
+    player.wait("the start volume", |now| now.volume == Some(20));
+    player.play_album();
+    player.wait("the music", |now| now.playback == Playback::Playing);
+    assert_eq!(
+        player.commands(),
+        ["SetVolume 20", "SetAVTransportURI", "Play"]
+    );
     player.quit();
 }
 

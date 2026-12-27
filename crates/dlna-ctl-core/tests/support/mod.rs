@@ -333,6 +333,8 @@ pub struct AmpState {
     is_complete: bool,
     paused_at: Option<Duration>,
     pub volume: u16,
+    /// How many times the document with the range of the volume breaks off.
+    pub broken_ranges: usize,
     /// Each command, without the requests that only read.
     pub commands: Vec<String>,
     /// The number in each frame that arrived, for the last stream.
@@ -355,6 +357,7 @@ impl AmpState {
             is_complete: false,
             paused_at: None,
             volume: 20,
+            broken_ranges: 0,
             commands: Vec::new(),
             frames: Vec::new(),
             has_waited: false,
@@ -450,6 +453,13 @@ impl Amp {
             "" if request.target == "/description.xml" => {
                 let services = ["AVTransport", "RenderingControl"];
                 return Some(description("Amp", &services));
+            }
+            "" if state.broken_ranges > 0 => {
+                state.broken_ranges -= 1;
+                return Some(Reply {
+                    breaks_at: Some(0),
+                    ..ok("<scpd>")
+                });
             }
             "" => {
                 return Some(ok(

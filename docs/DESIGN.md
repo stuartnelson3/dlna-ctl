@@ -327,7 +327,7 @@ The amp drives speakers directly, so a wrong value is loud.
 - One key press sends one read, then one write. Presses made during that pair are ignored. A held key cannot build up a jump.
 - `+` never lowers the volume. It does nothing at or above the limit.
 - The media controls of a desktop ask for a volume and not for a step. The player goes down at once, and up by at most 5 for each request. If several come during a change, the last one counts, because that is where a slider stopped.
-- The amp's own range comes from its service description. If there is none, there is no write.
+- The amp's own range comes from its service description. If there is none, there is no write. If it only did not arrive, the amp counts as offline, and the player tries again. Without this, one lost reply would turn off the check at the start.
 - The player also reads the volume every ten seconds, because someone can change it at the amp.
 - For one second after a change, the player uses its own value, because the SA2 still reports the old one. Without this, a `+` just after a large step down would jump back up.
 - If the read fails, there is no write. A failed write is not sent again.
