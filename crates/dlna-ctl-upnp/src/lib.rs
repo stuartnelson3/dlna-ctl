@@ -16,6 +16,7 @@ pub mod didl;
 pub mod discovery;
 pub mod flac;
 pub mod flac_joiner;
+pub mod flac_track;
 pub mod http;
 pub mod metadata;
 pub mod service;

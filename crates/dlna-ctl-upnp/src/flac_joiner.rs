@@ -91,7 +91,7 @@ impl Joiner {
 
 /// Writes a number of up to 36 bits in a form like UTF-8. The first byte has
 /// as many ones as there are bytes. Each other byte has 6 bits of the number.
-fn put_number(bytes: &mut BytesMut, number: u64) {
+pub(crate) fn put_number(bytes: &mut BytesMut, number: u64) {
     if number < 0x80 {
         bytes.put_u8(number as u8);
         return;

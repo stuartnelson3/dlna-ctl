@@ -24,6 +24,10 @@ const MAX_FRAME: usize = 2 * 1024 * 1024;
 /// The most metadata to pass over. It can hold large pictures.
 const MAX_METADATA: usize = 64 * 1024 * 1024;
 
+/// How many places that look like a frame to check in one piece. Audio data
+/// looks like one very rarely, but a bad server could send many.
+const MAX_CANDIDATES: usize = 8;
+
 /// What two files must have in common to be in one stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreamFormat {
@@ -39,6 +43,23 @@ impl StreamFormat {
         let rest = samples % rate * 1_000_000_000 / rate;
         Duration::from_secs(samples / rate) + Duration::from_nanos(rest)
     }
+
+    /// How many samples play in this time.
+    pub(crate) fn samples(&self, time: Duration) -> u64 {
+        let rate = u64::from(self.sample_rate);
+        let rest = u64::from(time.subsec_nanos()) * rate / 1_000_000_000;
+        time.as_secs().saturating_mul(rate).saturating_add(rest)
+    }
+}
+
+/// What the start of a file says about all of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StreamInfo {
+    pub(crate) format: StreamFormat,
+    /// The samples in each block, if all blocks but the last have the same
+    /// size.
+    pub(crate) block_size: Option<u32>,
+    pub(crate) samples: Option<u64>,
 }
 
 /// One frame, with a correct checksum. Only [`FrameReader`] makes one.
@@ -113,7 +134,7 @@ pub struct FrameReader {
     buffer: BytesMut,
     ended: bool,
     state: State,
-    format: Option<StreamFormat>,
+    info: Option<StreamInfo>,
     metadata: usize,
     /// How much of the frame at the start of `buffer` was searched for its
     /// end, and the checksum of that part.
@@ -146,10 +167,20 @@ impl FrameReader {
             buffer: BytesMut::new(),
             ended: false,
             state: State::Marker,
-            format: None,
+            info: None,
             metadata: 0,
             searched: 0,
             checksum: 0,
+        }
+    }
+
+    /// Reads on in the middle of a file. The first byte must be the first one
+    /// of a frame.
+    pub(crate) fn from_first_frame(info: StreamInfo) -> Self {
+        Self {
+            state: State::Frames,
+            info: Some(info),
+            ..Self::new()
         }
     }
 
@@ -167,7 +198,16 @@ impl FrameReader {
 
     /// The format of the file. It is known before the first frame.
     pub fn format(&self) -> Option<StreamFormat> {
-        self.format
+        self.info.map(|info| info.format)
+    }
+
+    pub(crate) fn info(&self) -> Option<StreamInfo> {
+        self.info
+    }
+
+    /// Reads as much of the metadata as there is, and no frame.
+    pub(crate) fn read_metadata(&mut self) -> Result<(), FlacError> {
+        self.advance_to_frames().map(drop)
     }
 
     /// Gives the next whole frame. `None` means that it needs another piece,
@@ -188,19 +228,28 @@ impl FrameReader {
     }
 
     fn advance(&mut self) -> Result<Option<Frame>, FlacError> {
+        if self.advance_to_frames()? {
+            self.read_frame()
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Whether the frames can be read now.
+    fn advance_to_frames(&mut self) -> Result<bool, FlacError> {
         loop {
             let has_moved = match self.state {
                 State::Marker => self.read_marker()?,
                 State::MetadataHeader => self.read_metadata_header()?,
                 State::Metadata { left, is_last } => self.pass_metadata(left, is_last)?,
-                State::Frames => return self.read_frame(),
-                State::Done => return Ok(None),
+                State::Frames => return Ok(true),
+                State::Done => return Ok(false),
             };
             if !has_moved {
                 return if self.ended {
                     Err(FlacError::Truncated)
                 } else {
-                    Ok(None)
+                    Ok(false)
                 };
             }
         }
@@ -232,7 +281,7 @@ impl FrameReader {
         if self.metadata > MAX_METADATA {
             return Err(FlacError::TooMuchMetadata);
         }
-        if self.format.is_none() {
+        if self.info.is_none() {
             // The first block must be this one.
             if kind & 0x7f != STREAM_INFO || length != STREAM_INFO_LENGTH {
                 return Err(FlacError::Malformed);
@@ -240,7 +289,7 @@ impl FrameReader {
             let Some(info) = self.buffer.get(4..4 + STREAM_INFO_LENGTH) else {
                 return Ok(false);
             };
-            self.format = Some(read_stream_info(info).ok_or(FlacError::Malformed)?);
+            self.info = Some(read_stream_info(info).ok_or(FlacError::Malformed)?);
         }
         self.buffer.advance(4);
         self.state = State::Metadata {
@@ -270,7 +319,7 @@ impl FrameReader {
             self.finish();
             return Ok(None);
         }
-        let format = self.format.ok_or(FlacError::Malformed)?;
+        let format = self.format().ok_or(FlacError::Malformed)?;
         let Some(header) = FrameHeader::read(&self.buffer, format) else {
             return Err(if is_cut_off_header(&self.buffer) {
                 FlacError::Truncated
@@ -363,6 +412,25 @@ impl FrameReader {
     }
 }
 
+/// Finds the first whole frame in a piece from the middle of a file. Gives
+/// where it begins, and the number of its first sample.
+///
+/// Audio data can look like a header. So the whole frame must be right, and
+/// the header of the next one must follow.
+pub(crate) fn find_frame(bytes: &[u8], info: StreamInfo) -> Option<(usize, u64)> {
+    let headers = bytes.iter().enumerate().filter_map(|(at, byte)| {
+        let rest = bytes.get(at..).filter(|_| *byte == 0xff)?;
+        let header = FrameHeader::read(rest, info.format)?;
+        let sample = header.first_sample(info)?;
+        Some((at, sample))
+    });
+    headers.take(MAX_CANDIDATES).find(|(at, _)| {
+        let mut reader = FrameReader::from_first_frame(info);
+        reader.push(bytes.get(*at..).unwrap_or_default());
+        matches!(reader.next_frame(), Ok(Some(_)))
+    })
+}
+
 fn is_cut_off_header(bytes: &[u8]) -> bool {
     bytes.len() < MAX_HEADER && matches!(bytes, [0xff] | [0xff, 0xf8 | 0xf9, ..])
 }
@@ -373,16 +441,26 @@ fn is_tag(bytes: &[u8]) -> bool {
         .any(|tag| bytes.starts_with(tag))
 }
 
-fn read_stream_info(block: &[u8]) -> Option<StreamFormat> {
+fn read_stream_info(block: &[u8]) -> Option<StreamInfo> {
+    let (smallest, rest) = block.split_first_chunk()?;
+    let (largest, _) = rest.split_first_chunk()?;
+    let block_size = u32::from(u16::from_be_bytes(*smallest));
+    let is_fixed = smallest == largest && block_size > 0;
     // 20 bits of sample rate, 3 of channels and 5 of sample size.
     let (_, rest) = block.split_at_checked(10)?;
+    // Then 36 bits for the number of samples. Zero means "not known".
+    let samples = u64::from_be_bytes(*rest.first_chunk()?) & 0xf_ffff_ffff;
     let bits = u32::from_be_bytes(*rest.first_chunk()?);
     let format = StreamFormat {
         sample_rate: bits >> 12,
         channels: (bits >> 9 & 0b111) as u8 + 1,
         bits_per_sample: (bits >> 4 & 0b1_1111) as u8 + 1,
     };
-    (format.sample_rate > 0 && format.bits_per_sample >= 4).then_some(format)
+    (format.sample_rate > 0 && format.bits_per_sample >= 4).then_some(StreamInfo {
+        format,
+        block_size: is_fixed.then_some(block_size),
+        samples: (samples > 0).then_some(samples),
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -473,6 +551,14 @@ impl FrameHeader {
                 bits_per_sample,
             },
         })
+    }
+
+    fn first_sample(&self, file: StreamInfo) -> Option<u64> {
+        if self.has_variable_blocks {
+            Some(self.number)
+        } else {
+            self.number.checked_mul(u64::from(file.block_size?))
+        }
     }
 
     /// Whether `next` can be the frame after this one. Audio data can look like
@@ -580,7 +666,7 @@ pub(crate) fn crc16(checksum: u16, bytes: &[u8]) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_flac::{CD, file, frame, frame_with, metadata, stream_info};
+    use crate::test_flac::{CD, file, frame, frame_of, frame_with, metadata, stream_info};
 
     /// Reads a file in pieces of one size.
     fn read(bytes: &[u8], piece: usize) -> (Vec<Vec<u8>>, Result<(), FlacError>) {
@@ -645,7 +731,19 @@ mod tests {
             channels: 8,
             bits_per_sample: 24,
         };
-        assert_eq!(read_stream_info(&stream_info(hi_res)), Some(hi_res));
+        let info = read_stream_info(&stream_info(hi_res)).unwrap();
+        assert_eq!(info.format, hi_res);
+        assert_eq!((info.block_size, info.samples), (None, None));
+        // The sizes of the smallest and the largest block, and the samples.
+        for (sizes, block_size) in [([16, 0, 16, 0], Some(4096)), ([16, 0, 32, 0], None)] {
+            let mut block = stream_info(CD);
+            block[..4].copy_from_slice(&sizes);
+            block[13] |= 0xf;
+            block[17] = 1;
+            let info = read_stream_info(&block).unwrap();
+            assert_eq!((info.format, info.block_size), (CD, block_size));
+            assert_eq!(info.samples, Some(0xf_0000_0001));
+        }
     }
 
     #[test]
@@ -895,5 +993,85 @@ mod tests {
         assert_eq!(error, FlacError::FrameTooLarge);
         assert!(pushed < MAX_FRAME + 2 * piece.len());
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    const INFO: StreamInfo = StreamInfo {
+        format: CD,
+        block_size: Some(8192),
+        samples: None,
+    };
+
+    #[test]
+    fn a_whole_frame_is_found_in_the_middle_of_a_file() {
+        let frames = [
+            frame_of(0xf8, 70, b"first"),
+            frame_of(0xf8, 71, b"second"),
+            frame_of(0xf8, 72, b"the third one"),
+        ];
+        let bytes = frames.concat();
+        let second = frames[0].len();
+        assert_eq!(find_frame(&bytes, INFO), Some((0, 70 * 8192)));
+        for from in 1..=second {
+            let found = find_frame(&bytes[from..], INFO);
+            assert_eq!(found, Some((second - from, 71 * 8192)), "{from}");
+        }
+        // Nothing shows that the last one is whole.
+        assert_eq!(find_frame(&bytes[second + 1..], INFO), None);
+        assert_eq!(find_frame(&[], INFO), None);
+        assert_eq!(find_frame(&[0xff; 500], INFO), None);
+    }
+
+    #[test]
+    fn a_frame_with_variable_blocks_has_the_number_of_its_sample() {
+        let bytes = [
+            frame_of(0xf9, 5000, b"a"),
+            frame_of(0xf9, 13192, b"bcdefghi"),
+        ]
+        .concat();
+        for block_size in [None, Some(8192)] {
+            let info = StreamInfo { block_size, ..INFO };
+            assert_eq!(find_frame(&bytes, info), Some((0, 5000)));
+        }
+        let bytes = [frame_of(0xf8, 5, b"a"), frame_of(0xf8, 6, b"bcdefghi")].concat();
+        let info = StreamInfo {
+            block_size: None,
+            ..INFO
+        };
+        assert_eq!(find_frame(&bytes, info), None);
+    }
+
+    #[test]
+    fn audio_that_looks_like_a_frame_is_passed_over() {
+        // Only the header is right.
+        let mut fake = frame_of(0xf8, 9, b"fake");
+        *fake.last_mut().unwrap() ^= 1;
+        let real = [
+            frame_of(0xf8, 71, b"one"),
+            frame_of(0xf8, 72, b"the next one"),
+        ]
+        .concat();
+        for (fakes, is_found) in [(0, true), (1, true), (7, true), (8, false), (500, false)] {
+            let before = fake.repeat(fakes);
+            let bytes = [before.as_slice(), &real].concat();
+            let expected = is_found.then_some((before.len(), 71 * 8192));
+            assert_eq!(find_frame(&bytes, INFO), expected, "{fakes}");
+        }
+        // It is of another file.
+        let other = StreamInfo {
+            format: StreamFormat {
+                bits_per_sample: 24,
+                ..CD
+            },
+            ..INFO
+        };
+        assert_eq!(find_frame(&real, other), None);
+    }
+
+    #[test]
+    fn the_samples_of_a_time_are_exact() {
+        for (nanos, samples) in [(0, 0), (1_000_000_000, 44_100), (2_500_000_000, 110_250)] {
+            assert_eq!(CD.samples(Duration::from_nanos(nanos)), samples);
+        }
+        assert_eq!(CD.samples(Duration::MAX), u64::MAX);
     }
 }

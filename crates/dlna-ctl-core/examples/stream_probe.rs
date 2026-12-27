@@ -16,13 +16,12 @@ use dlna_ctl_upnp::av_transport::{AvTransport, TransportState};
 use dlna_ctl_upnp::content_directory::ContentDirectory;
 use dlna_ctl_upnp::description;
 use dlna_ctl_upnp::didl::{Item, Object, ObjectId, Resource};
-use dlna_ctl_upnp::flac::FrameReader;
 use dlna_ctl_upnp::flac_joiner::Joiner;
+use dlna_ctl_upnp::flac_track::FlacTrack;
 use dlna_ctl_upnp::metadata::{self, MetadataLevel};
 use dlna_ctl_upnp::soap::SoapError;
 use dlna_ctl_upnp::source_format::{FileType, SourceFormat};
 use dlna_ctl_upnp::stream_server::StreamServer;
-use dlna_ctl_upnp::track_reader::TrackReader;
 use tokio::time::sleep;
 
 const USAGE: &str = "\
@@ -232,48 +231,42 @@ impl Stream {
         track: &Track,
         start_at: Duration,
     ) -> Result<(), String> {
-        let mut file = TrackReader::new(track.resource.url.clone());
-        let mut frames = FrameReader::new();
-        let mut passed = 0;
-        let mut is_first = true;
-        let mut is_over = false;
-        while !is_over {
-            match file.next_piece().await.map_err(|e| format!("{e:?}"))? {
-                Some(piece) => frames.push(&piece),
-                None => {
-                    frames.end();
-                    is_over = true;
-                }
-            }
-            while let Some(frame) = frames.next_frame().map_err(|e| format!("{e:?}"))? {
-                let format = frame.format();
-                if format.duration(passed) < start_at {
-                    passed += u64::from(frame.samples());
-                    continue;
-                }
-                let joiner = joiner.get_or_insert_with(|| {
-                    let joiner = Joiner::new(format);
-                    self.server.send(joiner.header());
-                    joiner
-                });
-                let position = format.duration(joiner.samples());
-                let bytes = joiner.add(&frame).map_err(|e| format!("{e:?}"))?;
-                if is_first {
-                    is_first = false;
-                    self.segments.borrow_mut().push(Segment {
-                        start: position,
-                        offset: format.duration(passed),
-                        title: track.item.title.to_string(),
-                    });
-                }
-                while position >= send_limit(self.progress.get(), self.clock.elapsed()) {
-                    sleep(SEND_INTERVAL).await;
-                }
-                self.server.send(bytes);
-                self.sent.set(format.duration(joiner.samples()));
-            }
+        let url = track.resource.url.clone();
+        let started = Instant::now();
+        let opened = FlacTrack::open(url, start_at).await;
+        let mut file = opened.map_err(|e| format!("{e:?}"))?;
+        if start_at > Duration::ZERO {
+            let time = started.elapsed().as_millis();
+            log(format!("found the start in {time} ms"));
         }
-        Ok(())
+        let mut is_first = true;
+        loop {
+            let first_sample = file.position();
+            let Some(frame) = file.next_frame().await.map_err(|e| format!("{e:?}"))? else {
+                return Ok(());
+            };
+            let format = frame.format();
+            let joiner = joiner.get_or_insert_with(|| {
+                let joiner = Joiner::new(format);
+                self.server.send(joiner.header());
+                joiner
+            });
+            let position = format.duration(joiner.samples());
+            let bytes = joiner.add(&frame).map_err(|e| format!("{e:?}"))?;
+            if is_first {
+                is_first = false;
+                self.segments.borrow_mut().push(Segment {
+                    start: position,
+                    offset: format.duration(first_sample),
+                    title: track.item.title.to_string(),
+                });
+            }
+            while position >= send_limit(self.progress.get(), self.clock.elapsed()) {
+                sleep(SEND_INTERVAL).await;
+            }
+            self.server.send(bytes);
+            self.sent.set(format.duration(joiner.samples()));
+        }
     }
 }
 

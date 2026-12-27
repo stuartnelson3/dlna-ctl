@@ -72,6 +72,21 @@ impl TrackReader {
         Self::with_waits(url, WAITS)
     }
 
+    /// Starts in the middle of a file of this length.
+    pub(crate) fn from_byte(url: HttpUrl, position: u64, length: u64) -> Self {
+        Self {
+            position,
+            length: Some(length),
+            ..Self::new(url)
+        }
+    }
+
+    /// The length of the whole file. It is known after the first piece, if
+    /// the server gives it.
+    pub(crate) fn length(&self) -> Option<u64> {
+        self.length
+    }
+
     fn with_waits(url: HttpUrl, waits: Waits) -> Self {
         Self {
             url,

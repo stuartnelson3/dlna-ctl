@@ -24,7 +24,7 @@ The config file and the command line are trusted. The person who runs the progra
 | Threat | Control | Milestone | Status |
 |---|---|---|---|
 | Remote connection to this program | One TCP port, and only from the start of a joined stream until the amp plays it. See "Listening port". The only other bound socket is the temporary UDP socket for discovery | M2 | done: tests in `stream_server.rs`, and `discovery.rs` closes its socket after each search. Only the example `stream_probe` uses the stream server so far. Check with `ss` in M5 |
-| Hostile audio file | See "Audio data" | M2 | partly done: tests in `flac.rs`, `flac_joiner.rs` and `track_reader.rs`. Fuzz target: planned |
+| Hostile audio file | See "Audio data" | M2 | partly done: tests in `flac.rs`, `flac_joiner.rs`, `flac_track.rs` and `track_reader.rs`. Fuzz target: planned |
 | A device sends us to another host | See "Address policy" | M1 | done: tests in `address.rs`, `description.rs` and `discovery.rs`, redirect test in `http.rs`. No code reads names or proxy settings |
 | Hostile track URL, used by the amp or by this program | The URL must be `http` and on the media server's host. Otherwise the item is shown as unplayable | M1 | done: tests in `didl.rs` |
 | Oversized or slow replies | See "Limits" | M1 | done: tests in `http.rs`, `track_reader.rs` and `discovery.rs` |
@@ -79,6 +79,7 @@ The threat: someone uses this program on a network with a hostile media server, 
 - It passes over tags and pictures without a copy. More than 64 MB of them is an error.
 - It tests each frame against its checksum. A frame with the wrong format is refused. So the amp gets only complete frames.
 - The work grows with the size of the data, and no faster. A file full of false frame headers must not take longer.
+- A search for a place in a file ends after ten guesses of 256 KB each, or after three seconds. In each, it tests at most eight places that look like a frame.
 - It reads only as fast as the amp plays, so an endless file does not fill the memory. The user can skip it.
 
 A decoder fault in the amp can still be triggered by a hostile file. That is also true when the amp gets the file by itself.

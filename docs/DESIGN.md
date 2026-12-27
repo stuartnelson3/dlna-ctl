@@ -104,7 +104,16 @@ The feeder reads a track only as fast as it sends it, so a connection can stay o
 
 If the server cannot send only the rest, or if the length of the file changed, report an error.
 
-To start inside a track, read it from its start and drop the frames before the target. This is simple, and a local server is fast: 45 MB took 0.7 seconds. If M2 shows that it is too slow for 24-bit/192 kHz, search with `Range` requests.
+To start inside a track, `flac_track.rs` searches for the place. FLAC does not have the same number of bytes for each second, but each frame has a number.
+
+1. Guess the byte from the size and the length of the file. Aim two seconds before the target.
+2. Read 256 KB there with a `Range` request, and find the first whole frame. Its two checksums must be right, and the header of the next frame must follow.
+3. If the frame is after the target, or more than four seconds before it, guess again. After three guesses, take the middle of what is left. Stop after ten guesses or three seconds.
+4. Read from the best frame before the target, and drop the frames up to it.
+
+If there is no such frame, read the file from its start. This is also the way for the first ten seconds, for a server without `Range`, and for a file that does not give its length.
+
+On the test server, a start at 5 minutes in a 24-bit/192 kHz track took about 0.4 s. From the start of the file, it took 1.9 s.
 
 ## `step`
 

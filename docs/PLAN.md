@@ -133,6 +133,7 @@ Each step is at least one commit with its tests.
 - [x] **FLAC joiner.** One header, new sample numbers, new checksums. Test: the audio data of each frame does not change. By hand: compare the samples of real tracks with a decoder
 - [x] **Audio from the media server.** Read a track in pieces, with a limit on the wait and not on the total. Continue with `Range` after a lost connection
 - [x] **Stream server.** The rules in "Listening port". Tests: wrong address, wrong path, wrong method, slow request, third connection, two requests for one stream, closed port after the end
+- [x] **Start inside a track.** Search with `Range` requests. By hand: the frames of real tracks are the same as in a read from the start
 - [x] **How far ahead to send.** The limit as a pure function
 - [x] **`examples/stream_probe.rs`**, in `dlna-ctl-core`. It plays a container as one stream. Like the first probe, it makes no sound without `--play`, and always sends `Stop` at the end
 - [ ] Remove what the stream replaces: `gapless_probe.rs`, `set_next_uri`, `clear_next_uri`, `media_info` and the metadata levels
@@ -151,7 +152,7 @@ cargo run --release -p dlna-ctl-core --example stream_probe -- SERVER RENDERER C
 - [x] **Pause and resume.** The pause of the amp does not work with a joined stream, see `docs/SA2.md`. So a pause sends `Stop`, and a resume starts a new stream at the same place
 - [ ] **Pause of a direct track** for 30 seconds, with `Pause` and `Play` of the amp
 - [x] **Skip:** 4 to 6 s from the command to the sound, with or without `Stop` before `SetAVTransportURI`
-- [ ] **Seek** in a 24-bit/192 kHz track: is it fast enough to read from the start of the file?
+- [ ] **Seek** in a 24-bit/192 kHz track. How long from the command to the sound?
 - [ ] **A lost program:** kill the probe by force. How long does the amp play on?
 
 Write the results to `docs/SA2.md`.
@@ -231,7 +232,7 @@ Not part of any milestone. Decide on each one before work starts.
 - **A shorter silence at resume and skip.** Both start a new stream, and the SA2 takes 4 to 8 s for that. Most of the wait is in the amp. Ideas to measure, with the time from `Play` to `PLAYING`:
   - Send more audio at once at the start of a stream. Does the amp wait for a fixed amount?
   - Use the pause of the amp, and send about 15 s of new audio at once on resume. The amp went on after 4 s when it got audio at the speed of the sound, and then it stopped again. The try with more audio gave no result.
-  - Measure how long Play-Fi takes to resume on the same amp. If it is much faster, look at what it does differently.
+  - Play-Fi resumes on the same amp in 2 to 3 s. Look at what it does differently.
 - **MPRIS: desktop media controls on Linux.** MPRIS is a D-Bus interface through which a player tells the desktop what plays, and gets commands back. Media widgets, media keys and `playerctl` use it. Review the options before work on a frontend starts. Points to decide:
   - **Where it goes.** It is one more frontend of the controller: it reads the snapshot and sends commands. So it needs nothing in the core, and each frontend can use it. Only Linux has it.
   - **Dependency.** It needs a D-Bus crate, such as `zbus`. That is not in section 7 of the brief.
