@@ -24,7 +24,8 @@ library of a media server, and send playback commands to an amplifier.
 The target amplifier is an Argon Audio SA2. It does not play without gaps
 through `SetNextAVTransportURI`: it accepts the next track, and stops at
 the end of the current one. An experiment with one joined FLAC stream
-played without a gap. That stream is the next thing to build. See
+played without a gap. The parts for that stream now exist, but no program
+uses them yet. See
 [`docs/SA2.md`](docs/SA2.md) for what the amplifier does, and
 [`docs/PLAN.md`](docs/PLAN.md) for the milestones.
 
@@ -58,9 +59,11 @@ them. Any device on your network can control the amplifier directly, with
 or without `dlna-ctl`. Use it on a network that you trust.
 
 The design treats every reply from the network as hostile, including the
-audio files. The program will talk only to private IPv4 addresses. While
-it plays a joined stream, it will open one TCP port that answers only the
-amplifier. If you use a firewall, it must allow that connection. It will never need root, so run it as a normal user.
+audio files. The program will talk only to private IPv4 addresses. When a
+joined stream starts, it will open one TCP port that answers only the
+amplifier. It will close the port again as soon as the amplifier plays.
+If you use a firewall, it must allow that connection. The program will
+never need root, so run it as a normal user.
 [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) lists each control and
 whether it is built yet.
 

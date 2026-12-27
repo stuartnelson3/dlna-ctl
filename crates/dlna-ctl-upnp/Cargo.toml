@@ -10,15 +10,15 @@ repository.workspace = true
 [dependencies]
 bytes.workspace = true
 http-body-util.workspace = true
-hyper = { workspace = true, features = ["client", "http1"] }
+hyper = { workspace = true, features = ["client", "http1", "server"] }
 hyper-util = { workspace = true, features = ["tokio"] }
 if-addrs.workspace = true
 quick-xml.workspace = true
 socket2.workspace = true
-tokio = { workspace = true, features = ["macros", "net", "time"] }
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["io-util", "rt", "signal"] }
+tokio = { workspace = true, features = ["io-util", "signal"] }
 
 # Cargo does not run the tests of an example without this.
 [[example]]

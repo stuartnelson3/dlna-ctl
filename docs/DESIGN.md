@@ -84,7 +84,8 @@ The feeder is the part that gets a track from the media server, joins it and sen
 ### Requests from the amp
 
 - **The SA2 opens each URL twice.** It drops the first connection after a moment. Each request gets the stream from its start, and the newest one wins.
-- **Accept a request only in the phase `Starting`.** A later request would start the music again from the beginning. Refuse it.
+- **The port is open only in the phase `Starting`.** A later request would start the music again from the beginning. Until the port closes, keep all audio of the stream, because a second request needs its start.
+- **The stream has no length.** The reply uses HTTP 1.0, where the end of the connection is the end of the stream. The other way is to send it in chunks. No test showed that the SA2 accepts that.
 
 ### Requests to the media server
 
@@ -164,7 +165,7 @@ The current track is not a field. `locate` finds it from `stream` and `last_posi
 
 `link` is separate from `phase` because the amp can go away in any phase. When it returns, the phase still says what we expected of it.
 
-The port is open only in `Starting` and `Following`, and only for a joined stream.
+The port is open only in `Starting`, and only for a joined stream. The connection of the amp stays open in `Following`.
 
 ### The queue
 
@@ -240,8 +241,8 @@ Each of these is a way for a simpler design to fail. Each one needs a test.
 | The amp opens the stream twice | Each request gets the stream from its start. The newest one wins |
 | The amp never opens the stream | An error that names the firewall |
 | The media server closes the connection | Ask for the rest. After three retries in a row without new data, an error |
-| Unknown `TrackURI` | Rule 2. Close the port. Slow polls continue |
-| Stop in the middle of a track | Rule 3. Close the port |
+| Unknown `TrackURI` | Rule 2. Close the stream. Slow polls continue |
+| Stop in the middle of a track | Rule 3. Close the stream |
 | Fault 701 or 705 after `SetUri` | Three retries, 500 ms apart, then an error in the snapshot |
 | Amp is unreachable | `Offline`. Poll again after 1, 2, 4, and so on up to 30 s. The next good poll goes through the rules above |
 | Missing, `NOT_IMPLEMENTED` or zero duration | `None`. For a direct track, rule 3 then cannot find an end |
@@ -334,7 +335,8 @@ The random tests of `step` check these invariants:
 - At a change to the wanted track inside a stream, `step` sends nothing to the amp.
 - Each volume write follows one key press.
 - While `Detached`, only a user action causes an effect other than a poll.
-- The port is closed in `Idle`, `Stopped` and `Detached`.
+- The port is open only in `Starting`.
+- There is no stream in `Idle`, `Stopped` and `Detached`.
 - After `Shutdown`, the only request to the amp is at most one `Stop`, and the player always reaches its end.
 
 The random tests of the joiner check these:

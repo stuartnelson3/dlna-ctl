@@ -21,6 +21,7 @@ pub mod metadata;
 pub mod service;
 pub mod soap;
 pub mod source_format;
+pub mod stream_server;
 #[cfg(test)]
 mod test_flac;
 #[cfg(test)]

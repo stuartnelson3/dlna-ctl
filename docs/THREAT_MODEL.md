@@ -23,7 +23,7 @@ The config file and the command line are trusted. The person who runs the progra
 
 | Threat | Control | Milestone | Status |
 |---|---|---|---|
-| Remote connection to this program | One TCP port, and only while a joined stream plays. See "Listening port". The only other bound socket is the temporary UDP socket for discovery | M2 | UDP done: `discovery.rs` closes it after each search. TCP: planned. There is no listener yet. Check with `ss` in M5 |
+| Remote connection to this program | One TCP port, and only from the start of a joined stream until the amp plays it. See "Listening port". The only other bound socket is the temporary UDP socket for discovery | M2 | done: tests in `stream_server.rs`, and `discovery.rs` closes its socket after each search. Nothing uses the stream server yet. Check with `ss` in M5 |
 | Hostile audio file | See "Audio data" | M2 | partly done: tests in `flac.rs`, `flac_joiner.rs` and `track_reader.rs`. Fuzz target: planned |
 | A device sends us to another host | See "Address policy" | M1 | done: tests in `address.rs`, `description.rs` and `discovery.rs`, redirect test in `http.rs`. No code reads names or proxy settings |
 | Hostile track URL, used by the amp or by this program | The URL must be `http` and on the media server's host. Otherwise the item is shown as unplayable | M1 | done: tests in `didl.rs` |
@@ -53,15 +53,14 @@ Tests need loopback addresses. They pass a different policy in as a value. The r
 
 The amp gets a joined stream from this program over HTTP. The port exists only for that.
 
-- **When:** open it when a joined stream starts. Close it when the stream ends, stops or loses the amp to another app. It is never open at rest.
+- **When:** open it when a joined stream starts. Close it as soon as the amp plays. The amp keeps the connection that it has, and nobody can open another. The port also closes if the start fails.
 - **Where:** bind to the one local IPv4 address that faces the amp. Never bind to all addresses.
 - **Who:** close a connection at once if it does not come from the address of the amp. Do this before the program reads a byte.
-- **What:** answer `GET` for the one path of the current stream. Everything else gets an empty error. The path has the number of the stream, so an old URL does not work. The program compares the path with one known text. It never uses it to find a file.
-- **How long:** accept a request for the stream only until the amp plays.
+- **What:** answer `GET` for the one path of the current stream. Everything else gets an empty error. The path has the time at which the stream started, so an old URL does not work. The program compares the path with one known text. It never uses it to find a file.
 
 | Item | Limit |
 |---|---|
-| Open connections | 2, because the SA2 opens each URL twice |
+| Open connections | 2, because the SA2 opens each URL twice. A third one ends the oldest |
 | Request line and headers | 4 KB |
 | Time to send the request | 5 s |
 
