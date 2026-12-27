@@ -112,6 +112,10 @@ fn parse_body(action: &str, document: &[u8]) -> Result<Body, XmlError> {
             Event::Start(element) if local_name(&element) == "Fault" => {
                 return read_fault(&mut reader).map(Body::Fault);
             }
+            // The SA2 puts a second envelope around a fault.
+            Event::Start(element) if local_name(&element) == "Envelope" => {
+                find_body(&mut reader)?;
+            }
             // Another element, or the end of the body.
             Event::Start(_) | Event::End(_) => return Err(XmlError::Missing),
             _ => {}
@@ -190,6 +194,23 @@ mod tests {
         envelope(&format!(
             r#"<s:Fault><faultcode>s:Client</faultcode><faultstring>UPnPError</faultstring><detail><UPnPError xmlns="urn:schemas-upnp-org:control-1-0"><errorCode>{code}</errorCode><errorDescription>{description}</errorDescription></UPnPError></detail></s:Fault>"#
         ))
+    }
+
+    #[test]
+    fn a_fault_in_a_second_envelope_is_read() {
+        // What the SA2 sends for an empty next URI, with status 200.
+        let body = "<s:Envelope xmlns:s=\"x\"><s:Body>\n<s:Envelope xmlns:s=\"x\">\n<s:Body>\n\
+                    <s:Fault>\n<faultcode>s:Client</faultcode>\n<detail>\n<UPnPError>\n\
+                    <errorCode>402</errorCode>\n<errorDescription>Invalid Argument\
+                    </errorDescription>\n</UPnPError>\n</detail>\n</s:Fault>\n</s:Body>\n\
+                    </s:Envelope>\n</s:Body> </s:Envelope>";
+        assert_eq!(
+            read_play(OK, body),
+            Err(SoapError::Fault(Fault {
+                code: Some(402),
+                description: DisplayText::new("Invalid Argument"),
+            }))
+        );
     }
 
     #[test]
