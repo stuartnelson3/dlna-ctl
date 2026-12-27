@@ -109,14 +109,11 @@ fn parse_body(action: &str, document: &[u8]) -> Result<Body, XmlError> {
             Event::Start(element) if local_name(&element) == expected => {
                 return read_arguments(&mut reader).map(Body::Arguments);
             }
-            Event::Empty(element) if local_name(&element) == expected => {
-                return Ok(Body::Arguments(Arguments::default()));
-            }
             Event::Start(element) if local_name(&element) == "Fault" => {
                 return read_fault(&mut reader).map(Body::Fault);
             }
             // Another element, or the end of the body.
-            Event::Start(_) | Event::Empty(_) | Event::End(_) => return Err(XmlError::Missing),
+            Event::Start(_) | Event::End(_) => return Err(XmlError::Missing),
             _ => {}
         }
     }
@@ -140,7 +137,6 @@ fn read_arguments(reader: &mut XmlReader<'_>) -> Result<Arguments, XmlError> {
             Event::Start(element) => {
                 arguments.push((local_name(&element), reader.read_text()?));
             }
-            Event::Empty(element) => arguments.push((local_name(&element), String::new())),
             Event::End(_) => return Ok(Arguments(arguments)),
             _ => {}
         }

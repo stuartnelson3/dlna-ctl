@@ -34,9 +34,10 @@ impl<'a> XmlReader<'a> {
     }
 
     pub(crate) fn new(document: &'a str) -> Self {
-        Self {
-            reader: Reader::from_str(document),
-        }
+        let mut reader = Reader::from_str(document);
+        // Report `<a/>` as `<a></a>`, so that no parser needs a case for it.
+        reader.config_mut().expand_empty_elements = true;
+        Self { reader }
     }
 
     /// The next event. The end of the document is an error, because each
@@ -149,6 +150,11 @@ mod tests {
     #[test]
     fn an_element_inside_does_not_end_the_text() {
         assert_eq!(text_of("<t>a<t>b<x/>&amp;</t>c</t>").unwrap(), "ac");
+    }
+
+    #[test]
+    fn an_empty_element_is_like_one_with_no_content() {
+        assert_eq!(text_of("<t/>").unwrap(), "");
     }
 
     #[test]

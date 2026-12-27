@@ -114,7 +114,7 @@ fn find_root(reader: &mut XmlReader<'_>) -> Result<(), XmlError> {
     loop {
         match reader.next()? {
             Event::Start(element) if local_name(&element) == "root" => return Ok(()),
-            Event::Start(_) | Event::Empty(_) => return Err(XmlError::Missing),
+            Event::Start(_) => return Err(XmlError::Missing),
             _ => {}
         }
     }
@@ -279,9 +279,11 @@ mod tests {
 
     #[test]
     fn a_device_without_names_or_services_is_valid() {
-        let description = read("<root><device></device></root>");
-        assert_eq!(description.friendly_name.as_str(), "");
-        assert!(description.services.is_empty());
+        for document in ["<root><device></device></root>", "<root/>"] {
+            let description = read(document);
+            assert_eq!(description.friendly_name.as_str(), "");
+            assert!(description.services.is_empty());
+        }
     }
 
     #[test]
@@ -289,7 +291,6 @@ mod tests {
         let cut_off = root("", &service("AVTransport:1", "/av")).replace("</root>", "");
         for (document, error) in [
             ("<html><root></root></html>", XmlError::Missing),
-            ("<root/>", XmlError::Missing),
             ("", XmlError::Missing),
             (&cut_off, XmlError::Missing),
             ("<!DOCTYPE root><root></root>", XmlError::Doctype),
