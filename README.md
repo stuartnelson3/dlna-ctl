@@ -20,9 +20,11 @@ a limited feature set.
 is in progress. It can find the devices on the network and browse the
 library of a media server, and send playback commands to an amplifier.
 The first real milestone is a probe that tests whether the target
-amplifier, an Argon Audio SA2, plays without gaps over UPnP. The probe
-played on the amplifier once, but that run did not answer the question.
-The rest of the project depends on that result.
+amplifier, an Argon Audio SA2, plays without gaps over UPnP. So far it does
+not: it accepts the next track, but it stops at the end of the current one. The
+plan can change because of this.
+The rest of the project depends on that result. See
+[`docs/SA2.md`](docs/SA2.md) for what the amplifier does.
 See [`docs/PLAN.md`](docs/PLAN.md) for the milestones.
 
 ## What it will do

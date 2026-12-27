@@ -81,22 +81,22 @@ The times are in UTC. To see when the amp asks for track 2, run `sudo TZ=UTC tcp
 
 - [x] Discover the SA2 and read its descriptions. This is silent
 - [x] Write the `Sink` value to `docs/SA2.md`. It lists what the amp says it accepts. It does not prove what the amp outputs
-- [ ] **Run A:** an album whose tracks run into each other, 16-bit/44.1 kHz
+- [x] **Run A:** an album whose tracks run into each other, 16-bit/44.1 kHz. The amp stopped after the first track. See `docs/SA2.md`
 - [ ] **Run B:** two consecutive 24-bit/192 kHz tracks
-- [ ] During each run, watch on the server when the amp asks for track 2
+- [x] During each run, watch on the server when the amp asks for track 2. It never does
 
 If there is a gap, try these one at a time:
 
-- [ ] Arm right after `PLAYING`
-- [ ] Play the whole track, without the seek
-- [ ] Full metadata, minimal metadata, no metadata
+- [x] Arm right after `PLAYING`, and before `Play`: no change
+- [x] Play the whole track, without the seek: no change
+- [x] Full metadata, minimal metadata, no metadata: no change
 - [ ] Another 16-bit/44.1 kHz album
 
 ### Record in `docs/SA2.md`
 
 No addresses, device IDs or titles. The design of `step` depends on these answers:
 
-- [ ] Does the amp return our `TrackURI` byte for byte?
+- [x] Does the amp return our `TrackURI` byte for byte? Yes
 - [ ] Does `TrackURI` change at an advance, and does the position go back to zero?
 - [ ] After `Play`, `Stop` and `Seek`, how long does the amp report the old state?
 - [ ] Does a seek drop the armed track?
