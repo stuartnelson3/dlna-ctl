@@ -1204,5 +1204,7 @@ fn changed_volume(
     (new != volume).then_some(new)
 }
 
+#[cfg(any(test, fuzzing))]
+pub(crate) mod checker;
 #[cfg(test)]
 mod tests;

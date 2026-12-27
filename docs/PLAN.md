@@ -184,7 +184,7 @@ Write the results to `docs/SA2.md`.
 - [ ] Correct `docs/DESIGN.md` from the M2 runs first
 - [x] Queue and cursor, segments and the place in a track
 - [x] `step`: `observe`, then `next_effect`
-- [ ] Property tests and the `step` fuzz target
+- [x] Property tests and the `step` fuzz target
 - [ ] A fake server, and a fake renderer that gets the stream. Modes: normal, opens the URL twice, never opens it, stops in the middle, reports no position. Moved from M2, because the tests of the driver need them
 - [ ] Driver: runs effects, and returns exactly one result for each request
 - [ ] Feeder: gets, joins and sends the tracks, and asks `step` for the next one

@@ -5,9 +5,11 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(fuzzing)]
+pub mod fuzz_support;
 pub mod pacing;
 pub mod player;
 pub mod queue;
 pub mod stream;
-#[cfg(test)]
+#[cfg(any(test, fuzzing))]
 mod test_support;

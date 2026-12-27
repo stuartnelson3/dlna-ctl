@@ -105,7 +105,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [ssdp_response, description, soap_response, didl, flac, stream_request]
+        target: [ssdp_response, description, soap_response, didl, flac, stream_request, step]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly

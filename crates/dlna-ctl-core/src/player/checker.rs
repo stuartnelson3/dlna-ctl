@@ -1,0 +1,234 @@
+//! Runs random events, and checks what must always be true. The tests and the
+//! fuzz target share this.
+
+use super::*;
+use crate::test_support::{flac, mp3, tracks, url};
+use TransportState::{Paused, Playing, Stopped, Transitioning};
+use dlna_ctl_upnp::flac::FlacError;
+
+const fn seconds(seconds: u64) -> Duration {
+    Duration::from_secs(seconds)
+}
+
+const RANGE: VolumeRange = VolumeRange { min: 0, max: 100 };
+
+#[derive(Debug, Clone)]
+pub(crate) enum Event {
+    Press(u8),
+    /// Milliseconds.
+    Wait(u16),
+    Answer(u8, u16),
+    Feed(u8, u16),
+    Shutdown,
+}
+
+/// Panics if the events break a rule.
+pub(crate) fn check(events: impl IntoIterator<Item = Event>) {
+    let mut checker = Checker::new();
+    for event in events {
+        match event {
+            Event::Press(key) => checker.press(key),
+            Event::Wait(time) => {
+                checker.now += Duration::from_millis(time.into());
+                checker.send(Input::Tick, false);
+            }
+            Event::Answer(kind, value) => checker.answer(kind, value),
+            Event::Feed(kind, value) => checker.feed(kind, value),
+            Event::Shutdown => checker.send(Input::Shutdown, true),
+        }
+    }
+    checker.quit();
+}
+
+struct Checker {
+    state: PlayerState,
+    now: Duration,
+    pending: Option<(u64, AmpRequest)>,
+    presses: usize,
+    volume_writes: usize,
+    is_port_open: bool,
+    has_stream: bool,
+    stops_after_shutdown: usize,
+    is_shutdown: bool,
+    is_finished: bool,
+}
+
+impl Checker {
+    fn new() -> Self {
+        Self {
+            state: PlayerState::new(Some(60)),
+            now: Duration::ZERO,
+            pending: None,
+            presses: 0,
+            volume_writes: 0,
+            is_port_open: false,
+            has_stream: false,
+            stops_after_shutdown: 0,
+            is_shutdown: false,
+            is_finished: false,
+        }
+    }
+
+    fn press(&mut self, key: u8) {
+        let entries = self.state.queue.entries();
+        let some_id = entries.get(usize::from(key / 16)).map(|entry| entry.id);
+        let command = match (key % 16, some_id) {
+            (0, _) => Command::Play,
+            (1, _) => Command::Pause,
+            (2, _) => Command::TogglePause,
+            (3, _) => Command::Stop,
+            (4, _) => Command::Next,
+            (5, _) => Command::Previous,
+            (6, Some(id)) => Command::Jump(id),
+            (7, Some(id)) => Command::Remove(id),
+            (8, _) => Command::SeekForward(seconds(10)),
+            (9, _) => Command::SeekBack(seconds(10)),
+            (10, _) => Command::VolumeUp,
+            (11, _) => Command::VolumeDown,
+            (12, _) => Command::Clear,
+            (13, _) => Command::Replace(tracks(2)),
+            _ => Command::Add(vec![flac("a"), mp3("b"), flac("c")]),
+        };
+        if matches!(command, Command::VolumeUp | Command::VolumeDown) {
+            self.presses += 1;
+        }
+        self.send(Input::Command(command), true);
+    }
+
+    fn answer(&mut self, kind: u8, value: u16) {
+        let Some((number, request)) = self.pending.take() else {
+            return;
+        };
+        let result = match (kind % 8, &request) {
+            (0, _) => Err(AmpError::NoReply),
+            (1, _) => Err(AmpError::Fault(Some(701))),
+            (_, AmpRequest::Poll) => {
+                let states = [Playing, Playing, Stopped, Paused, Transitioning];
+                let loaded = self
+                    .state
+                    .loaded
+                    .as_ref()
+                    .map(|url| url.as_str().to_string());
+                Ok(Reply::Poll(Poll {
+                    state: states[usize::from(kind) % states.len()],
+                    track_uri: match kind % 11 {
+                        0 => Some("other".to_string()),
+                        1 => None,
+                        _ => loaded,
+                    },
+                    position: (!kind.is_multiple_of(7)).then(|| seconds(value.into())),
+                    duration: None,
+                }))
+            }
+            (_, AmpRequest::GetVolume) => Ok(Reply::Volume {
+                volume: Some(value % 101),
+                range: Some(RANGE),
+            }),
+            _ => Ok(Reply::Accepted),
+        };
+        self.send(Input::Done(number, result), false);
+    }
+
+    fn feed(&mut self, kind: u8, value: u16) {
+        let entries = self.state.queue.entries();
+        let entry = entries.get(usize::from(kind / 16)).cloned();
+        let end = seconds(value.into());
+        let news = match (kind % 8, entry) {
+            (0, _) => News::Ready(url(&format!("{}.flac", self.state.generation))),
+            (1 | 2, _) => News::Opened,
+            (3 | 4, Some(entry)) => News::TrackStarted(Segment {
+                entry,
+                start: end,
+                offset: Duration::ZERO,
+            }),
+            (5, Some(entry)) => News::DoesNotFit {
+                entry: entry.id,
+                reason: Unfit::NotFlac,
+                end,
+            },
+            (6, Some(entry)) => News::TrackFailed {
+                entry,
+                error: FlacTrackError::Flac(FlacError::Truncated),
+                end,
+            },
+            _ => News::TrackSent(end),
+        };
+        // Sometimes it comes from an old stream.
+        let generation = self
+            .state
+            .generation
+            .saturating_sub(u64::from(value.is_multiple_of(5)));
+        self.send(Input::Stream(generation, news), false);
+    }
+
+    fn send(&mut self, input: Input, is_user: bool) {
+        let was_detached = self.state.phase == Phase::Detached;
+        // Any reply shows that the amp is back.
+        let was_offline = self.state.is_offline() && !matches!(input, Input::Done(..));
+        self.is_shutdown |= input == Input::Shutdown;
+        if input == Input::Shutdown {
+            // The driver drops a read.
+            self.pending.take_if(|(_, request)| request.is_read());
+        }
+        let (state, effects) = step(self.state.clone(), self.now, input);
+        self.state = state;
+        assert!(self.state.queue.is_valid());
+        for effect in effects {
+            assert!(!self.is_finished, "{effect:?} after the end");
+            match effect {
+                Effect::Request(number, request) => {
+                    // The write of a volume follows its read, see below.
+                    let is_harmless =
+                        request.is_read() || matches!(request, AmpRequest::SetVolume(_));
+                    assert!(is_harmless || is_user || !was_detached, "{request:?}");
+                    if was_offline {
+                        assert!(matches!(request, AmpRequest::Poll | AmpRequest::Stop));
+                    }
+                    if self.is_shutdown {
+                        assert_eq!(request, AmpRequest::Stop);
+                        self.stops_after_shutdown += 1;
+                    }
+                    if let AmpRequest::SetVolume(_) = request {
+                        self.volume_writes += 1;
+                    }
+                    let before = self.pending.replace((number, request));
+                    assert_eq!(before, None, "two requests at once");
+                }
+                Effect::OpenStream { .. } => {
+                    self.is_port_open = true;
+                    self.has_stream = true;
+                }
+                Effect::ClosePort => {
+                    assert!(self.is_port_open);
+                    self.is_port_open = false;
+                }
+                Effect::CloseStream => {
+                    assert!(self.has_stream);
+                    self.is_port_open = false;
+                    self.has_stream = false;
+                }
+                Effect::Append(_) => {}
+                Effect::Finished(_) => self.is_finished = true,
+            }
+        }
+        assert!(self.volume_writes <= self.presses);
+        assert!(self.stops_after_shutdown <= 1);
+        let state = &self.state;
+        let is_quiet = matches!(
+            state.phase,
+            Phase::Idle | Phase::Stopped(_) | Phase::Paused(_) | Phase::Detached
+        );
+        assert!(!(self.has_stream && is_quiet), "{:?}", state.phase);
+        let can_be_open = matches!(state.phase, Phase::Starting(_) | Phase::Stopping(_));
+        assert!(!self.is_port_open || can_be_open, "{:?}", state.phase);
+    }
+
+    /// Whatever happened, a quit reaches its end.
+    fn quit(mut self) {
+        self.send(Input::Shutdown, true);
+        for _ in 0..3 {
+            self.answer(2, 0);
+        }
+        assert!(self.is_finished);
+    }
+}

@@ -141,7 +141,7 @@ A hostile device that claims to be the amp can lie about the current volume. It 
 | `didl` | M2 | 2026-12-27: 60 s, no crash |
 | `flac` | M2 | 2026-12-27: 60 s, no crash |
 | `stream_request` | M2 | 2026-12-27: 60 s, no crash |
-| `step` | M3 | none |
+| `step` | M3 | 2026-12-27: 30 s, no crash |
 
 CI runs each one for 60 seconds. `fuzz/seeds/` has a valid example for each. Each one must run for 120 seconds without a crash before M5 ends.
 
