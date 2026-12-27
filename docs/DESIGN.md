@@ -70,10 +70,21 @@ So a track change needs no signal from the amp, and the same track twice in a ro
 The SA2 takes audio as fast as it can: 53 seconds of it in 7 seconds. All of that would play before a change to the queue. So the player sends only what the amp needs soon:
 
 ```
-limit = last reported position + time since that report, if the amp plays + 15 s
+limit = last reported position + time since that report + 15 s
 ```
 
-This is `send_limit` in `dlna-ctl-core`. The estimate controls only the amount of audio. It never moves the queue, and the snapshot does not show it. While the amp is on pause, the limit does not move.
+This is `send_limit` in `dlna-ctl-core`. The estimate controls only the amount of audio. It never moves the queue, and the snapshot does not show it. It also moves while the amp fills its buffer, because the SA2 then waits for new audio.
+
+### Pause and resume
+
+A pause of a joined stream sends `Stop` and closes the stream. The player keeps the track and the last reported position in it. A resume starts a new stream at that place, in the same way as a seek.
+
+The SA2 does not go on with a joined stream after its own pause. It needs new audio first, and then it stops again and again. See `docs/SA2.md`. A new stream also makes a long pause the same as a short one, because no connection stays open.
+
+- Resume takes as long as any start, 4 to 8 seconds on the SA2.
+- The amp reports whole seconds, so up to two seconds of the music can play again. Nothing is left out.
+
+A direct track uses `Pause` and `Play` of the amp. The amp reads it from the media server and can ask for the rest of the file. M2 must test this.
 
 ### When to choose the next track
 
@@ -130,7 +141,7 @@ When the slot is free, `next_effect` picks the first of these that applies:
 
 1. Stop
 2. Start a stream: `Stop` if the amp plays, then `SetUri`, then `Play`
-3. Pause or resume
+3. Pause or resume, for a direct track. For a joined stream, a pause is a stop and a resume is a start
 4. Seek, for a direct track
 5. Volume
 6. Poll, if one is due
@@ -146,7 +157,7 @@ Each field holds one fact. No field can be worked out from the others.
 | `now` | Time from the last `Tick`. The driver ticks every 250 ms |
 | `queue` | The entries, each with its own `EntryId`, and a cursor |
 | `stream` | The segments, whether it is joined or direct, and whether it is complete. Or nothing |
-| `phase` | `Idle`, `Starting`, `Following`, `Stopped` or `Detached` |
+| `phase` | `Idle`, `Starting`, `Following`, `Paused { track, position }`, `Stopped` or `Detached` |
 | `link` | `Online` or `Offline { retry_at }` |
 | `last_position` | The last real position in the stream, and when it arrived. Never an estimate |
 | `wanted` | The user action that waits for the request slot |
@@ -159,7 +170,8 @@ The current track is not a field. `locate` finds it from `stream` and `last_posi
 |---|---|
 | `Idle` | We have put nothing on the amp |
 | `Starting` | We sent a stream and wait for the first `PLAYING` |
-| `Following` | Our stream plays or is paused |
+| `Following` | Our stream plays, or our direct track is on pause |
+| `Paused` | We stopped our joined stream, and know where to go on |
 | `Stopped` | Our track is known but does not play |
 | `Detached` | Another app uses the amp |
 
@@ -199,14 +211,15 @@ In `Following`, use the first rule that applies:
    - If the stream is complete and the last position was near its end, wait for rule 2.
    - Otherwise someone stopped the amp. Go to `Stopped`.
 4. **The state is `TRANSITIONING`.** Decide nothing.
-5. **Anything else.** Note whether the amp plays or is paused. Store the position only if it plays, because the SA2 reports a wrong one at the end. If `locate` gives a new track, move the cursor.
+5. **The state is `PAUSED_PLAYBACK` and the stream is joined.** Another remote paused it, or the amp gave up after it got no audio. The amp cannot go on by itself. Send `Stop`, close the stream and go to `Paused`.
+6. **Anything else.** Note whether the amp plays or is paused. Store the position only if it plays, because the SA2 reports a wrong one at the end. If `locate` gives a new track, move the cursor.
 
 **Send no request at a track change inside a stream.** The one exception is a wrong track, as described above.
 
 In the other phases:
 
 - **`Starting`:** ignore the poll until the state is `PLAYING` and `TrackURI` is ours or missing. After 20 s without that, report an error and go to `Stopped`. If the amp never opened the stream, the error says so and names the firewall, because that is the likely cause.
-- **`Stopped`:** if the amp plays the URL of our direct track, go to `Following`. If it plays an unknown URL, go to `Detached`.
+- **`Paused` and `Stopped`:** if the amp plays the URL of our direct track, go to `Following`. If it plays an unknown URL, go to `Detached`.
 - **`Idle` and `Detached`:** show what the amp reports. Change nothing.
 
 ### Constants
@@ -227,7 +240,7 @@ The end of a joined stream comes from the samples that were sent. The end of a d
 Each of these is a way for a simpler design to fail. Each one needs a test.
 
 - **The amp reports an old state after a command.** For the settle time after `Stop`, `Pause` or `Play`, ignore a transport state that disagrees with the command.
-- **A pause does not stop the sender.** Without the rule for the limit, the amp fills its buffer during a pause, and a change to the queue comes too late.
+- **The amp waits for audio, and the player waits for `PLAYING`.** The limit must move in `TRANSITIONING` too, or both wait forever.
 - **An old position belongs to an old stream.** Each new stream starts at zero. Clear `last_position` at each start, or `locate` names the wrong track.
 - **An old key press arrives late.** When the amp goes offline, drop every user action that waits. A volume press must not take effect minutes later.
 - **The amp is offline, but the music plays.** Polls can fail while the stream works. Continue to send.
@@ -250,6 +263,7 @@ Each of these is a way for a simpler design to fail. Each one needs a test.
 | The media server closes the connection | Ask for the rest. After three retries in a row without new data, an error |
 | Unknown `TrackURI` | Rule 1. Close the stream. Slow polls continue |
 | Stop in the middle of a track | Rule 3. Close the stream |
+| Another remote pauses a joined stream | Rule 5. Only our resume can go on |
 | Fault 701 or 705 after `SetUri` | Three retries, 500 ms apart, then an error in the snapshot |
 | Amp is unreachable | `Offline`. Poll again after 1, 2, 4, and so on up to 30 s. The next good poll goes through the rules above |
 | Missing, `NOT_IMPLEMENTED` or zero duration | `None`. For a direct track, rule 2 then cannot find an end |
@@ -259,6 +273,8 @@ A zero position is a real value at the start of a stream. Only a zero duration b
 ## User actions
 
 - **Any other fault on `SetUri`:** report it and go to `Stopped`. Do not skip to the next track.
+- **Pause while `Starting`:** go to `Paused` at the place where the stream was to start.
+- **Play while `Paused`:** start a new stream at that place. A change to the queue in the meantime is free. The paused track goes on also if it is no longer in the queue.
 - **Play while `Stopped`:** start the current track again from its beginning.
 - **While `Detached`:** play, jump, next, previous and replace take the amp back. Volume works. Stop, pause and seek do nothing, because they would act on another app's music.
 - **While offline:** changes to the queue work. Everything else is refused, with a reason in the snapshot.
@@ -269,7 +285,7 @@ A zero position is a real value at the start of a stream. Only a zero duration b
 Quit stops the music.
 
 1. `Shutdown` drops every waiting user action. `step` accepts no command after it, and does not poll.
-2. If the phase is `Starting` or `Following`, send `Stop`. A paused track counts as `Following`.
+2. If the phase is `Starting` or `Following`, send `Stop`. In `Paused`, the amp already stopped, so send nothing. The phase becomes `Paused` only when the amp accepts the `Stop`.
 3. Close the stream and the port.
 4. Report that the player is done. The driver then ends its thread.
 

@@ -34,9 +34,11 @@ SERVER and RENDERER are description URLs. CONTAINER is the ID of an album.
   --first N         the number of the first track in the container (default 1)
   --count N         how many tracks to play (default all)
   --start-at S      begin at this second of the first track
-  --pause-after S   pause when the stream is at this second
+  --pause-after S   stop when the stream is at this second, and go on later with
+                    a new stream that begins there
   --pause-for S     how long the pause is (default 30)
-  --skip-after S    go to the next track when the stream is at this second
+  --skip-after S    go to the next track when the stream is at this second; with
+                    a pause, this is the stream after the pause
   --no-stop         do not send Stop before the new stream of a skip
   --keep-port       leave the port open when the renderer plays";
 
@@ -155,6 +157,8 @@ fn choose_tracks(objects: Vec<Object>, count: Option<usize>) -> Result<Vec<Track
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Segment {
     start: Duration,
+    /// Where the segment begins in its track.
+    offset: Duration,
     title: String,
 }
 
@@ -163,6 +167,23 @@ fn segment_at(segments: &[Segment], position: Duration) -> Option<usize> {
     segments
         .iter()
         .rposition(|segment| segment.start <= position)
+}
+
+/// A place in the list of tracks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Place {
+    /// The number of the track, counted from 0.
+    track: usize,
+    offset: Duration,
+}
+
+/// The place that plays at `position`. The tracks count from the first one of
+/// the stream.
+fn place_at(segments: &[Segment], position: Duration) -> Option<Place> {
+    let track = segment_at(segments, position)?;
+    let segment = segments.get(track)?;
+    let offset = segment.offset + position.saturating_sub(segment.start);
+    Some(Place { track, offset })
 }
 
 /// Whether a stream of this length is over. After a long stream, the SA2 does
@@ -241,6 +262,7 @@ impl Stream {
                     is_first = false;
                     self.segments.borrow_mut().push(Segment {
                         start: position,
+                        offset: format.duration(passed),
                         title: track.item.title.to_string(),
                     });
                 }
@@ -266,12 +288,19 @@ fn stream_metadata(track: &Track, url: &HttpUrl) -> String {
     metadata::write(&track.item, &resource, MetadataLevel::Full)
 }
 
+/// Why a stream ended. A place counts from the first track of the stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum End {
     /// The renderer played everything, or somebody stopped it.
     Stopped,
-    /// The number of the track that plays, counted from 0.
-    SkipFrom(usize),
+    SkipFrom(Place),
+    PauseAt(Place),
+}
+
+/// What to do while the tracks play. Each happens once.
+struct Actions {
+    pause_after: Option<Duration>,
+    skip_after: Option<Duration>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -295,25 +324,50 @@ struct Probe<'a> {
 
 impl Probe<'_> {
     async fn play_all(&self, tracks: &[Track]) -> Result<(), ProbeError> {
-        let first = self.open().await?;
-        let start_at = self.options.start_at;
-        let playing = match self.play(&first, tracks, start_at, true).await? {
-            End::Stopped => return Ok(()),
-            End::SkipFrom(playing) => playing,
+        let mut actions = Actions {
+            pause_after: self.options.pause_after,
+            skip_after: self.options.skip_after,
         };
-        let rest = tracks.get(playing + 1..).unwrap_or_default();
-        if rest.is_empty() {
-            return Err("there is no track to skip to".into());
+        let mut from = Place {
+            track: 0,
+            offset: self.options.start_at,
+        };
+        // On a skip, the old stream stays open until the end of the probe.
+        let mut old_streams = Vec::new();
+        loop {
+            let rest = tracks.get(from.track..).unwrap_or_default();
+            let stream = self.open().await?;
+            match self.play(&stream, rest, from.offset, &mut actions).await? {
+                End::Stopped => return Ok(()),
+                End::SkipFrom(place) => {
+                    from = Place {
+                        track: from.track + place.track + 1,
+                        offset: Duration::ZERO,
+                    };
+                    if from.track >= tracks.len() {
+                        return Err("there is no track to skip to".into());
+                    }
+                    log("skip to the next track");
+                    if self.options.stop_before_skip {
+                        report("Stop", Instant::now(), &self.amp.stop().await);
+                    }
+                    old_streams.push(stream);
+                }
+                End::PauseAt(place) => {
+                    from = Place {
+                        track: from.track + place.track,
+                        offset: place.offset,
+                    };
+                    let started = Instant::now();
+                    let result = self.amp.stop().await;
+                    report("Stop for the pause", started, &result);
+                    result.map_err(|_| "the renderer did not stop")?;
+                    drop(stream);
+                    sleep(self.options.pause_for).await;
+                    log(format!("go on at {} of the track", precise(from.offset)));
+                }
+            }
         }
-        log("skip to the next track");
-        let started = Instant::now();
-        if self.options.stop_before_skip {
-            report("Stop", started, &self.amp.stop().await);
-        }
-        let second = self.open().await?;
-        // The first stream ends only when this is over.
-        self.play(&second, rest, Duration::ZERO, false).await?;
-        Ok(())
     }
 
     async fn open(&self) -> Result<Stream, ProbeError> {
@@ -335,11 +389,11 @@ impl Probe<'_> {
         stream: &Stream,
         tracks: &[Track],
         start_at: Duration,
-        can_interrupt: bool,
+        actions: &mut Actions,
     ) -> Result<End, ProbeError> {
         let watch = async {
             self.start(stream, tracks).await?;
-            self.watch(stream, can_interrupt).await
+            self.watch(stream, actions).await
         };
         let feed = async {
             stream.feed(tracks, start_at).await;
@@ -391,12 +445,10 @@ impl Probe<'_> {
         }
     }
 
-    /// Watches until the renderer stops, or until it is time for the skip.
-    async fn watch(&self, stream: &Stream, can_interrupt: bool) -> Result<End, ProbeError> {
+    /// Watches until the renderer stops, or until it is time for an action.
+    async fn watch(&self, stream: &Stream, actions: &mut Actions) -> Result<End, ProbeError> {
         let mut last_state = Some(TransportState::Playing);
         let mut last_segment = None;
-        let mut pause_after = self.options.pause_after.filter(|_| can_interrupt);
-        let skip_after = self.options.skip_after.filter(|_| can_interrupt);
         loop {
             sleep(POLL_INTERVAL).await;
             // One failed poll says nothing about the music.
@@ -457,7 +509,6 @@ impl Probe<'_> {
             stream.progress.set(Some(Progress {
                 position,
                 at: stream.clock.elapsed(),
-                is_playing: state == TransportState::Playing,
             }));
 
             let segment = segment_at(&stream.segments.borrow(), position);
@@ -473,35 +524,18 @@ impl Probe<'_> {
                     ));
                 }
             }
-            if skip_after.is_some_and(|after| position >= after) {
-                return Ok(End::SkipFrom(segment.unwrap_or_default()));
+            let Some(place) = place_at(&stream.segments.borrow(), position) else {
+                continue;
+            };
+            let is_due = |after: &mut Duration| position >= *after;
+            if actions.pause_after.take_if(is_due).is_some() {
+                return Ok(End::PauseAt(place));
             }
-            if pause_after.is_some_and(|after| position >= after) {
-                pause_after = None;
-                self.pause(stream, position).await?;
+            // The pause comes first, and the skip is in the stream after it.
+            if actions.pause_after.is_none() && actions.skip_after.take_if(is_due).is_some() {
+                return Ok(End::SkipFrom(place));
             }
         }
-    }
-
-    async fn pause(&self, stream: &Stream, position: Duration) -> Result<(), ProbeError> {
-        let started = Instant::now();
-        let result = self.amp.pause().await;
-        report("Pause", started, &result);
-        result.map_err(|_| "the renderer did not pause")?;
-        stream.progress.set(Some(Progress {
-            position,
-            at: stream.clock.elapsed(),
-            is_playing: false,
-        }));
-        sleep(self.options.pause_for).await;
-        log(format!(
-            "state on pause: {:?}",
-            self.amp.transport_state().await
-        ));
-        let started = Instant::now();
-        let result = self.amp.play().await;
-        report("Play after the pause", started, &result);
-        result.map_err(|_| "the renderer did not go on".into())
     }
 }
 
@@ -733,6 +767,7 @@ mod tests {
     fn a_position_belongs_to_the_last_segment_that_began() {
         let segment = |seconds| Segment {
             start: Duration::from_secs(seconds),
+            offset: Duration::ZERO,
             title: String::new(),
         };
         let segments = [segment(0), segment(30), segment(70)];
@@ -744,12 +779,29 @@ mod tests {
     }
 
     #[test]
+    fn the_music_goes_on_at_the_same_place_of_the_same_track() {
+        let seconds = Duration::from_secs;
+        let segment = |start, offset| Segment {
+            start: seconds(start),
+            offset: seconds(offset),
+            title: String::new(),
+        };
+        // The stream began in the middle of its first track.
+        let segments = [segment(0, 40), segment(30, 0)];
+        for (position, track, offset) in [(0, 0, 40), (29, 0, 69), (30, 1, 0), (35, 1, 5)] {
+            let offset = seconds(offset);
+            let place = place_at(&segments, seconds(position));
+            assert_eq!(place, Some(Place { track, offset }), "{position}");
+        }
+        assert_eq!(place_at(&[], seconds(5)), None);
+    }
+
+    #[test]
     fn a_stream_is_over_when_its_audio_had_time_to_play() {
         let seconds = Duration::from_secs;
         let last = Progress {
             position: seconds(98),
             at: seconds(200),
-            is_playing: true,
         };
         let over = |state, now| is_over(seconds(100), last, state, seconds(now));
         for state in [TransportState::Transitioning, TransportState::Paused] {

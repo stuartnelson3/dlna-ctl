@@ -15,8 +15,6 @@ pub struct Progress {
     pub position: Duration,
     /// When the amp said it, on the same clock as `now` in [`send_limit`].
     pub at: Duration,
-    /// False on pause, and while the amp fills its buffer.
-    pub is_playing: bool,
 }
 
 /// Up to which position in the stream to send now. `progress` is missing until
@@ -24,15 +22,14 @@ pub struct Progress {
 ///
 /// This estimates the position between two reports. Use it only here. It must
 /// not move the queue, and nobody should see it.
+///
+/// The limit also moves while the amp fills its buffer, because the SA2 then
+/// waits for new audio. A pause ends the stream, so it needs no rule here.
 pub fn send_limit(progress: Option<Progress>, now: Duration) -> Duration {
-    let position = match progress {
-        None => Duration::ZERO,
-        Some(progress) if progress.is_playing => {
-            let since = now.saturating_sub(progress.at);
-            progress.position.saturating_add(since)
-        }
-        Some(progress) => progress.position,
-    };
+    let position = progress.map_or(Duration::ZERO, |progress| {
+        let since = now.saturating_sub(progress.at);
+        progress.position.saturating_add(since)
+    });
     position.saturating_add(SEND_AHEAD)
 }
 
@@ -47,7 +44,6 @@ mod tests {
     const PLAYING: Progress = Progress {
         position: seconds(60),
         at: seconds(100),
-        is_playing: true,
     };
 
     #[test]
@@ -61,17 +57,6 @@ mod tests {
     fn the_limit_moves_with_the_sound() {
         assert_eq!(send_limit(Some(PLAYING), seconds(100)), seconds(75));
         assert_eq!(send_limit(Some(PLAYING), seconds(104)), seconds(79));
-    }
-
-    #[test]
-    fn the_limit_does_not_move_on_pause() {
-        let paused = Progress {
-            is_playing: false,
-            ..PLAYING
-        };
-        for now in [100, 104, 100_000] {
-            assert_eq!(send_limit(Some(paused), seconds(now)), seconds(75));
-        }
     }
 
     #[test]
