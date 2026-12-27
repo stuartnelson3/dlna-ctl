@@ -2,7 +2,7 @@
 
 Update this document in the same commit as any behaviour it describes.
 
-**Status:** the crates are still empty. The commit that adds the test for a control changes its status to `done` and names the test.
+**Status:** M1 is in progress. The commit that adds the test for a control changes its status to `done` and names the test.
 
 ## Trust boundary
 
@@ -24,7 +24,7 @@ The config file and the command line are trusted. The person who runs the progra
 | Threat | Control | Milestone | Status |
 |---|---|---|---|
 | Remote connection to this program | No TCP listener. The only bound socket is the temporary UDP socket for discovery | M1 | planned |
-| A device sends us to another host | See "Address policy" | M1 | planned |
+| A device sends us to another host | See "Address policy" | M1 | URL rules done: tests in `address.rs`. No redirects, DNS or proxy: planned |
 | Hostile track URL passed to the amp | The URL must be `http` and on the media server's host. Otherwise the item is shown as unplayable | M1 | planned |
 | Oversized or slow replies | See "Limits" | M1 | planned |
 | Endless container | See "Limits". Stop at an empty page, whatever `TotalMatches` says | M2 | planned |
@@ -44,6 +44,7 @@ The config file and the command line are trusted. The person who runs the progra
 - The host in a discovery reply's `LOCATION` must equal the address that sent the reply.
 - `URLBase`, control URLs and `SCPDURL` must stay on the host of the description. The port can differ.
 - No redirects, no DNS, no proxy environment variables.
+- A URL is printable ASCII without spaces or backslashes. This stops a URL that adds lines to a request. A server that sends unescaped non-ASCII URLs gets unplayable items.
 
 Tests need loopback addresses. They pass a different policy in as a value. The real binary has no flag and no environment variable that relaxes the policy.
 
@@ -55,6 +56,7 @@ Count the bytes that arrive. Do not trust `Content-Length`.
 |---|---|
 | Discovery reply | 2 KB |
 | Device or service description | 64 KB |
+| URL | 2 KB |
 | Browse page | 4 MB |
 | Any other SOAP reply | 64 KB |
 | Connect timeout | 3 s |

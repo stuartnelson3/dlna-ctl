@@ -6,3 +6,5 @@
 #![forbid(unsafe_code)]
 // Network data must never cause a panic. `clippy.toml` allows these in tests.
 #![warn(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+
+pub mod address;
