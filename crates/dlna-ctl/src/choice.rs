@@ -68,13 +68,19 @@ fn write_devices(devices: &[Device], output: &mut impl Write) -> io::Result<()> 
     Ok(())
 }
 
-/// Takes the only device of this kind, or asks.
+fn describe(device: &Device) -> String {
+    let host = device.location.host();
+    format!("{} ({}), {host}", device.name, device.model)
+}
+
+/// Takes the only device of this kind and says so, or asks.
 fn choose(
     devices: &[Device],
     kind: Kind,
     input: &mut impl BufRead,
     output: &mut impl Write,
 ) -> Result<HttpUrl, String> {
+    let failed = |error: io::Error| error.to_string();
     let name = kind.name;
     let devices: Vec<&Device> = devices.iter().filter(|d| (kind.matches)(d)).collect();
     match devices.as_slice() {
@@ -84,14 +90,15 @@ fn choose(
                  interface in the config file."
             ));
         }
-        [device] => return Ok(device.location.clone()),
+        [device] => {
+            writeln!(output, "Found one {name}: {}", describe(device)).map_err(failed)?;
+            return Ok(device.location.clone());
+        }
         _ => {}
     }
-    let failed = |error: io::Error| error.to_string();
     writeln!(output, "\nWhich {name}?").map_err(failed)?;
     for (number, device) in (1..).zip(&devices) {
-        let (title, model, host) = (&device.name, &device.model, device.location.host());
-        writeln!(output, "  {number}  {title} ({model}), {host}").map_err(failed)?;
+        writeln!(output, "  {number}  {}", describe(device)).map_err(failed)?;
     }
     loop {
         write!(output, "Number: ").map_err(failed)?;
@@ -134,7 +141,8 @@ mod tests {
     #[test]
     fn the_only_device_needs_no_question() {
         let (result, output) = answer(&[device(1, true), device(2, false)], "");
-        assert_eq!((result, output.as_str()), (Ok("10.0.0.2".to_string()), ""));
+        assert_eq!(result, Ok("10.0.0.2".to_string()));
+        assert_eq!(output, "Found one amplifier: Device 2 (Model), 10.0.0.2\n");
     }
 
     #[test]
