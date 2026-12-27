@@ -40,14 +40,6 @@ pub struct PositionInfo {
     pub duration: Option<Duration>,
 }
 
-/// Each value is missing if the amp does not give it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct MediaInfo {
-    pub current_uri: Option<String>,
-    /// The URL that the amp plays after this one.
-    pub next_uri: Option<String>,
-}
-
 impl AvTransport {
     pub fn new(renderer: &Description) -> Result<Self, ServiceError> {
         ServiceClient::new(renderer, "AVTransport").map(Self)
@@ -61,16 +53,6 @@ impl AvTransport {
             ("CurrentURIMetaData", metadata),
         ];
         self.command("SetAVTransportURI", &arguments).await
-    }
-
-    /// Tells the amp which track to play after this one, without a gap.
-    pub async fn set_next_uri(&self, url: &HttpUrl, metadata: &str) -> Result<(), SoapError> {
-        self.set_next(url.as_str(), metadata).await
-    }
-
-    /// Tells the amp to stop after this track. Not every amp accepts this.
-    pub async fn clear_next_uri(&self) -> Result<(), SoapError> {
-        self.set_next("", "").await
     }
 
     pub async fn play(&self) -> Result<(), SoapError> {
@@ -108,19 +90,6 @@ impl AvTransport {
                 // A zero means that the amp does not know it.
                 .filter(|duration| !duration.is_zero()),
         })
-    }
-
-    pub async fn media_info(&self) -> Result<MediaInfo, SoapError> {
-        let reply = self.query("GetMediaInfo").await?;
-        Ok(MediaInfo {
-            current_uri: read_uri(&reply, "CurrentURI"),
-            next_uri: read_uri(&reply, "NextURI"),
-        })
-    }
-
-    async fn set_next(&self, uri: &str, metadata: &str) -> Result<(), SoapError> {
-        let arguments = [INSTANCE, ("NextURI", uri), ("NextURIMetaData", metadata)];
-        self.command("SetNextAVTransportURI", &arguments).await
     }
 
     async fn command(&self, action: &str, arguments: &[(&str, &str)]) -> Result<(), SoapError> {
@@ -195,22 +164,6 @@ mod tests {
              <CurrentURI>http://192.168.1.10:8200/item/a$1?x=1&amp;y=2</CurrentURI>\
              <CurrentURIMetaData>&lt;a&gt;&amp;amp;&lt;/a&gt;</CurrentURIMetaData>",
             |amp| amp.set_uri(&track, "<a>&amp;</a>")
-        );
-        assert_sends!(
-            "SetNextAVTransportURI",
-            "<InstanceID>0</InstanceID>\
-             <NextURI>http://192.168.1.10:8200/item/a$1?x=1&amp;y=2</NextURI>\
-             <NextURIMetaData></NextURIMetaData>",
-            |amp| amp.set_next_uri(&track, "")
-        );
-    }
-
-    #[tokio::test]
-    async fn the_next_track_can_be_cleared() {
-        assert_sends!(
-            "SetNextAVTransportURI",
-            "<InstanceID>0</InstanceID><NextURI></NextURI><NextURIMetaData></NextURIMetaData>",
-            |amp| amp.clear_next_uri()
         );
     }
 
@@ -307,22 +260,6 @@ mod tests {
         assert_eq!(
             position(unknown, unknown, unknown).await,
             PositionInfo::default()
-        );
-    }
-
-    #[tokio::test]
-    async fn the_next_track_of_the_amp_is_read() {
-        let body = "<GetMediaInfoResponse><NrTracks>1</NrTracks>\
-                    <CurrentURI>http://192.168.1.10/a</CurrentURI><NextURI></NextURI>\
-                    </GetMediaInfoResponse>";
-        let (amp, serve) = amp(200, body).await;
-        let (_, result) = tokio::join!(serve, amp.media_info());
-        assert_eq!(
-            result,
-            Ok(MediaInfo {
-                current_uri: Some("http://192.168.1.10/a".to_string()),
-                next_uri: None,
-            })
         );
     }
 }

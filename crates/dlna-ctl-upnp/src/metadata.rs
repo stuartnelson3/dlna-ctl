@@ -8,26 +8,8 @@ use quick_xml::escape::escape;
 use crate::didl::{Item, Resource};
 use crate::time;
 
-/// How much to tell the amp about a track.
-///
-/// Renderers differ in what they need to play without a gap.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MetadataLevel {
-    /// Everything that is known.
-    Full,
-    /// Only what DIDL-Lite requires: a title, a class and the file.
-    Minimal,
-    /// An empty text.
-    Nothing,
-}
-
 /// Writes the metadata of `item`, for the file in `resource`.
-pub fn write(item: &Item, resource: &Resource, level: MetadataLevel) -> String {
-    let (details, attributes) = match level {
-        MetadataLevel::Full => (details(item), attributes(resource)),
-        MetadataLevel::Minimal => (String::new(), String::new()),
-        MetadataLevel::Nothing => return String::new(),
-    };
+pub fn write(item: &Item, resource: &Resource) -> String {
     format!(
         concat!(
             r#"<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" "#,
@@ -41,9 +23,9 @@ pub fn write(item: &Item, resource: &Resource, level: MetadataLevel) -> String {
         ),
         id = escape(item.id.as_str()),
         title = escape(item.title.as_str()),
-        details = details,
+        details = details(item),
         protocol_info = escape(resource.protocol_info.as_str()),
-        attributes = attributes,
+        attributes = attributes(resource),
         url = escape(resource.url.as_str()),
     )
 }
@@ -130,24 +112,11 @@ mod tests {
     }
 
     #[test]
-    fn full_metadata_keeps_every_value() {
+    fn every_value_is_kept() {
         let (item, resource) = track();
-        let document = write(&item, &resource, MetadataLevel::Full);
+        let document = write(&item, &resource);
         assert_eq!(read_back(&document), item);
         assert!(document.contains(r#" duration="1:04:09.533" bitrate="650500" "#));
-    }
-
-    #[test]
-    fn minimal_metadata_has_only_the_title_and_the_file() {
-        let (item, resource) = track();
-        let result = read_back(&write(&item, &resource, MetadataLevel::Minimal));
-        assert_eq!(result.title, item.title);
-        assert_eq!((result.artist, result.album), (None, None));
-        let file = result.resource.unwrap();
-        assert_eq!(file.url, resource.url);
-        assert_eq!(file.protocol_info, resource.protocol_info);
-        assert_eq!(file.duration, None);
-        assert_eq!(file.source_format.sample_frequency_hz, None);
     }
 
     #[test]
@@ -157,15 +126,14 @@ mod tests {
         item.album = None;
         resource.duration = None;
         resource.source_format = SourceFormat::default();
-        assert_eq!(
-            write(&item, &resource, MetadataLevel::Full),
-            write(&item, &resource, MetadataLevel::Minimal)
-        );
-    }
-
-    #[test]
-    fn no_metadata_is_an_empty_text() {
-        let (item, resource) = track();
-        assert_eq!(write(&item, &resource, MetadataLevel::Nothing), "");
+        let document = write(&item, &resource);
+        let result = read_back(&document);
+        assert_eq!((result.artist, result.album), (None, None));
+        assert_eq!(result.resource.unwrap().duration, None);
+        for name in [
+            "creator", "artist", "album", "duration", "bitrate", "Freq", "bits",
+        ] {
+            assert!(!document.contains(name), "{name}");
+        }
     }
 }

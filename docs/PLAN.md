@@ -53,7 +53,7 @@ Each step is at least one commit with its tests.
 - [x] **DIDL builder** for the metadata that goes to the amp. `protocolInfo` stays unchanged
 - [x] **AVTransport.** `SetAVTransportURI`, `SetNextAVTransportURI`, `Play`, `Pause`, `Stop`, `Seek`, `GetTransportInfo`, `GetPositionInfo`, `GetMediaInfo` (the source of `NextURI`)
 - [x] **ConnectionManager.** `GetProtocolInfo` only
-- [x] **`examples/gapless_probe.rs`**
+- [x] **`examples/gapless_probe.rs`**. M2 removed it, together with `SetNextAVTransportURI` and `GetMediaInfo`. They are in the git history, up to `66b1a4e`
 
 ### The probe
 
@@ -136,7 +136,7 @@ Each step is at least one commit with its tests.
 - [x] **Start inside a track.** Search with `Range` requests. By hand: the frames of real tracks are the same as in a read from the start
 - [x] **How far ahead to send.** The limit as a pure function
 - [x] **`examples/stream_probe.rs`**, in `dlna-ctl-core`. It plays a container as one stream. Like the first probe, it makes no sound without `--play`, and always sends `Stop` at the end
-- [ ] Remove what the stream replaces: `gapless_probe.rs`, `set_next_uri`, `clear_next_uri`, `media_info` and the metadata levels
+- [x] Remove what the stream replaces: `gapless_probe.rs`, `set_next_uri`, `clear_next_uri`, `media_info` and the metadata levels
 
 ### Runs
 

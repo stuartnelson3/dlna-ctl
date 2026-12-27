@@ -18,7 +18,7 @@ use dlna_ctl_upnp::description;
 use dlna_ctl_upnp::didl::{Item, Object, ObjectId, Resource};
 use dlna_ctl_upnp::flac_joiner::Joiner;
 use dlna_ctl_upnp::flac_track::FlacTrack;
-use dlna_ctl_upnp::metadata::{self, MetadataLevel};
+use dlna_ctl_upnp::metadata;
 use dlna_ctl_upnp::soap::SoapError;
 use dlna_ctl_upnp::source_format::{FileType, SourceFormat};
 use dlna_ctl_upnp::stream_server::StreamServer;
@@ -287,7 +287,7 @@ fn stream_metadata(track: &Track, url: &HttpUrl) -> String {
         duration: None,
         source_format: SourceFormat::default(),
     };
-    metadata::write(&track.item, &resource, MetadataLevel::Full)
+    metadata::write(&track.item, &resource)
 }
 
 /// Why a stream ended. A place counts from the first track of the stream.
@@ -335,7 +335,7 @@ impl Probe<'_> {
     /// Plays one track without a stream of our own, until it ends.
     async fn play_direct(&self, track: &Track) -> Result<(), ProbeError> {
         let url = &track.resource.url;
-        let metadata = metadata::write(&track.item, &track.resource, MetadataLevel::Full);
+        let metadata = metadata::write(&track.item, &track.resource);
         let play_sent = self.load(url, &metadata).await?;
         let mut pause_after = self.options.pause_after;
         let mut last_state = None;
