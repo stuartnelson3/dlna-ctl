@@ -39,6 +39,8 @@ into one stream, and that plays without a gap. See
 - Play other files too, such as MP3, with a gap between tracks. Say in
   words when there will be a gap, and why.
 - Show the current track with its length and a progress bar.
+- On Linux, work with the media keys and media widgets of the desktop, and
+  with `playerctl` (MPRIS). They cannot change the volume.
 - Show the format, bitrate, sample rate and bit depth of the source file,
   when the server gives them. The amplifier can still convert the audio,
   so this is not a claim about its output.

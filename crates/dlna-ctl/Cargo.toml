@@ -16,6 +16,10 @@ ratatui.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "signal"] }
 toml.workspace = true
 
+# MPRIS exists only on Linux and other free desktops.
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true
 

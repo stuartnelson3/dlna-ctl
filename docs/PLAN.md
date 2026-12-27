@@ -203,7 +203,8 @@ Write the results to `docs/SA2.md`.
 - [x] The current track: title, artist, album and length, with a progress bar. If the length is not known, show the position and no bar
 - [x] Source format as `source: FLAC 24-bit / 192 kHz, 5204 kbps`, with only the known parts. No text calls it the output format
 - [x] Decide the visual design: the layout of the brief, with the colours of the terminal. No colour is the only sign of something. The two extra keys are Page Up/Down with Home/End, and `r` to read a list again
-- [x] Review desktop media controls. The next step needs a decision. See "MPRIS" under "Later"
+- [x] Review desktop media controls
+- [x] MPRIS on Linux, in a module of its own. It uses `zbus`, which adds 13 crates to 94. `mpris-server` adds 25, and its license is not on the list in `deny.toml`. It has no volume, because MPRIS lets a program set any volume at once
 - [x] In words: whether the next track follows without a gap, and if not, why
 - [x] Key bindings
 - [x] Restore the terminal on exit, error and panic
@@ -235,11 +236,6 @@ Not part of any milestone. Decide on each one before work starts.
   - Use the pause of the amp, and send about 15 s of new audio at once on resume. The amp went on after 4 s when it got audio at the speed of the sound, and then it stopped again. The try with more audio gave no result.
   - Play-Fi resumes on the same amp in 2 to 3 s. Look at what it does differently.
 - **Go on after a lost connection.** When the computer changes its Wi-Fi access point, the amp loses the stream. The player then shows `Stopped`, and the user must press play. It could go on by itself at the last place. But it must not do so after someone stopped the amp with another remote.
-- **MPRIS: desktop media controls on Linux.** MPRIS is a D-Bus interface through which a player tells the desktop what plays, and gets commands back. Media widgets, media keys and `playerctl` use it. Review the options before work on a frontend starts. Points to decide:
-  - **Where it goes.** It is one more frontend of the controller: it reads the snapshot and sends commands. It gets its own clone of `Handle`, in a new module of `dlna-ctl` next to `ui.rs`. So it needs nothing in the core and nothing in the terminal code. Only Linux has it.
-  - **Dependency.** It needs a D-Bus crate. That is not in section 7 of the brief, so ask first. Counted on 2026-12-27: `zbus` 6.9 with its `tokio` feature adds 13 crates to the 94 that the program has, and passes `cargo deny`. `mpris-server` 0.11 has the MPRIS interface ready, but adds 25 crates, and its MPL-2.0 license is not on the list in `deny.toml`. So `zbus` is the better choice.
-  - **Volume.** MPRIS lets a program set any volume at once. The amp drives speakers directly, so do not accept that.
-  - **Access.** Every program of the same user can then read what plays and control it. Add this to the threat model.
-  - **Artwork.** A media widget wants the URL of an image. Cover art is on the "Not in v1" list, but the server may give a URL to pass on.
+- **Artwork in the desktop media controls.** A media widget wants the URL of an image. Cover art is on the "Not in v1" list, but the server may give a URL to pass on.
 - **Album art as ASCII art.** An idea in the brief. Cover art is on the "Not in v1" list.
 - **Add a whole artist to the queue.** An artist contains albums and no tracks, so "add container" finds nothing there. This needs a walk through the levels below, with a limit on depth and size, and a question before a very large add. Until then, the program says that the container has no tracks of its own.

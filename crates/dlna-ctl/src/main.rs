@@ -7,6 +7,8 @@ mod args;
 mod choice;
 mod config;
 mod logfile;
+#[cfg(target_os = "linux")]
+mod mpris;
 mod signals;
 #[cfg(test)]
 mod test_support;
@@ -77,6 +79,10 @@ fn run(arguments: &Arguments) -> Result<(), String> {
 
     let mut terminal = ratatui::try_init().map_err(|error| format!("terminal: {error}"))?;
     let started = Controller::spawn(server, renderer, &settings).and_then(|controller| {
+        #[cfg(target_os = "linux")]
+        if let Err(error) = mpris::start(controller.handle()) {
+            log::warn!("no media controls for the desktop: {error}");
+        }
         let handle = controller.handle();
         // The screen has its own thread, because it can hang. See `wait`.
         std::thread::Builder::new()

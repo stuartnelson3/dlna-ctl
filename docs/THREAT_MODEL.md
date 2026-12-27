@@ -118,13 +118,24 @@ Titles, artists, albums, device names, fault descriptions and the amp's `Sink` v
 
 The amp drives speakers directly. A wrong value can hurt ears and damage speakers.
 
-- Only a key press causes a volume write. Start, connect, reconnect and track change never do.
+- Only a key press in the program causes a volume write. The media controls of the desktop have no volume. Start, connect, reconnect and track change never do.
 - One press is one step of 2. Presses made while a change is in flight are ignored.
 - The program reads the volume first. If the read fails, it does not write.
 - The value stays inside the amp's range and under `max_volume`.
 - If the amp goes offline, a waiting press is dropped.
 
 A hostile device that claims to be the amp can lie about the current volume. It cannot use that to make the real amp loud, because the write goes back to the same device.
+
+### Media controls of the desktop
+
+On Linux, the program puts itself on the session D-Bus, with the MPRIS interface.
+
+- Every program of the same user can read the title, artist, album and position, and can send play, pause, stop, next, previous and seek. Some desktops show the title on the lock screen.
+- There is no volume, no way to play a URL, and no way to quit the program. No property can be written.
+- A request for a position must name the current track, and be inside its length.
+- When another app controls the amp, only a stop is accepted, and that does nothing. The program does not show what the other app plays.
+- Text goes to D-Bus after the control characters are removed.
+- Without a D-Bus, the program works as before.
 
 ## Process hardening
 
@@ -136,15 +147,15 @@ A hostile device that claims to be the amp can lie about the current volume. It 
 
 | Target | Milestone | Last run |
 |---|---|---|
-| `ssdp_response` | M2 | 2026-12-27: 60 s, no crash |
-| `description` | M2 | 2026-12-27: 60 s, no crash |
-| `soap_response` | M2 | 2026-12-27: 60 s, no crash |
-| `didl` | M2 | 2026-12-27: 60 s, no crash |
-| `flac` | M2 | 2026-12-27: 60 s, no crash |
-| `stream_request` | M2 | 2026-12-27: 60 s, no crash |
-| `step` | M3 | 2026-12-27: 30 s, no crash |
+| `ssdp_response` | M2 | 2026-12-27: 120 s, no crash |
+| `description` | M2 | 2026-12-27: 120 s, no crash |
+| `soap_response` | M2 | 2026-12-27: 120 s, no crash |
+| `didl` | M2 | 2026-12-27: 120 s, no crash |
+| `flac` | M2 | 2026-12-27: 120 s, no crash |
+| `stream_request` | M2 | 2026-12-27: 120 s, no crash |
+| `step` | M3 | 2026-12-27: 120 s, no crash |
 
-CI runs each one for 60 seconds. `fuzz/seeds/` has a valid example for each. Each one must run for 120 seconds without a crash before M5 ends.
+CI runs each one for 60 seconds. `fuzz/seeds/` has a valid example for each. Before a release, each one runs for 120 seconds.
 
 ```
 cargo +nightly fuzz run didl fuzz/corpus/didl fuzz/seeds/didl -- -max_total_time=120
