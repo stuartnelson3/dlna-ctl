@@ -498,6 +498,8 @@ fn a_remove_during_a_pause_makes_no_sound() {
             sim.accept();
         }
         assert_eq!(sim.state.phase, Phase::Stopped(None));
+        // The user must see what comes next.
+        assert_eq!(sim.state.queue.current(), Some(0));
         let effects = sim.command(Command::Play);
         assert_eq!(sim.opened_at(&effects), (second, Duration::ZERO));
     }

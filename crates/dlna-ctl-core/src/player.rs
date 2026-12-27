@@ -562,10 +562,16 @@ impl PlayerState {
         self.queue.remove(id);
         match self.queue.next() {
             Some(index) if was_playing => self.play_index(index),
-            Some(_) if self.has_music() => self.phase = Phase::Stopping(Halt::Stopped),
-            // Nobody can start the removed track again.
-            Some(_) if self.phase != Phase::Detached => self.phase = Phase::Stopped(None),
-            Some(_) => {}
+            Some(_) if self.phase == Phase::Detached => {}
+            Some(index) => {
+                self.queue.go_to(index);
+                // Nobody can start the removed track again.
+                self.phase = if self.has_music() {
+                    Phase::Stopping(Halt::Stopped)
+                } else {
+                    Phase::Stopped(None)
+                };
+            }
             None => self.end_queue(),
         }
     }
