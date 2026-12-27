@@ -268,7 +268,8 @@ Each of these is a way for a simpler design to fail. Each one needs a test.
 | A track is added after the last one is sent | The stream already ended, so there is a gap |
 | Jump, next, previous, or seek in a joined stream | A new stream, after some seconds of silence |
 | The amp opens the stream twice | Each request gets the stream from its start. The newest one wins |
-| The amp never opens the stream | An error that names the firewall |
+| The amp never opens the stream | An error that names the firewall. It also says to try again in two minutes, because the SA2 can refuse a stream after a lost connection |
+| This computer loses the network | The amp plays about 15 seconds more. Then rule 3 or 5 applies, and a resume starts a new stream |
 | The media server closes the connection | Ask for the rest. After three retries in a row without new data, an error |
 | Unknown `TrackURI` | Rule 1. Close the stream. Slow polls continue |
 | Stop in the middle of a track | Rule 3. Close the stream |

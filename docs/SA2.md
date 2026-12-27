@@ -111,6 +111,12 @@ Three tries to go on after a pause of 30 s, at 0:20 of a stream. The amp had abo
 - **So the player does not use the pause of the amp for a joined stream.** It sends `Stop`, and later starts a new stream at the same place. In a run with a pause of 5 s, `PLAYING` came 4.9 s after `Play`. A person heard the music go on at the right place, without interruptions.
 - **A skip works with and without `Stop` before `SetAVTransportURI`.** `PLAYING` came 4.2 s after `Play` with it, and 6.0 s without it. This is one run each, and a normal start takes 4 to 8 s. A person heard about the same silence.
 
+#### Seek, a crash and a lost network
+
+- **A start at 5:00 in a 24-bit/192 kHz track** took 4.1 s from `Play` to `PLAYING`. That is a normal start. The search in the file took 0.25 s of it.
+- **After a forced kill of the probe, the amp played on for 14.5 s.** Then it reported `TRANSITIONING`, and `STOPPED` 1.5 s later. The probe had sent 15 s ahead.
+- **After a lost connection, the amp can refuse the next stream for a time.** The computer changed its Wi-Fi access point 5 s after `Play`, and could not reach the amp for about 20 s. The next try was 100 s later. The amp accepted `Play`, went to `TRANSITIONING`, and to `STOPPED` after 5 s. It never opened the stream. Another 85 s later, the same command worked. Nobody changed anything in between. The cause is not known. The amp may still have waited for the lost connection.
+
 ### QPlay
 
 **Do not use it.** `SetTracksInfo` accepted 0 of 2 tracks. It can need a key from Tencent, or the request was wrong. A `Play` with the empty queue then made the whole UPnP service of the amp stop. It came back after about 15 s, **with another port**: 49153 in place of 49152. A fixed description URL does not survive this.

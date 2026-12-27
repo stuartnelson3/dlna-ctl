@@ -414,8 +414,13 @@ impl Probe<'_> {
         result.map_err(|_| "the renderer did not play")?;
 
         let mut has_changed = false;
+        let mut last_state = None;
         while play_sent.elapsed() < PATIENCE {
             let state = self.amp.transport_state().await;
+            if last_state.as_ref() != Some(&state) {
+                log(format!("while it starts: {state:?}"));
+                last_state = Some(state.clone());
+            }
             let is_playing = state == Ok(TransportState::Playing);
             has_changed |= state.is_ok() && !is_playing;
             // After a skip, this can still be the old stream. If the port
@@ -434,7 +439,11 @@ impl Probe<'_> {
         if stream.server.was_opened() {
             Err("the renderer opened the stream, but it does not play".into())
         } else {
-            Err("the renderer never opened the stream. Does a firewall block it?".into())
+            Err(
+                "the renderer never opened the stream. Does a firewall block it? \
+                 After a lost connection, wait two minutes and try again"
+                    .into(),
+            )
         }
     }
 

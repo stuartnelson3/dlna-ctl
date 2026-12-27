@@ -152,8 +152,8 @@ cargo run --release -p dlna-ctl-core --example stream_probe -- SERVER RENDERER C
 - [x] **Pause and resume.** The pause of the amp does not work with a joined stream, see `docs/SA2.md`. So a pause sends `Stop`, and a resume starts a new stream at the same place
 - [ ] **Pause of a direct track** for 30 seconds, with `Pause` and `Play` of the amp
 - [x] **Skip:** 4 to 6 s from the command to the sound, with or without `Stop` before `SetAVTransportURI`
-- [ ] **Seek** in a 24-bit/192 kHz track. How long from the command to the sound?
-- [ ] **A lost program:** kill the probe by force. How long does the amp play on?
+- [x] **Seek** in a 24-bit/192 kHz track: 4.1 s, the same as a normal start
+- [x] **A lost program:** the amp plays on for about 15 s after a forced kill
 
 Write the results to `docs/SA2.md`.
 
