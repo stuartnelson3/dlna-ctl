@@ -21,11 +21,22 @@ pub fn devices(
     if let (Some(server), Some(renderer)) = (&server, &renderer) {
         return Ok((server.clone(), renderer.clone()));
     }
-    println!("Searching for devices...");
-    let devices = search(finder)?;
-    let choose = |known: Option<HttpUrl>, kind: Kind| match known {
-        Some(location) => Ok(location),
-        None => choose(&devices, kind, &mut io::stdin().lock(), &mut io::stdout()),
+    let look = || {
+        println!("Searching for devices...");
+        search(finder)
+    };
+    let mut devices = look()?;
+    let mut choose = |known: Option<HttpUrl>, kind: Kind| -> Result<HttpUrl, String> {
+        if let Some(location) = known {
+            return Ok(location);
+        }
+        loop {
+            let answer = ask(&devices, kind, &mut io::stdin().lock(), &mut io::stdout())?;
+            match answer {
+                Answer::Device(location) => return Ok(location),
+                Answer::SearchAgain => devices = look()?,
+            }
+        }
     };
     Ok((choose(server, SERVER)?, choose(renderer, RENDERER)?))
 }
@@ -68,49 +79,51 @@ fn write_devices(devices: &[Device], output: &mut impl Write) -> io::Result<()> 
     Ok(())
 }
 
-fn describe(device: &Device) -> String {
-    let host = device.location.host();
-    format!("{} ({}), {host}", device.name, device.model)
+enum Answer {
+    Device(HttpUrl),
+    SearchAgain,
 }
 
-/// Takes the only device of this kind and says so, or asks.
-fn choose(
+/// Asks also if there is only one device. The right one can be off.
+fn ask(
     devices: &[Device],
     kind: Kind,
     input: &mut impl BufRead,
     output: &mut impl Write,
-) -> Result<HttpUrl, String> {
+) -> Result<Answer, String> {
     let failed = |error: io::Error| error.to_string();
     let name = kind.name;
     let devices: Vec<&Device> = devices.iter().filter(|d| (kind.matches)(d)).collect();
-    match devices.as_slice() {
-        [] => {
-            return Err(format!(
-                "No {name} answered. If there is one, give its location or the network \
-                 interface in the config file."
-            ));
-        }
-        [device] => {
-            writeln!(output, "Found one {name}: {}", describe(device)).map_err(failed)?;
-            return Ok(device.location.clone());
-        }
-        _ => {}
+    if devices.is_empty() {
+        writeln!(
+            output,
+            "\nNo {name} answered. Is it on? The config file can also give its location, \
+             or the network interface."
+        )
+        .map_err(failed)?;
+    } else {
+        writeln!(output, "\nWhich {name}?").map_err(failed)?;
     }
-    writeln!(output, "\nWhich {name}?").map_err(failed)?;
     for (number, device) in (1..).zip(&devices) {
-        writeln!(output, "  {number}  {}", describe(device)).map_err(failed)?;
+        let (title, model, host) = (&device.name, &device.model, device.location.host());
+        writeln!(output, "  {number}  {title} ({model}), {host}").map_err(failed)?;
     }
+    writeln!(output, "  r  Search again").map_err(failed)?;
     loop {
-        write!(output, "Number: ").map_err(failed)?;
+        write!(output, "> ").map_err(failed)?;
         output.flush().map_err(failed)?;
         let mut line = String::new();
         if input.read_line(&mut line).map_err(failed)? == 0 {
             return Err(format!("No {name} was chosen."));
         }
-        let number: Option<usize> = line.trim().parse().ok();
+        let line = line.trim();
+        if line == "r" {
+            return Ok(Answer::SearchAgain);
+        }
+        let number: Option<usize> = line.parse().ok();
         let device = number.and_then(|number| devices.get(number.checked_sub(1)?));
         if let Some(device) = device {
-            return Ok(device.location.clone());
+            return Ok(Answer::Device(device.location.clone()));
         }
     }
 }
@@ -131,18 +144,23 @@ mod tests {
         }
     }
 
+    /// The host of the chosen device, or `again`, and the output.
     fn answer(devices: &[Device], input: &str) -> (Result<String, String>, String) {
         let mut output = Vec::new();
-        let result = choose(devices, RENDERER, &mut input.as_bytes(), &mut output);
-        let result = result.map(|location| location.host().to_string());
+        let result = ask(devices, RENDERER, &mut input.as_bytes(), &mut output);
+        let result = result.map(|answer| match answer {
+            Answer::Device(location) => location.host().to_string(),
+            Answer::SearchAgain => "again".to_string(),
+        });
         (result, String::from_utf8(output).unwrap())
     }
 
     #[test]
-    fn the_only_device_needs_no_question() {
-        let (result, output) = answer(&[device(1, true), device(2, false)], "");
-        assert_eq!(result, Ok("10.0.0.2".to_string()));
-        assert_eq!(output, "Found one amplifier: Device 2 (Model), 10.0.0.2\n");
+    fn the_user_also_chooses_the_only_device() {
+        let devices = [device(1, true), device(2, false)];
+        assert_eq!(answer(&devices, "1\n").0, Ok("10.0.0.2".to_string()));
+        assert_eq!(answer(&devices, "r\n").0, Ok("again".to_string()));
+        assert!(answer(&devices, "\n").0.is_err());
     }
 
     #[test]
@@ -151,13 +169,15 @@ mod tests {
         let (result, output) = answer(&devices, "x\n0\n3\n 2 \n");
         assert_eq!(result, Ok("10.0.0.3".to_string()));
         assert!(output.contains("  2  Device 3 (Model), 10.0.0.3\n"));
-        assert_eq!(output.matches("Number: ").count(), 4);
+        assert_eq!(output.matches("> ").count(), 4);
         assert!(answer(&devices, "").0.is_err());
     }
 
     #[test]
-    fn no_device_is_an_error() {
-        assert!(answer(&[device(1, true)], "1\n").0.is_err());
+    fn a_missing_device_can_come_later() {
+        let (result, output) = answer(&[device(1, true)], "1\nr\n");
+        assert_eq!(result, Ok("again".to_string()));
+        assert!(output.contains("No amplifier answered."));
     }
 
     #[test]

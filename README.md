@@ -56,8 +56,8 @@ No IPv6.
 ## Use
 
 Run `dlna-ctl`. It searches the network for a few seconds, and asks which
-media server and amplifier to use. If there is only one, it says so and
-takes that one.
+media server and amplifier to use. If yours is not in the list, turn it on
+and press `r` to search again.
 
 To skip the search, put the addresses into
 `~/.config/dlna-ctl/config.toml`. `dlna-ctl --discover` prints them in the
