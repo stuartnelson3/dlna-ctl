@@ -201,6 +201,7 @@ Write the results to `docs/SA2.md`.
 - [ ] The current track: title, artist, album and length, with a progress bar. If the length is not known, show the position and no bar
 - [ ] Source format as `source: FLAC 24-bit / 192 kHz, 5204 kbps`, with only the known parts. No text calls it the output format
 - [ ] Decide the visual design before the code
+- [ ] Review desktop media controls. See "MPRIS" under "Later"
 - [ ] In words: whether the next track follows without a gap, and if not, why
 - [ ] Key bindings
 - [ ] Restore the terminal on exit, error and panic
@@ -227,5 +228,11 @@ Write the results to `docs/SA2.md`.
 Not part of any milestone. Decide on each one before work starts.
 
 - **MP3 and AAC without a gap.** This needs a decoder, to remove the silence at the ends of each track.
+- **MPRIS: desktop media controls on Linux.** MPRIS is a D-Bus interface through which a player tells the desktop what plays, and gets commands back. Media widgets, media keys and `playerctl` use it. Review the options before work on a frontend starts. Points to decide:
+  - **Where it goes.** It is one more frontend of the controller: it reads the snapshot and sends commands. So it needs nothing in the core, and each frontend can use it. Only Linux has it.
+  - **Dependency.** It needs a D-Bus crate, such as `zbus`. That is not in section 7 of the brief.
+  - **Volume.** MPRIS lets a program set any volume at once. The amp drives speakers directly, so do not accept that.
+  - **Access.** Every program of the same user can then read what plays and control it. Add this to the threat model.
+  - **Artwork.** A media widget wants the URL of an image. Cover art is on the "Not in v1" list, but the server may give a URL to pass on.
 - **Album art as ASCII art.** An idea in the brief. Cover art is on the "Not in v1" list.
 - **Add a whole artist to the queue.** An artist contains albums and no tracks, so "add container" finds nothing there. This needs a walk through the levels below, with a limit on depth and size, and a question before a very large add. Until then, the program says that the container has no tracks of its own.
