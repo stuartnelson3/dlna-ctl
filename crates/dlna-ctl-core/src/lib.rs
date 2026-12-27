@@ -4,3 +4,5 @@
 //! `docs/DESIGN.md`.
 
 #![forbid(unsafe_code)]
+
+pub mod pacing;

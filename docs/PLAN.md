@@ -133,7 +133,7 @@ Each step is at least one commit with its tests.
 - [x] **FLAC joiner.** One header, new sample numbers, new checksums. Test: the audio data of each frame does not change. By hand: compare the samples of real tracks with a decoder
 - [x] **Audio from the media server.** Read a track in pieces, with a limit on the wait and not on the total. Continue with `Range` after a lost connection
 - [x] **Stream server.** The rules in "Listening port". Tests: wrong address, wrong path, wrong method, slow request, third connection, two requests for one stream, closed port after the end
-- [ ] **How far ahead to send.** The limit as a pure function. Test: it does not move on pause
+- [x] **How far ahead to send.** The limit as a pure function. Test: it does not move on pause
 - [ ] **`examples/stream_probe.rs`.** It plays a container as one stream. Like the first probe, it makes no sound without `--play`, and always sends `Stop` at the end
 - [ ] Remove what the stream replaces: `gapless_probe.rs`, `set_next_uri`, `clear_next_uri`, `media_info` and the metadata levels
 

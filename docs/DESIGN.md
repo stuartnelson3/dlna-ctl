@@ -73,7 +73,7 @@ The SA2 takes audio as fast as it can: 53 seconds of it in 7 seconds. All of tha
 limit = last reported position + time since that report, if the amp plays + 15 s
 ```
 
-This estimate controls only the amount of audio. It never moves the queue, and the snapshot does not show it. While the amp is on pause, the limit does not move.
+This is `send_limit` in `dlna-ctl-core`. The estimate controls only the amount of audio. It never moves the queue, and the snapshot does not show it. While the amp is on pause, the limit does not move.
 
 ### When to choose the next track
 
