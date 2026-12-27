@@ -47,8 +47,8 @@ Each step is at least one commit with its tests.
 - [x] **Display text.** The function that removes control characters. Test it with `&#27;`
 - [x] **Device description.** Name, services, control URLs. Test with and without `URLBase`
 - [x] **Discovery.** `M-SEARCH`, reply parser, 64-device limit, choice of interface
-- [ ] **ContentDirectory `Browse`.** One page. DIDL containers and items, with IDs kept byte for byte. Tests: DIDL escaped twice, a title with `&`, `<` and quotes, an unplayable URL
-- [ ] **Resource attributes.** `duration`, `sampleFrequency` and `bitsPerSample` as optional values. Tests: 24-bit/192 kHz, MP3 without a bit depth, no attributes, zero, text, a number too large for the type
+- [x] **ContentDirectory `Browse`.** One page. DIDL containers and items, with IDs kept byte for byte. Tests: DIDL escaped twice, a title with `&`, `<` and quotes, an unplayable URL
+- [x] **Resource attributes.** `duration`, `sampleFrequency` and `bitsPerSample` as optional values. Tests: 24-bit/192 kHz, MP3 without a bit depth, no attributes, zero, text, a number too large for the type
 - [ ] **DIDL builder** for the metadata that goes to the amp. `protocolInfo` stays unchanged
 - [ ] **AVTransport.** `SetAVTransportURI`, `SetNextAVTransportURI`, `Play`, `Stop`, `Seek`, `GetTransportInfo`, `GetPositionInfo`, `GetMediaInfo` (the source of `NextURI`)
 - [ ] **ConnectionManager.** `GetProtocolInfo` only

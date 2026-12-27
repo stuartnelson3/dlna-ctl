@@ -6,8 +6,8 @@
 //! `read_text` and `resolve_reference` come from `src/core/soap.rs` in
 //! dlna-rs (MIT OR Apache-2.0), by the same author.
 
-use quick_xml::Reader;
 use quick_xml::events::{BytesRef, BytesStart, Event};
+use quick_xml::{Reader, XmlVersion};
 
 /// Why a document was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +51,11 @@ impl<'a> XmlReader<'a> {
         }
     }
 
+    /// Passes over the element whose start tag was just read.
+    pub(crate) fn skip_element(&mut self) -> Result<(), XmlError> {
+        self.read_text().map(drop)
+    }
+
     /// Reads the text of the element whose start tag was just read, up to its
     /// end tag. The text of an element inside it is not included.
     ///
@@ -83,6 +88,23 @@ impl<'a> XmlReader<'a> {
 /// The name of an element without its prefix. A device can choose any prefix.
 pub(crate) fn local_name(element: &BytesStart<'_>) -> String {
     String::from_utf8_lossy(element.local_name().as_ref()).into_owned()
+}
+
+/// The value of an attribute, with its references resolved. `name` includes the
+/// prefix, if there is one.
+pub(crate) fn attribute(element: &BytesStart<'_>, name: &str) -> Result<Option<String>, XmlError> {
+    // The checks compare each attribute with all others. In a large hostile
+    // element, that takes minutes. Without them, the first of two wins.
+    for attribute in element.attributes().with_checks(false) {
+        let attribute = attribute.map_err(|_| XmlError::Malformed)?;
+        if attribute.key.as_ref() == name.as_bytes() {
+            return attribute
+                .normalized_value(XmlVersion::Implicit1_0)
+                .map(|value| Some(value.into_owned()))
+                .map_err(|_| XmlError::Malformed);
+        }
+    }
+    Ok(None)
 }
 
 fn resolve_reference(reference: &BytesRef<'_>) -> Result<char, XmlError> {
@@ -150,6 +172,40 @@ mod tests {
     #[test]
     fn an_element_inside_does_not_end_the_text() {
         assert_eq!(text_of("<t>a<t>b<x/>&amp;</t>c</t>").unwrap(), "ac");
+    }
+
+    /// Reads an attribute of the first element.
+    fn attribute_of(document: &str, name: &str) -> Result<Option<String>, XmlError> {
+        match XmlReader::new(document).next()? {
+            Event::Start(element) => attribute(&element, name),
+            other => panic!("not an element: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_attribute_is_read_with_its_references_resolved() {
+        let element = r#"<a id=" x&amp;&#233;&lt;$ " x:id="other" empty='' id="second"/>"#;
+        assert_eq!(attribute_of(element, "id"), Ok(Some(" x&é<$ ".into())));
+        assert_eq!(attribute_of(element, "empty"), Ok(Some(String::new())));
+        assert_eq!(attribute_of(element, "none"), Ok(None));
+    }
+
+    #[test]
+    fn a_bad_attribute_is_an_error() {
+        for element in ["<a id=x/>", "<a id/>", r#"<a id="&unknown;"/>"#] {
+            assert_eq!(attribute_of(element, "id"), Err(XmlError::Malformed));
+        }
+    }
+
+    #[test]
+    fn many_attributes_do_not_take_long() {
+        // As many as fit in one Browse page. A comparison of each pair would
+        // be 10^11 steps.
+        let many: String = (0..400_000).map(|n| format!(r#"a{n}="" "#)).collect();
+        let started = std::time::Instant::now();
+        let last = attribute_of(&format!("<a {many} id=\"x\"/>"), "id");
+        assert_eq!(last, Ok(Some("x".into())));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
 
     #[test]

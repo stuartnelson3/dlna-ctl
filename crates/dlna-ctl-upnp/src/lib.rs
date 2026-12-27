@@ -8,9 +8,15 @@
 #![warn(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
 pub mod address;
+pub mod content_directory;
 pub mod description;
+pub mod didl;
 pub mod discovery;
 pub mod http;
+pub mod service;
 pub mod soap;
+#[cfg(test)]
+mod test_support;
 pub mod text;
+mod time;
 pub mod xml;

@@ -25,14 +25,14 @@ The config file and the command line are trusted. The person who runs the progra
 |---|---|---|---|
 | Remote connection to this program | No TCP listener. The only bound socket is the temporary UDP socket for discovery | M1 | done: `discovery.rs` closes it after each search. Check with `ss` in M5 |
 | A device sends us to another host | See "Address policy" | M1 | done: tests in `address.rs`, `description.rs` and `discovery.rs`, redirect test in `http.rs`. No code reads names or proxy settings |
-| Hostile track URL passed to the amp | The URL must be `http` and on the media server's host. Otherwise the item is shown as unplayable | M1 | planned |
+| Hostile track URL passed to the amp | The URL must be `http` and on the media server's host. Otherwise the item is shown as unplayable | M1 | done: tests in `didl.rs` |
 | Oversized or slow replies | See "Limits" | M1 | done: tests in `http.rs` and `discovery.rs` |
 | Endless container | See "Limits". Stop at an empty page, whatever `TotalMatches` says | M2 | planned |
-| XML attacks | Reject any `DOCTYPE`. Resolve only the five predefined entities and character references. No recursion on nesting depth | M1 | done: tests in `xml.rs` |
-| Terminal escape codes | See "Display text" | M1 | done: tests in `text.rs`. Each parser that uses it: planned |
+| XML attacks | Reject any `DOCTYPE`. Resolve only the five predefined entities and character references. No recursion on nesting depth. No comparison of each attribute with all others | M1 | done: tests in `xml.rs` |
+| Terminal escape codes | See "Display text" | M1 | done: tests in `text.rs`, `soap.rs`, `description.rs` and `didl.rs`. `Sink`: planned |
 | SOAP or DIDL injection | One builder function escapes every value. No hand-made XML anywhere else. Never forward the server's DIDL to the amp | M1 | SOAP done: tests in `soap.rs`. DIDL: planned |
 | Panic on bad input | Parsers return `Result`. No `unwrap`, `expect` or unchecked indexing on network data. Clippy enforces this in `dlna-ctl-upnp` | M1 | lint done, parsers planned |
-| Bad numbers | Checked parsing for position, duration, volume, counts and source format. No arithmetic that can overflow | M1 | planned |
+| Bad numbers | Checked parsing for position, duration, volume, counts and source format. No arithmetic that can overflow | M1 | done for DIDL and times: tests in `didl.rs` and `time.rs`. Position and volume: planned |
 | Volume change that nobody asked for | See "Volume" | M3 | planned |
 | Another device takes the place of a pinned one | If a pinned device does not answer, show an error. Never fall back to discovery | M3 | planned |
 | Private data in logs | Log only to `--log-file`. Log titles and addresses only at debug level. Remove control characters from logged text | M4 | planned |
