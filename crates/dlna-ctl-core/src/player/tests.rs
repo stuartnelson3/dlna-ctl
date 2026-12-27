@@ -862,6 +862,32 @@ fn a_stream_that_never_says_stopped_ends_the_queue() {
 }
 
 #[test]
+fn the_last_position_can_be_some_seconds_before_the_end() {
+    // From a real run on the SA2. It left `PLAYING` 3.6 s before the end, and
+    // the position is in whole seconds.
+    let mut sim = Sim::joined(vec![flac("a"), mp3("b")]);
+    assert_eq!(sim.sent(200), None);
+    sim.hears(Playing, 196);
+    let last = sim.now;
+    let mut wrong_position = 197;
+    while changes(&sim.hears(Transitioning, wrong_position)) != ["Stop"] {
+        assert!(sim.now - last < seconds(8), "the end was not noticed");
+        wrong_position -= 1;
+    }
+    // The last sound must not be cut off.
+    assert!(sim.now - last >= seconds(4));
+
+    // The same with a direct track, which ends with `STOPPED`.
+    let mut sim = Sim::direct(vec![mp3("a"), mp3("b")]);
+    sim.hears(Playing, 196);
+    sim.hears(Transitioning, 0);
+    while changes(&sim.hears(Stopped, 0)) != ["SetUri"] {
+        assert!(sim.now - last < seconds(300), "the end was not noticed");
+    }
+    assert_eq!(sim.cursor(), Cursor::At(1));
+}
+
+#[test]
 fn a_last_track_that_no_poll_saw_does_not_play_again() {
     // The second track is too short for the time between two polls. Or the amp
     // never gives a position.

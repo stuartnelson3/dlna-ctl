@@ -92,7 +92,8 @@ Four runs with `stream_probe`, the code of this project. It sends 15 s ahead, cl
 
 - **The amp keeps its connection after the port closes.** It played 19 more minutes over it.
 - **A long stream does not end with `STOPPED`.** In runs 4 and 6, the state was `TRANSITIONING` at the end of the sound and `PAUSED_PLAYBACK` 12 s later. Nobody paused the amp. Run 5 was short and ended with `STOPPED`. The limit between the two is not known.
-- **`TRANSITIONING` comes 1 to 2 s before the last sound should be over.** This is a calculation from the start and the length. Nobody listened for it.
+- **`TRANSITIONING` comes 1 to 4 s before the last sound should be over.** This is a calculation from the start and the length. Nobody listened for it. In one run, the last `PLAYING` had a position 3.9 s before the end.
+- **During this `TRANSITIONING`, the position counts backwards**, one second for each second. It means nothing.
 - **The position is wrong after that.** In run 5 it went to zero. In runs 4 and 6 it went back to where the sound was when the server closed the connection.
 
 Not tested: a stream longer than 20 minutes, and a stream that the network slows down.
@@ -141,6 +142,15 @@ Play-Fi plays the same files without a gap. During that, the server showed this:
 - So the phone sends the audio to the amp with the protocol of Play-Fi. It does not use `SetNextAVTransportURI`.
 - The amp reports `STOPPED` for the whole time, also when Play-Fi is on pause. **A UPnP controller cannot see that Play-Fi uses the amp.**
 - `TrackURI` was `qplay://12345`, but the QPlay queue was empty afterwards. The same value was there again later, when nothing played. So it does not show who uses the amp.
+
+### The complete player
+
+The headless example and the terminal program played these on 2026-12-27. The checks are the log and what the amp reported. Nobody listened.
+
+- **Ten starts within four seconds**, from quick skips. Each one before the last ended without harm. The amp played 7 s after the last key press.
+- **Eight tracks in one stream, 12:40 in total.** The amp played without an interruption. The player sent nothing to it at the changes.
+- **Play, skip, seek, pause for 6 s, resume and quit.** Each new stream started after 4.5 to 8 s, at the right place. The amp confirmed the `Stop` at the quit in 20 ms.
+- **The computer changed its Wi-Fi access point while music played.** The amp did not answer for some time, then it reported `STOPPED`. After that it worked as before.
 
 ### Other facts
 

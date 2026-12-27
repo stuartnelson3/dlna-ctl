@@ -241,7 +241,7 @@ In the other phases:
 | Constant | Value | Reason |
 |---|---|---|
 | Send ahead | 15 s | The SA2 played well with about 14 s |
-| Near the end | 3 s | Allows for two slow polls. The SA2 stops its report about 1 s before the end |
+| Near the end | 7 s | The SA2 leaves `PLAYING` up to 3.6 s before the end. The rest is for a position in whole seconds, and for two slow polls |
 | Settle time | 3 s | How long the amp may report an old state |
 | Start limit | 20 s | Longest wait for the first `PLAYING`. The SA2 needed 3.8 to 9.5 s |
 
@@ -362,7 +362,7 @@ Each of these is a choice. Correct it here if it is wrong.
 - **At the end of a stream, every track of it played.** No poll sees a last track that is shorter than the time between two polls.
 - **An amp needs a moment to start.** If the first poll after `Play` already says `PLAYING`, this can be the music before ours. `step` believes it after 3 s.
 - **A direct track with no known length:** `step` cannot tell an ended track from a stopped one, so it treats the stop as a user stop. The queue halts there. The brief forbids a guess.
-- **Someone stops the amp in the last 3 s of a stream:** `step` starts the next one.
+- **Someone stops the amp with another remote in the last 7 s of a stream:** `step` starts the next one.
 - **Previous** always goes to the previous track. On the first track, it restarts that track.
 - **Play after the queue ended** starts the first track that did not play yet. If there is none, it starts the queue again.
 - **Add to an empty queue** does not start playback.

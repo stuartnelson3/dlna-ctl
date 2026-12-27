@@ -12,8 +12,9 @@ use crate::pacing::Progress;
 use crate::queue::{Entry, EntryId};
 
 /// How close to the end the last position must be, for the end of the stream
-/// to be the reason why the amp does not play. It allows for two slow polls.
-const NEAR_END: Duration = Duration::from_secs(3);
+/// to be the reason why the amp does not play. The SA2 leaves `PLAYING` up to
+/// 3.6 s before the end. The rest is for whole seconds and for a slow poll.
+const NEAR_END: Duration = Duration::from_secs(7);
 
 /// The SA2 leaves `PLAYING` before the last sound. This is the extra time that
 /// the last sound gets.
@@ -278,8 +279,9 @@ mod tests {
             (at(59, 100), Stopped, 102, true),
             (at(59, 100), Playing, 200, false),
             // Someone stopped it before the end.
-            (at(56, 100), Stopped, 200, false),
-            (at(57, 100), Stopped, 104, true),
+            (at(52, 100), Stopped, 200, false),
+            (at(53, 100), Stopped, 107, false),
+            (at(53, 100), Stopped, 108, true),
             // The amp played past the length that we know.
             (at(61, 100), Stopped, 101, true),
         ] {
