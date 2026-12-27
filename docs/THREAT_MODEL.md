@@ -24,7 +24,7 @@ The config file and the command line are trusted. The person who runs the progra
 | Threat | Control | Milestone | Status |
 |---|---|---|---|
 | Remote connection to this program | One TCP port, and only while a joined stream plays. See "Listening port". The only other bound socket is the temporary UDP socket for discovery | M2 | UDP done: `discovery.rs` closes it after each search. TCP: planned. There is no listener yet. Check with `ss` in M5 |
-| Hostile audio file | See "Audio data" | M2 | partly done: tests of the frame reader in `flac.rs`. Joiner and fuzz target: planned |
+| Hostile audio file | See "Audio data" | M2 | partly done: tests in `flac.rs` and `flac_joiner.rs`. Fuzz target: planned |
 | A device sends us to another host | See "Address policy" | M1 | done: tests in `address.rs`, `description.rs` and `discovery.rs`, redirect test in `http.rs`. No code reads names or proxy settings |
 | Hostile track URL, used by the amp or by this program | The URL must be `http` and on the media server's host. Otherwise the item is shown as unplayable | M1 | done: tests in `didl.rs` |
 | Oversized or slow replies | See "Limits" | M1 | done: tests in `http.rs` and `discovery.rs` |

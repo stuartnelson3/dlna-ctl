@@ -15,11 +15,14 @@ pub mod description;
 pub mod didl;
 pub mod discovery;
 pub mod flac;
+pub mod flac_joiner;
 pub mod http;
 pub mod metadata;
 pub mod service;
 pub mod soap;
 pub mod source_format;
+#[cfg(test)]
+mod test_flac;
 #[cfg(test)]
 mod test_support;
 pub mod text;

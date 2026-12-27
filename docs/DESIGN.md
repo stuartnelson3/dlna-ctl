@@ -45,6 +45,7 @@ An experiment proved this on two real tracks. Two decoders gave exactly the samp
 Cases that need a test:
 
 - A frame number that needs more bytes than before
+- A last frame with fewer than 16 samples. FLAC allows it only at the end of a stream. The joiner keeps it, because a decoder would be needed to change it. The `flac` program and `ffmpeg` both play it correctly in the middle
 - A file that already has variable block sizes
 - Audio data that looks like a frame header
 - Data after the last frame, such as an old tag or zeros: drop it

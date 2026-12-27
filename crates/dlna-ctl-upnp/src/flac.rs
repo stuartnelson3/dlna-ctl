@@ -9,9 +9,9 @@ use std::time::Duration;
 
 use bytes::{Buf, Bytes, BytesMut};
 
-const MARKER: &[u8] = b"fLaC";
-const STREAM_INFO: u8 = 0;
-const STREAM_INFO_LENGTH: usize = 34;
+pub(crate) const MARKER: &[u8] = b"fLaC";
+pub(crate) const STREAM_INFO: u8 = 0;
+pub(crate) const STREAM_INFO_LENGTH: usize = 34;
 
 /// The longest frame header: 4 fixed bytes, a number of up to 7, a block size
 /// and a sample rate of up to 2 each, and a checksum.
@@ -41,13 +41,52 @@ impl StreamFormat {
     }
 }
 
-/// One frame, with a correct checksum.
+/// One frame, with a correct checksum. Only [`FrameReader`] makes one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frame {
+    bytes: Bytes,
+    header: FrameHeader,
+}
+
+impl Frame {
+    /// `None` if there is nothing between the header and the checksum.
+    fn new(bytes: Bytes, header: FrameHeader) -> Option<Self> {
+        let frame = Self { bytes, header };
+        (!frame.audio().is_empty()).then_some(frame)
+    }
+
     /// The frame as it is in the file.
-    pub bytes: Bytes,
+    pub fn bytes(&self) -> &Bytes {
+        &self.bytes
+    }
+
     /// How many samples it has for each channel.
-    pub samples: u32,
+    pub fn samples(&self) -> u32 {
+        self.header.samples
+    }
+
+    pub fn format(&self) -> StreamFormat {
+        self.header.format
+    }
+
+    /// The two bytes of the header that say how the audio is stored.
+    pub(crate) fn layout(&self) -> &[u8] {
+        self.bytes.get(2..4).unwrap_or_default()
+    }
+
+    /// The part of the header between the number and the checksum.
+    pub(crate) fn sizes(&self) -> &[u8] {
+        let end = self.header.length - 1;
+        self.bytes
+            .get(self.header.number_end..end)
+            .unwrap_or_default()
+    }
+
+    /// Everything between the header and the checksum.
+    pub(crate) fn audio(&self) -> &[u8] {
+        let end = self.bytes.len().saturating_sub(2);
+        self.bytes.get(self.header.length..end).unwrap_or_default()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -246,10 +285,9 @@ impl FrameReader {
         };
         self.searched = 0;
         self.checksum = 0;
-        Ok(Some(Frame {
-            bytes: self.buffer.split_to(length).freeze(),
-            samples: header.samples,
-        }))
+        let bytes = self.buffer.split_to(length).freeze();
+        let frame = Frame::new(bytes, header).ok_or(FlacError::Malformed)?;
+        Ok(Some(frame))
     }
 
     /// Finds the length of the frame at the start of the buffer. `None` means
@@ -348,9 +386,12 @@ fn read_stream_info(block: &[u8]) -> Option<StreamFormat> {
     (format.sample_rate > 0 && format.bits_per_sample >= 4).then_some(format)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct FrameHeader {
     /// In bytes, with the checksum.
     length: usize,
+    /// Where the number of the frame ends.
+    number_end: usize,
     samples: u32,
     format: StreamFormat,
 }
@@ -418,6 +459,7 @@ impl FrameHeader {
         }
         Some(Self {
             length: without_checksum + 1,
+            number_end: 4 + number_length,
             samples,
             format: StreamFormat {
                 sample_rate,
@@ -495,14 +537,14 @@ const fn crc_table(polynomial: u16) -> [u16; 256] {
     table
 }
 
-fn crc8(bytes: &[u8]) -> u8 {
+pub(crate) fn crc8(bytes: &[u8]) -> u8 {
     bytes.iter().fold(0, |checksum, byte| {
         let index = usize::from(checksum ^ byte);
         CRC8.get(index).copied().unwrap_or_default()
     })
 }
 
-fn crc16(checksum: u16, bytes: &[u8]) -> u16 {
+pub(crate) fn crc16(checksum: u16, bytes: &[u8]) -> u16 {
     bytes.iter().fold(checksum, |checksum, byte| {
         let [high, low] = checksum.to_be_bytes();
         let value = CRC16.get(usize::from(high ^ byte)).copied();
@@ -513,56 +555,7 @@ fn crc16(checksum: u16, bytes: &[u8]) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const CD: StreamFormat = StreamFormat {
-        sample_rate: 44_100,
-        channels: 2,
-        bits_per_sample: 16,
-    };
-
-    /// A frame with 16-bit stereo samples and no compression. `number` is
-    /// already in its coded form.
-    fn frame_with(sync: u8, sizes: u8, layout: u8, number: &[u8], audio: &[u8]) -> Vec<u8> {
-        assert_eq!(audio.len() % 4, 0);
-        let mut bytes = vec![0xff, sync, 0x70 | sizes, layout];
-        bytes.extend(number);
-        bytes.extend((audio.len() as u16 / 4 - 1).to_be_bytes());
-        bytes.push(crc8(&bytes));
-        for channel in audio.chunks(audio.len() / 2) {
-            bytes.push(0b0000_0010); // "not compressed"
-            bytes.extend(channel);
-        }
-        bytes.extend(crc16(0, &bytes).to_be_bytes());
-        bytes
-    }
-
-    fn frame(number: u8, audio: &[u8]) -> Vec<u8> {
-        frame_with(0xf8, 9, 0x18, &[number], audio)
-    }
-
-    fn metadata(kind: u8, content: &[u8]) -> Vec<u8> {
-        let mut bytes = (content.len() as u32).to_be_bytes().to_vec();
-        bytes[0] = kind;
-        bytes.extend(content);
-        bytes
-    }
-
-    fn stream_info(format: StreamFormat) -> Vec<u8> {
-        let mut content = vec![0; STREAM_INFO_LENGTH];
-        let bits = format.sample_rate << 12
-            | u32::from(format.channels - 1) << 9
-            | u32::from(format.bits_per_sample - 1) << 4;
-        content[10..14].copy_from_slice(&bits.to_be_bytes());
-        content
-    }
-
-    fn file(frames: &[Vec<u8>]) -> Vec<u8> {
-        let mut bytes = MARKER.to_vec();
-        bytes.extend(metadata(STREAM_INFO, &stream_info(CD)));
-        bytes.extend(metadata(0x84, b"some tags"));
-        bytes.extend(frames.concat());
-        bytes
-    }
+    use crate::test_flac::{CD, file, frame, frame_with, metadata, stream_info};
 
     /// Reads a file in pieces of one size.
     fn read(bytes: &[u8], piece: usize) -> (Vec<Vec<u8>>, Result<(), FlacError>) {
@@ -576,7 +569,7 @@ mod tests {
             }
             loop {
                 match reader.next_frame() {
-                    Ok(Some(frame)) => frames.push(frame.bytes.to_vec()),
+                    Ok(Some(frame)) => frames.push(frame.bytes().to_vec()),
                     Ok(None) => break,
                     Err(error) => {
                         assert_eq!(reader.next_frame(), Ok(None));
@@ -619,7 +612,7 @@ mod tests {
         assert_eq!(reader.format(), None);
         reader.push(&file(&three_frames()));
         let frame = reader.next_frame().unwrap().unwrap();
-        assert_eq!(frame.samples, 16);
+        assert_eq!(frame.samples(), 16);
         assert_eq!(reader.format(), Some(CD));
 
         let hi_res = StreamFormat {
@@ -721,6 +714,15 @@ mod tests {
             let frames = vec![frame(0, &audio), frame(1, &[9; 8])];
             assert_eq!(read_whole(&file(&frames)), (frames, Ok(())));
         }
+    }
+
+    #[test]
+    fn a_frame_without_audio_is_refused() {
+        // The header, and then the checksum of the header at once.
+        let mut empty = frame(0, &[0; 8])[..8].to_vec();
+        empty.extend(crc16(0, &empty).to_be_bytes());
+        let bytes = file(&[empty, frame(1, &[9; 8])]);
+        assert_eq!(read_whole(&bytes), (Vec::new(), Err(FlacError::Malformed)));
     }
 
     #[test]
