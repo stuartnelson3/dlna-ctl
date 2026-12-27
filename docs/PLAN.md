@@ -145,7 +145,7 @@ Each step is at least one commit with its tests.
 cargo run --release -p dlna-ctl-core --example stream_probe -- SERVER RENDERER CONTAINER
 ```
 
-- [ ] **A whole album** at 16-bit/44.1 kHz, without a gap or a dropout
+- [x] **A whole album** at 16-bit/44.1 kHz, without a gap or a dropout. Done with ten tracks, 19:28
 - [ ] **A very short frame between two tracks.** The last frame of a track can have fewer than 16 samples. FLAC allows that only at the end of a stream. Two decoders accept it in the middle. Does the amp?
 - [ ] **Two 24-bit/192 kHz tracks** in one stream. This has about six times the data
 - [ ] **Pause** for 30 seconds, and for 10 minutes, then resume

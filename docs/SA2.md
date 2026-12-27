@@ -80,18 +80,20 @@ Three runs with two tracks that run into each other. A person listened, and hear
 - It accepts FLAC frames with a variable block size, and a FLAC header with no length and no MD5 value.
 - A seek in run 1 worked. The amp asked for the rest of the file with a `Range` header, and played again after 5 s. Nobody checked that it was the exact position.
 
-Two runs with `stream_probe`, the code of this project. It sends 15 s ahead, closes its port when the amp plays, and answers with HTTP 1.0.
+Three runs with `stream_probe`, the code of this project. It sends 15 s ahead, closes its port when the amp plays, and answers with HTTP 1.0.
 
 | Run | Tracks | From `Play` to `PLAYING` | Result |
 |---|---|---|---|
 | 4 | Three, 6:22 in total | 4.9 s | A person heard both changes, and no gap. At the end, `PAUSED_PLAYBACK` and not `STOPPED` |
 | 5 | The last of these three, 0:33 | 7.8 s | `STOPPED` 1.8 s after the end |
+| 6 | Ten, 19:28 in total. The music runs on between most of them | 4.1 s | A person heard no gap. No interruption. At the end, `PAUSED_PLAYBACK` again |
 
-- **The amp keeps its connection after the port closes.** It played six more minutes over it.
-- **At the end, the position goes back to zero while the state is still `TRANSITIONING`.** `STOPPED` comes after that.
-- **The end of run 4 has no explanation yet.** The amp reported `TRANSITIONING` when the sound should end, and `PAUSED_PLAYBACK` 12 s later. Its position was then 6:10. That is about where the sound was when the server closed the connection. Run 5 had the same reply and the same closed port, so these alone are not the cause. Nobody paused the amp. The length of the stream is the next thing to test.
+- **The amp keeps its connection after the port closes.** It played 19 more minutes over it.
+- **A long stream does not end with `STOPPED`.** In runs 4 and 6, the state was `TRANSITIONING` at the end of the sound and `PAUSED_PLAYBACK` 12 s later. Nobody paused the amp. Run 5 was short and ended with `STOPPED`. The limit between the two is not known.
+- **`TRANSITIONING` comes 1 to 2 s before the last sound should be over.** This is a calculation from the start and the length. Nobody listened for it.
+- **The position is wrong after that.** In run 5 it went to zero. In runs 4 and 6 it went back to where the sound was when the server closed the connection.
 
-Not tested: 24-bit/192 kHz, a whole album, a pause, and a stream that the network slows down.
+Not tested: 24-bit/192 kHz, a stream longer than 20 minutes, a pause, and a stream that the network slows down.
 
 ### QPlay
 

@@ -44,6 +44,11 @@ SERVER and RENDERER are description URLs. CONTAINER is the ID of an album.
 const PATIENCE: Duration = Duration::from_secs(20);
 /// How long the renderer can report the state from before a command.
 const SETTLE: Duration = Duration::from_secs(3);
+/// How close to its end a stream must be for a change of the state to mean that
+/// it is over.
+const NEAR_END: Duration = Duration::from_secs(3);
+/// How long to wait after the last sound should be over.
+const END_MARGIN: Duration = Duration::from_secs(1);
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
 /// How often to look if more audio can go out.
 const SEND_INTERVAL: Duration = Duration::from_millis(50);
@@ -160,6 +165,15 @@ fn segment_at(segments: &[Segment], position: Duration) -> Option<usize> {
         .rposition(|segment| segment.start <= position)
 }
 
+/// Whether a stream of this length is over. After a long stream, the SA2 does
+/// not report `STOPPED`. It also leaves `PLAYING` before the last sound, so
+/// this waits until all of the audio had time to play.
+fn is_over(length: Duration, last: Progress, state: TransportState, now: Duration) -> bool {
+    let left = length.saturating_sub(last.position);
+    let since = now.saturating_sub(last.at);
+    state != TransportState::Playing && left <= NEAR_END && since >= left + END_MARGIN
+}
+
 /// What the part that sends and the part that watches tell each other. Both
 /// run in one task, and neither keeps a borrow while it waits.
 struct Stream {
@@ -169,6 +183,8 @@ struct Stream {
     segments: RefCell<Vec<Segment>>,
     /// The length of the audio that was sent.
     sent: Cell<Duration>,
+    /// Whether that is the whole stream.
+    is_complete: Cell<bool>,
 }
 
 impl Stream {
@@ -185,6 +201,7 @@ impl Stream {
             log(format!("sent all of {}", track.item.title));
             start_at = Duration::ZERO;
         }
+        self.is_complete.set(true);
         self.server.end();
     }
 
@@ -309,6 +326,7 @@ impl Probe<'_> {
             progress: Cell::new(None),
             segments: RefCell::default(),
             sent: Cell::default(),
+            is_complete: Cell::default(),
         })
     }
 
@@ -398,6 +416,21 @@ impl Probe<'_> {
                 ));
                 last_state = Some(state);
             }
+            let info = match self.amp.position_info().await {
+                Ok(info) => info,
+                Err(error) => {
+                    log(format!("GetPositionInfo failed: {error:?}"));
+                    continue;
+                }
+            };
+            // This comes first, so that no `Stop` reaches the music of another app.
+            if let Some(uri) = &info.track_uri
+                && uri != stream.server.url().as_str()
+            {
+                // Debug output escapes control characters.
+                log(format!("another app uses the renderer: {uri:?}"));
+                return Err(ProbeError::TakenOver);
+            }
             if state == TransportState::Stopped {
                 log(format!(
                     "stopped. Last position {}, sent {}",
@@ -406,22 +439,16 @@ impl Probe<'_> {
                 ));
                 return Ok(End::Stopped);
             }
-            let info = match self.amp.position_info().await {
-                Ok(info) => info,
-                Err(error) => {
-                    log(format!("GetPositionInfo failed: {error:?}"));
-                    continue;
-                }
-            };
-            if let Some(uri) = &info.track_uri
-                && uri != stream.server.url().as_str()
+            if stream.is_complete.get()
+                && let Some(last) = stream.progress.get()
+                && is_over(sent, last, state, stream.clock.elapsed())
             {
-                // Debug output escapes control characters.
-                log(format!("another app uses the renderer: {uri:?}"));
-                return Err(ProbeError::TakenOver);
+                log(format!("the stream is over. The state is {state:?}"));
+                return Ok(End::Stopped);
             }
-            // The SA2 goes back to zero just before it reports `STOPPED`.
-            if state == TransportState::Transitioning {
+            // The SA2 changes the position at the end of a stream, before it
+            // reports the end.
+            if state != TransportState::Playing {
                 continue;
             }
             let Some(position) = info.position else {
@@ -714,6 +741,27 @@ mod tests {
             assert_eq!(found, Some(expected), "{seconds}");
         }
         assert_eq!(segment_at(&[], Duration::ZERO), None);
+    }
+
+    #[test]
+    fn a_stream_is_over_when_its_audio_had_time_to_play() {
+        let seconds = Duration::from_secs;
+        let last = Progress {
+            position: seconds(98),
+            at: seconds(200),
+            is_playing: true,
+        };
+        let over = |state, now| is_over(seconds(100), last, state, seconds(now));
+        for state in [TransportState::Transitioning, TransportState::Paused] {
+            assert!(!over(state, 200));
+            // The last sound can still play.
+            assert!(!over(state, 202));
+            assert!(over(state, 203));
+        }
+        assert!(!over(TransportState::Playing, 300));
+        // A pause in the middle is a pause.
+        let middle = seconds(200);
+        assert!(!is_over(middle, last, TransportState::Paused, seconds(900)));
     }
 
     #[test]
