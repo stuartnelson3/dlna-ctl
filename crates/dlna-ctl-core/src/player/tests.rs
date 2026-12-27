@@ -1402,6 +1402,28 @@ fn the_last_wish_of_a_slider_counts() {
 }
 
 #[test]
+fn an_old_volume_just_after_a_change_does_not_count() {
+    // The SA2 reports the old value for up to 0.4 s.
+    let mut sim = Sim::new(vec![]);
+    sim.command(Command::VolumeTowards(5));
+    sim.volume(Some(24));
+    sim.accept();
+    sim.now += Duration::from_millis(400);
+    sim.command(Command::VolumeUp);
+    sim.volume(Some(24));
+    assert_eq!(sim.in_flight(), Some(AmpRequest::SetVolume(7)));
+    sim.accept();
+    // Later, someone can have changed it at the amp.
+    sim.now += seconds(2);
+    sim.command(Command::VolumeUp);
+    if sim.in_flight() == Some(AmpRequest::Poll) {
+        sim.poll(Stopped, None, None);
+    }
+    sim.volume(Some(30));
+    assert_eq!(sim.in_flight(), Some(AmpRequest::SetVolume(32)));
+}
+
+#[test]
 fn an_unknown_volume_does_not_change() {
     assert_eq!(volume_after(None, Command::VolumeUp, None), None);
     let mut sim = Sim::new(vec![]);

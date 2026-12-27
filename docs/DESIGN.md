@@ -327,6 +327,7 @@ The amp drives speakers directly, so a wrong value is loud.
 - The media controls of a desktop ask for a volume and not for a step. The player goes down at once, and up by at most 5 for each request. If several come during a change, the last one counts, because that is where a slider stopped.
 - The amp's own range comes from its service description. If there is none, there is no write.
 - The player also reads the volume every ten seconds, because someone can change it at the amp.
+- For one second after a change, the player uses its own value, because the SA2 still reports the old one. Without this, a `+` just after a large step down would jump back up.
 - If the read fails, there is no write. A failed write is not sent again.
 - **At the start of the program**, the player sets the volume to `start_volume`, which is 20 if the user says nothing. It is never above `max_volume`.
 - **After an outage**, the player reads the volume. If it is louder than before, the player sets the old one. The SA2 came back with 40 in place of 12, see `docs/SA2.md`. A person can also make it louder during the outage, and then this undoes it.

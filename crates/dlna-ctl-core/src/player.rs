@@ -34,6 +34,9 @@ const SEEK_PAUSE: Duration = Duration::from_millis(300);
 /// A seek stops this long before the end of a track.
 const SEEK_END: Duration = Duration::from_secs(1);
 const VOLUME_STEP: u16 = 2;
+/// How long the amp can report the volume from before a change. The SA2 needs
+/// up to 0.4 s.
+const VOLUME_SETTLE: Duration = Duration::from_secs(1);
 /// A desktop asks for a volume and not for a step. One wrong request must
 /// not be loud.
 const MAX_RISE: u16 = 5;
@@ -399,6 +402,8 @@ pub struct PlayerState {
     /// It waits until the amp has the right volume.
     volume_check: Option<VolumeCheck>,
     read_volume_at: Duration,
+    /// Until then, our own value is the right one.
+    volume_settles_at: Duration,
     pub(crate) error: Option<PlayerError>,
     shutdown: Option<StopResult>,
     is_finished: bool,
@@ -436,6 +441,7 @@ impl PlayerState {
             volume_wanted: None,
             volume_check: volume_rules.start.map(VolumeCheck::Exactly),
             read_volume_at: Duration::ZERO,
+            volume_settles_at: Duration::ZERO,
             error: None,
             shutdown: None,
             is_finished: false,
@@ -772,7 +778,10 @@ impl PlayerState {
                 self.volume_check = None;
                 match result {
                     Err(AmpError::Fault(code)) => self.error = Some(PlayerError::Refused(code)),
-                    _ => self.volume = Some(volume),
+                    _ => {
+                        self.volume = Some(volume);
+                        self.volume_settles_at = self.now + VOLUME_SETTLE;
+                    }
                 }
             }
             // The user started something else since then.
@@ -806,6 +815,7 @@ impl PlayerState {
             delay,
         };
         self.volume_wanted = None;
+        self.volume_settles_at = Duration::ZERO;
         // Someone can also make it louder by hand in the meantime. That is
         // the safe mistake.
         let last = self.volume.or(self.volume_rules.start);
@@ -895,6 +905,8 @@ impl PlayerState {
             Ok(Reply::Volume { volume, range }) => (volume, range),
             _ => (None, None),
         };
+        let is_old = self.now < self.volume_settles_at;
+        let volume = if is_old { self.volume } else { volume };
         self.volume = volume;
         self.amp_max_volume = range.map(|range| range.max).or(self.amp_max_volume);
         let max = self.volume_rules.max;
