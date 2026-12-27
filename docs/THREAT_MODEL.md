@@ -29,7 +29,7 @@ The config file and the command line are trusted. The person who runs the progra
 | Oversized or slow replies | See "Limits" | M1 | HTTP done: tests in `http.rs`. Discovery: planned |
 | Endless container | See "Limits". Stop at an empty page, whatever `TotalMatches` says | M2 | planned |
 | XML attacks | Reject any `DOCTYPE`. Resolve only the five predefined entities and character references. No recursion on nesting depth | M1 | planned |
-| Terminal escape codes | See "Display text" | M1 | planned |
+| Terminal escape codes | See "Display text" | M1 | done: tests in `text.rs`. Each parser that uses it: planned |
 | SOAP or DIDL injection | One builder function escapes every value. No hand-made XML anywhere else. Never forward the server's DIDL to the amp | M1 | planned |
 | Panic on bad input | Parsers return `Result`. No `unwrap`, `expect` or unchecked indexing on network data. Clippy enforces this in `dlna-ctl-upnp` | M1 | lint done, parsers planned |
 | Bad numbers | Checked parsing for position, duration, volume, counts and source format. No arithmetic that can overflow | M1 | planned |
@@ -69,7 +69,7 @@ A real page of 200 albums is under 60 KB, so the browse limit leaves much room. 
 
 ### Display text
 
-Titles, artists, albums, device names, fault descriptions and the amp's `Sink` value are untrusted. `dlna-ctl-upnp` removes control characters (C0, DEL, C1) and bidirectional overrides from them.
+Titles, artists, albums, device names, fault descriptions and the amp's `Sink` value are untrusted. `dlna-ctl-upnp` removes control characters (C0, DEL, C1) and bidirectional overrides from them. A line break or a tab becomes a space, so that words stay apart.
 
 - Do this **after** character references are resolved. `&#27;` is an escape character too.
 - Do it in the protocol crate, so every frontend is safe.

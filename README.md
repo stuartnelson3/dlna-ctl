@@ -16,8 +16,9 @@ a limited feature set.
 
 ## Status
 
-**Early development. It does not play anything yet.** The workspace and
-CI exist, and the protocol code comes next. The first real milestone is a
+**Early development. It does not play anything yet.** The protocol code
+is in progress: the parts that talk to a device safely exist, and the
+parts that find and control one come next. The first real milestone is a
 probe that tests whether the target amplifier, an Argon Audio SA2, plays
 without gaps over UPnP. The rest of the project depends on that result.
 See [`docs/PLAN.md`](docs/PLAN.md) for the milestones.
