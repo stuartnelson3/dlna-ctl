@@ -226,6 +226,8 @@ impl App {
                     self.parents.push(std::mem::replace(&mut self.level, new));
                     None
                 }
+                // An arrow key moves. It must not add a track by accident.
+                Object::Item(_) if code != KeyCode::Enter => None,
                 Object::Item(_) => self.add(AddMode::Append),
             },
             KeyCode::Backspace | KeyCode::Left | KeyCode::Char('h') => {
@@ -274,7 +276,7 @@ impl App {
         }
         let entry = now.queue.get(row)?;
         match code {
-            KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') => Some(Command::Jump(entry.id)),
+            KeyCode::Enter => Some(Command::Jump(entry.id)),
             KeyCode::Char('d') => Some(Command::Remove(entry.id)),
             KeyCode::Char('D') => Some(Command::Clear),
             _ => None,
@@ -531,6 +533,24 @@ mod tests {
     }
 
     #[test]
+    fn the_right_arrow_only_opens_containers() {
+        let now = snapshot(3);
+        for code in [KeyCode::Right, KeyCode::Char('l')] {
+            // On a track, it adds nothing.
+            let mut app = app();
+            press(&mut app, "jj");
+            assert_eq!(app.key(KeyEvent::from(code), &now), None);
+            assert_eq!(app.level.title, "Library");
+            // In the queue, it does not start the music again.
+            press(&mut app, "\t");
+            assert_eq!(app.key(KeyEvent::from(code), &now), None);
+            press(&mut app, "\tk");
+            app.key(KeyEvent::from(code), &now);
+            assert_eq!(app.level.title, "two");
+        }
+    }
+
+    #[test]
     fn an_item_without_a_file_gives_a_reason() {
         let mut app = app();
         assert_eq!(press(&mut app, "jjja"), None);
@@ -545,7 +565,7 @@ mod tests {
         let id = |row: usize| now.queue.get(row).unwrap().id;
         let cases = [
             ("\t\n", Command::Jump(id(0))),
-            ("\tjl", Command::Jump(id(1))),
+            ("\tj\n", Command::Jump(id(1))),
             ("\tjjjjd", Command::Remove(id(2))),
             ("\tD", Command::Clear),
         ];

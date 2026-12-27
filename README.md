@@ -87,8 +87,9 @@ port = 8202          # the port for the amplifier, to allow in a firewall
 |---|---|
 | `j` `k`, arrows, Home, End | Move. In a long list, End also loads the rest |
 | `[ctrl]+d` / `[ctrl]+u` | Move 10 rows down / up. Page Down and Page Up too |
-| `[enter]`, `l` | Open a container, add a track, or play from the queue |
-| `[backspace]`, `h` | Go up one level |
+| `[enter]` | Open a container, add a track, or play from the queue |
+| `l`, right | Open a container |
+| `h`, left, `[backspace]` | Go up one level |
 | `a` | Add the track, or all tracks of the container |
 | `A` | Replace the queue, and play |
 | `r` | Read the list again |
