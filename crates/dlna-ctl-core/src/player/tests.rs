@@ -1588,3 +1588,40 @@ proptest! {
         check(events);
     }
 }
+
+#[test]
+fn a_stop_that_failed_can_be_tried_again() {
+    for result in [FAULT, NO_REPLY] {
+        let mut sim = Sim::direct(vec![mp3("a")]);
+        assert_eq!(changes(&sim.command(Command::Stop)), ["Stop"]);
+        sim.reply(result);
+        assert_eq!(sim.state.phase, Phase::Stopped(None));
+        // The amp reads the file by itself, so it plays on.
+        sim.hears(Playing, 30);
+        if sim.in_flight() == Some(AmpRequest::GetVolume) {
+            sim.volume(Some(24));
+        }
+        if sim.in_flight() == Some(AmpRequest::Poll) {
+            sim.hears(Playing, 31);
+        }
+        assert_eq!(changes(&sim.command(Command::Stop)), ["Stop"]);
+        sim.accept();
+        assert_eq!(changes(&sim.command(Command::Stop)), [""; 0]);
+    }
+}
+
+#[test]
+fn a_quit_stops_the_music_after_a_stop_that_failed() {
+    let mut sim = Sim::direct(vec![mp3("a")]);
+    sim.command(Command::Stop);
+    sim.reply(FAULT);
+    assert_eq!(changes(&sim.send(Input::Shutdown)), ["Stop"]);
+
+    // Not the music of another app.
+    let mut sim = Sim::direct(vec![mp3("a")]);
+    sim.command(Command::Stop);
+    sim.reply(FAULT);
+    sim.wait_for_poll();
+    sim.poll(Playing, Some("http://192.168.1.9/other"), Some(5));
+    assert_eq!(changes(&sim.send(Input::Shutdown)), [""; 0]);
+}

@@ -389,6 +389,8 @@ pub struct PlayerState {
     transport: Option<TransportState>,
     /// The URL that we put on the amp last.
     loaded: Option<HttpUrl>,
+    /// The amp did not confirm our last `Stop`, so it can still play `loaded`.
+    has_failed_stop: bool,
     /// Whether the driver has a stream.
     has_stream: bool,
     in_flight: Option<InFlight>,
@@ -431,6 +433,7 @@ impl PlayerState {
             link: Link::Online,
             transport: None,
             loaded: None,
+            has_failed_stop: false,
             has_stream: false,
             in_flight: None,
             requests: 0,
@@ -546,8 +549,20 @@ impl PlayerState {
             Phase::Starting(_) | Phase::Following(_) | Phase::Stopping(_) => true,
             // Nobody knows whether the amp got the last `Play`.
             Phase::Stopped(Some(_)) => self.has_sound(),
-            Phase::Idle | Phase::Paused(_) | Phase::Stopped(None) | Phase::Detached => false,
+            Phase::Idle | Phase::Paused(_) | Phase::Stopped(None) => {
+                self.has_failed_stop && (self.transport.is_none() || self.has_sound())
+            }
+            Phase::Detached => false,
         }
+    }
+
+    /// Ends the music. Nobody waits for the state after a `Stop` that failed,
+    /// so this tries again.
+    fn halt(&mut self, halt: Halt) {
+        if self.has_failed_stop {
+            self.transport.get_or_insert(TransportState::Other);
+        }
+        self.phase = Phase::Stopping(halt);
     }
 
     fn is_current(&self, id: EntryId) -> bool {
@@ -566,11 +581,11 @@ impl PlayerState {
             Some(index) => {
                 self.queue.go_to(index);
                 // Nobody can start the removed track again.
-                self.phase = if self.has_music() {
-                    Phase::Stopping(Halt::Stopped)
+                if self.has_music() {
+                    self.halt(Halt::Stopped);
                 } else {
-                    Phase::Stopped(None)
-                };
+                    self.phase = Phase::Stopped(None);
+                }
             }
             None => self.end_queue(),
         }
@@ -632,7 +647,7 @@ impl PlayerState {
 
     fn stop(&mut self) {
         if self.has_music() {
-            self.phase = Phase::Stopping(Halt::Stopped);
+            self.halt(Halt::Stopped);
         } else if matches!(self.phase, Phase::Paused(_)) {
             self.phase = Phase::Stopped(None);
         }
@@ -642,7 +657,7 @@ impl PlayerState {
     fn end_queue(&mut self) {
         self.queue.finish();
         if self.has_music() {
-            self.phase = Phase::Stopping(Halt::Idle);
+            self.halt(Halt::Idle);
         } else if self.phase != Phase::Detached {
             self.phase = Phase::Idle;
         }
@@ -753,9 +768,17 @@ impl PlayerState {
         };
         // This is a fact about the amp, whatever the user did since then.
         match (&flight.request, &result) {
-            (AmpRequest::Stop, Ok(_)) => self.transport = Some(TransportState::Stopped),
-            // It could be that the amp does not play. Do not try again.
-            (AmpRequest::Stop, Err(_)) => self.transport = None,
+            (AmpRequest::Stop, Ok(_)) => {
+                self.transport = Some(TransportState::Stopped);
+                self.has_failed_stop = false;
+            }
+            // It could be that the amp does not play. Try again only if the
+            // user asks.
+            (AmpRequest::Stop, Err(_)) => {
+                self.transport = None;
+                self.has_failed_stop = true;
+            }
+            (AmpRequest::SetUri(..), Ok(_)) => self.has_failed_stop = false,
             // Without a reply, the amp can still have started.
             (AmpRequest::Play, Ok(_) | Err(AmpError::NoReply)) => {
                 self.transport = Some(TransportState::Transitioning);
@@ -966,6 +989,9 @@ impl PlayerState {
             // Some amps give no URL.
             (None, _) => false,
         };
+        if is_foreign {
+            self.has_failed_stop = false;
+        }
         let is_playing = poll.state == TransportState::Playing;
         // Just after `Play`, the SA2 can still report `STOPPED`.
         if !matches!(self.phase, Phase::Starting(_)) {
