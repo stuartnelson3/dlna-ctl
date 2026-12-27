@@ -34,6 +34,9 @@ const SEEK_PAUSE: Duration = Duration::from_millis(300);
 /// A seek stops this long before the end of a track.
 const SEEK_END: Duration = Duration::from_secs(1);
 const VOLUME_STEP: u16 = 2;
+/// How long to wait with a `Stop` after a `Play`. For 0.1 s, the SA2 accepts it
+/// and then plays anyway.
+const STOP_AFTER_PLAY: Duration = Duration::from_millis(500);
 /// How long the amp can report the volume from before a change. The SA2 needs
 /// up to 0.4 s.
 const VOLUME_SETTLE: Duration = Duration::from_secs(1);
@@ -396,6 +399,8 @@ pub struct PlayerState {
     loaded: Option<HttpUrl>,
     /// The amp did not confirm our last `Stop`, so it can still play `loaded`.
     has_failed_stop: bool,
+    /// Do not send `Stop` before this time.
+    stop_not_before: Duration,
     /// Whether the driver has a stream.
     has_stream: bool,
     in_flight: Option<InFlight>,
@@ -439,6 +444,7 @@ impl PlayerState {
             transport: None,
             loaded: None,
             has_failed_stop: false,
+            stop_not_before: Duration::ZERO,
             has_stream: false,
             in_flight: None,
             requests: 0,
@@ -805,6 +811,10 @@ impl PlayerState {
             // Without a reply, the amp can still have started.
             (AmpRequest::Play, Ok(_) | Err(AmpError::NoReply)) => {
                 self.transport = Some(TransportState::Transitioning);
+                // If the reply is missing, enough time went by.
+                if result.is_ok() {
+                    self.stop_not_before = self.now + STOP_AFTER_PLAY;
+                }
             }
             _ => {}
         }
@@ -1280,6 +1290,10 @@ impl PlayerState {
             return None;
         }
         if let Some(result) = self.shutdown {
+            if matches!(self.phase, Phase::Stopping(_)) {
+                // The `Stop` still waits for its time.
+                return None;
+            }
             self.is_finished = true;
             return Some(Effect::Finished(result));
         }
@@ -1312,7 +1326,8 @@ impl PlayerState {
         let has_sound = self.has_sound();
         if let Phase::Stopping(halt) = &self.phase {
             if has_sound {
-                return Some(self.request(AmpRequest::Stop));
+                let can_hear_it = self.now >= self.stop_not_before;
+                return can_hear_it.then(|| self.request(AmpRequest::Stop));
             }
             let halt = halt.clone();
             self.phase = halt.phase();

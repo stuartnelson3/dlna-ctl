@@ -938,7 +938,9 @@ fn a_pause_during_the_start_keeps_the_place() {
     sim.news(News::Ready(port));
     sim.accept();
     assert_eq!(sim.command(Command::Pause), []);
-    assert_eq!(names(&sim.accept()), ["Stop"]);
+    assert_eq!(sim.accept(), []);
+    sim.now += STOP_AFTER_PLAY;
+    assert_eq!(names(&sim.send(Input::Tick)), ["Stop"]);
 }
 
 #[test]
@@ -1217,6 +1219,7 @@ fn a_pause_just_after_play_still_sends_stop() {
     sim.accept();
     // The SA2 can report this for some seconds, and then it plays.
     sim.hears(Stopped, 0);
+    sim.now += STOP_AFTER_PLAY;
     assert_eq!(names(&sim.command(Command::Pause)), ["Stop"]);
 }
 
@@ -1758,4 +1761,26 @@ fn a_pause_or_play_that_comes_too_soon_is_sent_again() {
     assert_eq!(sim.state.error, Some(PlayerError::Refused(Some(701))));
     assert_eq!(count, 1 + MAX_RETRIES);
     assert!(sim.state.is_playing());
+}
+
+#[test]
+fn a_stop_waits_until_the_amp_can_hear_it() {
+    let play = || {
+        let mut sim = Sim::new(vec![mp3("a")]);
+        sim.command(Command::Play);
+        sim.accept();
+        assert_eq!(names(&sim.accept()), ["Poll"]);
+        sim
+    };
+    let mut sim = play();
+    assert_eq!(changes(&sim.command(Command::Stop)), [""; 0]);
+    sim.hears(Transitioning, 0);
+    sim.now += STOP_AFTER_PLAY;
+    assert_eq!(changes(&sim.send(Input::Tick)), ["Stop"]);
+
+    let mut sim = play();
+    assert_eq!(sim.send(Input::Shutdown), []);
+    sim.now += STOP_AFTER_PLAY;
+    assert_eq!(names(&sim.send(Input::Tick)), ["Stop"]);
+    assert_eq!(sim.accept(), [Effect::Finished(StopResult::Stopped)]);
 }

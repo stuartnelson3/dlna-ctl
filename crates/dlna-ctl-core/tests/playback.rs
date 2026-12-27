@@ -261,6 +261,20 @@ fn a_quit_does_not_wait_for_an_amp_that_is_silent() {
 }
 
 #[test]
+fn a_quit_just_after_the_start_makes_no_sound() {
+    let mut player = Player::new(vec![other("one")], Mode::LikeSa2);
+    player.play_album();
+    let start = Instant::now();
+    while !player.commands().contains(&"Play".to_string()) {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(player.quit(), StopResult::Stopped);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(!player.fakes.amp.lock().is_playing());
+}
+
+#[test]
 fn a_dropped_controller_ends_the_stream_and_sends_nothing() {
     let mut player = Player::playing(vec![file("one", 1, 100)], Mode::Normal);
     drop(player.controller.take());

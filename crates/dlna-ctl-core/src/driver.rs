@@ -148,9 +148,11 @@ impl Driver {
     async fn quit(&mut self) -> StopResult {
         let deadline = Instant::now() + QUIT_LIMIT;
         self.step(Input::Shutdown);
+        let mut ticks = interval(TICK);
         while self.result.is_none() {
             tokio::select! {
                 Some(event) = self.incoming.recv() => self.event(event),
+                _ = ticks.tick() => self.step(Input::Tick),
                 () = sleep_until(deadline) => return StopResult::NotConfirmed,
             }
         }

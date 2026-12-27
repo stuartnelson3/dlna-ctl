@@ -248,6 +248,8 @@ impl Checker {
     fn quit(mut self) {
         self.send(Input::Shutdown, true);
         for _ in 0..3 {
+            self.now += STOP_AFTER_PLAY;
+            self.send(Input::Tick, false);
             self.answer(2, 0);
         }
         assert!(self.is_finished);

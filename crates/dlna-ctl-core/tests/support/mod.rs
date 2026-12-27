@@ -332,6 +332,8 @@ pub struct AmpState {
     received: Duration,
     is_complete: bool,
     paused_at: Option<Duration>,
+    /// When the last `Play` came.
+    play_at: Option<Instant>,
     pub volume: u16,
     /// How many times the document with the range of the volume breaks off.
     pub broken_ranges: usize,
@@ -356,6 +358,7 @@ impl AmpState {
             received: Duration::ZERO,
             is_complete: false,
             paused_at: None,
+            play_at: None,
             volume: 20,
             broken_ranges: 0,
             commands: Vec::new(),
@@ -364,6 +367,15 @@ impl AmpState {
             requests: HashMap::new(),
             player: None,
         }
+    }
+
+    pub fn is_playing(&self) -> bool {
+        self.state == "PLAYING"
+    }
+
+    fn has_just_started(&self) -> bool {
+        self.play_at
+            .is_some_and(|at| at.elapsed() < Duration::from_millis(100))
     }
 
     /// Whether the stream ended.
@@ -480,6 +492,7 @@ impl Amp {
             }
             "Play" => {
                 state.halt();
+                state.play_at = Some(Instant::now());
                 state.state = "TRANSITIONING";
                 state.received = Duration::ZERO;
                 state.is_complete = false;
@@ -500,6 +513,8 @@ impl Amp {
                 }
             }
             "Stop" if state.mode == Mode::IgnoresStop => return None,
+            // The SA2 accepts this one, and plays anyway.
+            "Stop" if state.mode == Mode::LikeSa2 && state.has_just_started() => {}
             "Stop" => state.halt(),
             "SetVolume" => state.volume = argument(request, "DesiredVolume").parse().unwrap(),
             "GetVolume" => {
