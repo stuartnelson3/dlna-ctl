@@ -57,9 +57,30 @@ pub struct File {
     pub breaks_at: Option<usize>,
 }
 
+/// A container of the media server.
+pub struct Album {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub artist: &'static str,
+    /// More attributes for each file, such as `bitsPerSample="16"`.
+    pub format: &'static str,
+    pub files: Vec<File>,
+}
+
 impl Fakes {
     /// The container `album` has these files.
     pub fn start(files: Vec<File>, mode: Mode) -> Self {
+        let album = Album {
+            id: "album",
+            title: "Album",
+            artist: "Artist",
+            format: "",
+            files,
+        };
+        Self::start_at(Ipv4Addr::LOCALHOST, vec![album], mode)
+    }
+
+    pub fn start_at(address: Ipv4Addr, albums: Vec<Album>, mode: Mode) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -67,14 +88,14 @@ impl Fakes {
             .unwrap();
         let amp = Amp(Arc::new(Mutex::new(AmpState::new(mode))));
         let (server, renderer) = runtime.block_on(async {
-            let library = Arc::new(files);
-            let server = serve(move |request| {
+            let library = Arc::new(albums);
+            let server = serve(address, move |request| {
                 let reply = library_reply(&library, &request);
                 async move { Some(reply) }
             })
             .await;
             let device = amp.clone();
-            let renderer = serve(move |request| {
+            let renderer = serve(address, move |request| {
                 let device = device.clone();
                 async move { device.reply(&request) }
             })
@@ -113,12 +134,12 @@ fn ok(body: impl Into<Vec<u8>>) -> Reply {
 }
 
 /// Opens a port, and answers each connection once. `None` is no answer.
-async fn serve<F, R>(answer: F) -> HttpUrl
+async fn serve<F, R>(address: Ipv4Addr, answer: F) -> HttpUrl
 where
     F: Fn(Request) -> R + Clone + Send + Sync + 'static,
     R: Future<Output = Option<Reply>> + Send,
 {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let listener = TcpListener::bind((address, 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
@@ -142,7 +163,7 @@ where
             });
         }
     });
-    let url = format!("http://127.0.0.1:{port}/description.xml");
+    let url = format!("http://{address}:{port}/description.xml");
     HttpUrl::parse(&url, AddressPolicy::PrivateLanAndLoopback).unwrap()
 }
 
@@ -211,15 +232,19 @@ fn argument(request: &Request, name: &str) -> String {
         .replace("&amp;", "&")
 }
 
-fn library_reply(files: &[File], request: &Request) -> Reply {
+fn library_reply(albums: &[Album], request: &Request) -> Reply {
     match request.target.as_str() {
         "/description.xml" => description("Library", &["ContentDirectory"]),
         "/ContentDirectory" => {
             let start: usize = argument(request, "StartingIndex").parse().unwrap();
-            let all: Vec<String> = match argument(request, "ObjectID").as_str() {
-                "0" => vec!["<container id=\"album\"><title>Album</title></container>".into()],
-                "album" => files.iter().map(|file| item(file, &request.host)).collect(),
-                _ => vec![],
+            let id = argument(request, "ObjectID");
+            let all: Vec<String> = match albums.iter().find(|album| album.id == id) {
+                Some(album) => {
+                    let files = album.files.iter();
+                    files.map(|file| item(album, file, &request.host)).collect()
+                }
+                None if id == "0" => albums.iter().map(container).collect(),
+                None => vec![],
             };
             let list = all[start.min(all.len())..].concat();
             let list = escape(&format!("<DIDL-Lite>{list}</DIDL-Lite>"));
@@ -228,7 +253,8 @@ fn library_reply(files: &[File], request: &Request) -> Reply {
             soap("Browse", &arguments)
         }
         path => {
-            let file = files.iter().find(|file| path == format!("/{}", file.name));
+            let mut files = albums.iter().flat_map(|album| &album.files);
+            let file = files.find(|file| path == file.path());
             let Some(file) = file else {
                 return Reply {
                     head: "HTTP/1.1 404 Not Found".to_string(),
@@ -253,15 +279,42 @@ fn library_reply(files: &[File], request: &Request) -> Reply {
     }
 }
 
-fn item(file: &File, host: &str) -> String {
+impl File {
+    fn path(&self) -> String {
+        format!("/{}", self.name.replace(' ', "_"))
+    }
+}
+
+fn container(album: &Album) -> String {
+    let Album { id, title, .. } = album;
+    format!("<container id=\"{id}\"><title>{title}</title></container>")
+}
+
+fn item(album: &Album, file: &File, host: &str) -> String {
+    let Album {
+        title,
+        artist,
+        format,
+        ..
+    } = album;
     let File { name, mime, .. } = file;
-    let time = file.duration.as_millis();
+    let (path, time) = (file.path(), clock(file.duration));
+    let millis = file.duration.subsec_millis();
     format!(
-        "<item id=\"{name}\"><title>{name}</title>\
-         <res protocolInfo=\"http-get:*:{mime}:*\" duration=\"0:00:{:02}.{:03}\">\
-         http://{host}/{name}</res></item>",
-        time / 1000,
-        time % 1000
+        "<item id=\"{name}\"><title>{name}</title><artist>{artist}</artist>\
+         <album>{title}</album><res protocolInfo=\"http-get:*:{mime}:*\" \
+         duration=\"{time}.{millis:03}\" {format}>http://{host}{path}</res></item>"
+    )
+}
+
+/// For example `0:03:20`.
+fn clock(time: Duration) -> String {
+    let seconds = time.as_secs();
+    format!(
+        "{}:{:02}:{:02}",
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60
     )
 }
 
@@ -429,8 +482,8 @@ impl Amp {
             }
             "Seek" => {
                 let target = argument(request, "Target");
-                let seconds = target.rsplit(':').next().unwrap().parse().unwrap();
-                let position = Duration::from_secs(seconds);
+                let parts = target.split(':').map(|part| part.parse::<u64>().unwrap());
+                let position = Duration::from_secs(parts.fold(0, |sum, part| sum * 60 + part));
                 match &mut state.paused_at {
                     Some(paused_at) => *paused_at = position,
                     None => state.playing_since = Some(Instant::now() - position),
@@ -452,7 +505,7 @@ impl Amp {
             "GetPositionInfo" => {
                 let position = match state.mode {
                     Mode::NoPosition => "NOT_IMPLEMENTED".to_string(),
-                    _ => format!("0:00:{:02}", state.position().as_secs()),
+                    _ => clock(state.position()),
                 };
                 let uri = escape(&state.uri);
                 return Some(soap(

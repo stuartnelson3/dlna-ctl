@@ -8,12 +8,12 @@ use super::File;
 pub const BLOCK: u32 = 4096;
 
 /// A valid file at 44.1 kHz. Frame 2 of track 3 has the number `0x0302`.
-pub fn file(name: &'static str, track: u8, frames: u8) -> File {
+pub fn file(name: &'static str, track: u8, frames: u16) -> File {
     file_at(name, track, frames, 44_100)
 }
 
 /// `rate` is 44,100 or 96,000.
-pub fn file_at(name: &'static str, track: u8, frames: u8, rate: u32) -> File {
+pub fn file_at(name: &'static str, track: u8, frames: u16, rate: u32) -> File {
     let samples = u64::from(frames) * u64::from(BLOCK);
     let mut bytes = b"fLaC".to_vec();
     bytes.extend([0x80, 0, 0, 34]);
@@ -24,7 +24,7 @@ pub fn file_at(name: &'static str, track: u8, frames: u8, rate: u32) -> File {
     bytes.extend(format.to_be_bytes());
     bytes.extend([0; 16]);
     for number in 0..frames {
-        bytes.extend(frame(number, u16::from_be_bytes([track, number]), rate));
+        bytes.extend(frame(number, u16::from(track) << 8 | number & 0xff, rate));
     }
     File {
         name,
@@ -60,10 +60,13 @@ pub fn number_in(frame: &[u8]) -> u16 {
 }
 
 /// A frame of stereo with 16 bits, where each sample has the same value.
-fn frame(number: u8, value: u16, rate: u32) -> Vec<u8> {
-    assert!(number < 0x80, "a larger number needs more bytes");
+fn frame(number: u16, value: u16, rate: u32) -> Vec<u8> {
     let rate = if rate == 96_000 { 0x0b } else { 0x09 };
-    let mut bytes = vec![0xff, 0xf8, 0xc0 | rate, 0x18, number];
+    let mut bytes = vec![0xff, 0xf8, 0xc0 | rate, 0x18];
+    // FLAC writes the number like a character in UTF-8. No frame of a test
+    // reaches the numbers that are not characters.
+    let number = char::from_u32(number.into()).unwrap();
+    bytes.extend(number.to_string().bytes());
     bytes.push(crc(8, 0x07, &bytes) as u8);
     let [high, low] = value.to_be_bytes();
     bytes.extend([0, high, low, 0, high, low]);

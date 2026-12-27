@@ -149,6 +149,10 @@ nobody has tried it there with a real amplifier. Windows is untested.
 This needs Rust 1.90 or later. The program is then
 `target/release/dlna-ctl`.
 
+To try it without an amplifier, run `scripts/tui.sh fakes` and then
+`scripts/tui.sh show`. This starts a fake media server and a fake
+amplifier that makes no sound. `scripts/check.sh` runs all checks.
+
 The code is three crates, so that another frontend can reuse everything
 below the terminal UI:
 

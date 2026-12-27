@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Runs dlna-ctl in a hidden terminal of 80x24, so that a script can press keys
+# and read the screen. It needs tmux.
+#
+#   scripts/tui.sh fakes              start with fake devices, without sound
+#   scripts/tui.sh start CONFIG       start with the devices of a config file
+#   scripts/tui.sh keys j l Space     press keys, with the names of tmux
+#   scripts/tui.sh show               print the screen
+#   scripts/tui.sh log                print the path of the log
+#   scripts/tui.sh end                quit, which also stops the music
+#
+# DLNA_CTL_TUI is another name for the session, to run two at the same time.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+name=${DLNA_CTL_TUI:-dlna-ctl-tui}
+directory=${TMPDIR:-/tmp}/$name-$UID
+terminal() { tmux -L "$name" -f /dev/null "$@"; }
+
+start() {
+    cargo build --quiet --bin dlna-ctl
+    rm -f "$directory/log"
+    terminal new-session -d -x 80 -y 24 -s main \
+        "RUST_LOG=\${RUST_LOG:-debug,zbus=warn} target/debug/dlna-ctl --config '$1' --log-file '$directory/log' 2>'$directory/errors'"
+    terminal set-option -g status off
+}
+
+case ${1:-} in
+fakes)
+    mkdir -p "$directory"
+    cargo build --quiet -p dlna-ctl-core --example fake_devices
+    target/debug/examples/fake_devices >"$directory/fakes.toml" 2>&1 &
+    echo $! >"$directory/fakes.pid"
+    for _ in $(seq 50); do
+        grep -q renderer "$directory/fakes.toml" && break
+        sleep 0.1
+    done
+    sleep 0.1
+    start "$directory/fakes.toml"
+    ;;
+start)
+    mkdir -p "$directory"
+    start "$(realpath "${2:?"start needs a config file"}")"
+    ;;
+keys)
+    shift
+    for key in "$@"; do
+        terminal send-keys -t main "$key"
+        sleep 0.1
+    done
+    ;;
+show) terminal capture-pane -t main -p ;;
+log) echo "$directory/log" ;;
+end)
+    terminal send-keys -t main C-c 2>/dev/null || true
+    for _ in $(seq 40); do
+        terminal has-session -t main 2>/dev/null || break
+        sleep 0.1
+    done
+    cat "$directory/errors"
+    if [ -f "$directory/fakes.pid" ]; then
+        kill "$(cat "$directory/fakes.pid")" 2>/dev/null || true
+        rm "$directory/fakes.pid"
+    fi
+    ;;
+*)
+    sed -n '2,/^set /p' "$0" | grep '^#' | cut -c3-
+    exit 2
+    ;;
+esac
