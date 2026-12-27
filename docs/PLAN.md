@@ -45,7 +45,7 @@ Each step is at least one commit with its tests.
 - [x] **XML text and SOAP.** One builder that escapes every value, and a reply parser that returns faults with their code. Port `find_body`, `read_text_until_end` and `resolve_general_ref` from `src/core/soap.rs` in dlna-rs, with credit. Tests: `&amp;` between words, all five entities, character references, `DOCTYPE` rejected
 - [x] **Display text.** The function that removes control characters. Test it with `&#27;`
 - [x] **Device description.** Name, services, control URLs. Test with and without `URLBase`
-- [ ] **Discovery.** `M-SEARCH`, reply parser, 64-device limit, choice of interface
+- [x] **Discovery.** `M-SEARCH`, reply parser, 64-device limit, choice of interface
 - [ ] **ContentDirectory `Browse`.** One page. DIDL containers and items, with IDs kept byte for byte. Tests: DIDL escaped twice, a title with `&`, `<` and quotes, an unplayable URL
 - [ ] **Resource attributes.** `duration`, `sampleFrequency` and `bitsPerSample` as optional values. Tests: 24-bit/192 kHz, MP3 without a bit depth, no attributes, zero, text, a number too large for the type
 - [ ] **DIDL builder** for the metadata that goes to the amp. `protocolInfo` stays unchanged
@@ -69,8 +69,8 @@ A flag selects each variant: arm at once, no seek, and full, minimal or no metad
 
 **Ask before each run. It plays sound in a home.** The listener sets the volume.
 
-- [ ] Discover the SA2 and read its descriptions. This is silent
-- [ ] Write the `Sink` value to `docs/SA2.md`. It lists what the amp says it accepts. It does not prove what the amp outputs
+- [x] Discover the SA2 and read its descriptions. This is silent
+- [x] Write the `Sink` value to `docs/SA2.md`. It lists what the amp says it accepts. It does not prove what the amp outputs
 - [ ] **Run A:** an album whose tracks run into each other, 16-bit/44.1 kHz
 - [ ] **Run B:** two consecutive 24-bit/192 kHz tracks
 - [ ] During each run, watch on the server when the amp asks for track 2

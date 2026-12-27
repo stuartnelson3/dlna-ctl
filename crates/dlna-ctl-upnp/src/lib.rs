@@ -9,6 +9,7 @@
 
 pub mod address;
 pub mod description;
+pub mod discovery;
 pub mod http;
 pub mod soap;
 pub mod text;

@@ -23,10 +23,10 @@ The config file and the command line are trusted. The person who runs the progra
 
 | Threat | Control | Milestone | Status |
 |---|---|---|---|
-| Remote connection to this program | No TCP listener. The only bound socket is the temporary UDP socket for discovery | M1 | planned |
-| A device sends us to another host | See "Address policy" | M1 | done: tests in `address.rs` and `description.rs`, redirect test in `http.rs`. No code reads names or proxy settings |
+| Remote connection to this program | No TCP listener. The only bound socket is the temporary UDP socket for discovery | M1 | done: `discovery.rs` closes it after each search. Check with `ss` in M5 |
+| A device sends us to another host | See "Address policy" | M1 | done: tests in `address.rs`, `description.rs` and `discovery.rs`, redirect test in `http.rs`. No code reads names or proxy settings |
 | Hostile track URL passed to the amp | The URL must be `http` and on the media server's host. Otherwise the item is shown as unplayable | M1 | planned |
-| Oversized or slow replies | See "Limits" | M1 | HTTP done: tests in `http.rs`. Discovery: planned |
+| Oversized or slow replies | See "Limits" | M1 | done: tests in `http.rs` and `discovery.rs` |
 | Endless container | See "Limits". Stop at an empty page, whatever `TotalMatches` says | M2 | planned |
 | XML attacks | Reject any `DOCTYPE`. Resolve only the five predefined entities and character references. No recursion on nesting depth | M1 | done: tests in `xml.rs` |
 | Terminal escape codes | See "Display text" | M1 | done: tests in `text.rs`. Each parser that uses it: planned |
