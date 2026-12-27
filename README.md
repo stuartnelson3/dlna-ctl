@@ -17,10 +17,8 @@ a limited feature set.
 
 ## Status
 
-**Early development. There is no user interface yet.** The library can
-browse a media server, keep a queue and play it. A test program without a
-user interface, [`headless.rs`](crates/dlna-ctl-core/examples/headless.rs),
-plays an album with it. The terminal program comes next.
+**Early development, but it works.** It browses a media server, keeps a
+queue, and plays FLAC albums without gaps. There is no release yet.
 
 The target amplifier is an Argon Audio SA2. It does not play without gaps
 through `SetNextAVTransportURI`: it accepts the next track, and stops at
@@ -29,7 +27,7 @@ into one stream, and that plays without a gap. See
 [`docs/SA2.md`](docs/SA2.md) for what the amplifier does, and
 [`docs/PLAN.md`](docs/PLAN.md) for the milestones.
 
-## What it will do
+## What it does
 
 - Find media servers and renderers with SSDP, or use fixed addresses from
   a config file.
@@ -45,12 +43,62 @@ into one stream, and that plays without a gap. See
   when the server gives them. The amplifier can still convert the audio,
   so this is not a claim about its output.
 
-## What it will not do
+## What it does not do
 
 No search, saved playlists, shuffle, repeat or cover art. No Chromecast,
 AirPlay or OpenHome. No decoding or transcoding: to join FLAC files,
 `dlna-ctl` changes frame headers and checksums, and never the audio data.
 No IPv6.
+
+## Use
+
+Run `dlna-ctl`. It searches the network for a few seconds, and asks which
+media server and amplifier to use if there is more than one.
+
+To skip the search, put the addresses into
+`~/.config/dlna-ctl/config.toml`. `dlna-ctl --discover` prints them in the
+right form. Every key is optional:
+
+```toml
+[server]
+location = "http://192.168.1.10:8200/description.xml"
+
+[renderer]
+location = "http://192.168.1.20:49152/description.xml"
+
+[discovery]
+interface = "eth0"   # if a VPN or a Docker bridge gets the traffic
+timeout = "3s"
+
+[player]
+max_volume = 60      # a key press never goes above this
+
+[stream]
+port = 8202          # the port for the amplifier, to allow in a firewall
+```
+
+| Key | Action |
+|---|---|
+| `j` `k`, arrows, Page Up, Page Down, Home, End | Move |
+| `Enter`, `l` | Open a container, add a track, or play from the queue |
+| `Backspace`, `h` | Go up one level |
+| `a` | Add the track, or all tracks of the container |
+| `A` | Replace the queue, and play |
+| `r` | Read the list again |
+| `Tab` | Go to the other side |
+| `d` / `D` | Remove from the queue / clear the queue |
+| `Space` | Play or pause |
+| `n` / `p` | Next / previous track |
+| `[` / `]` | Go back / forward 10 seconds |
+| `-` / `+` | Volume |
+| `s` | Stop |
+| `?` / `q` | Help / quit |
+
+A new stream needs 4 to 8 seconds on the SA2. So a skip, a seek and the
+end of a pause have a short silence.
+
+To find a problem, use `--log-file PATH`. Set `RUST_LOG=debug` for more.
+That log has titles and addresses, so look at it before you share it.
 
 ## Security
 
@@ -59,19 +107,19 @@ them. Any device on your network can control the amplifier directly, with
 or without `dlna-ctl`. Use it on a network that you trust.
 
 The design treats every reply from the network as hostile, including the
-audio files. The program will talk only to private IPv4 addresses. When a
-joined stream starts, it will open one TCP port that answers only the
-amplifier. It will close the port again as soon as the amplifier plays.
-If you use a firewall, it must allow that connection. The program will
-never need root, so run it as a normal user.
+audio files. The program talks only to private IPv4 addresses. When a
+joined stream starts, it opens one TCP port that answers only the
+amplifier. It closes the port again as soon as the amplifier plays.
+If you use a firewall, it must allow that connection. The program
+never needs root, so run it as a normal user.
 [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) lists each control and
 whether it is built yet.
 
 ## Quitting
 
-When you quit, the music will stop. The same happens when you close the
+When you quit, the music stops. The same happens when you close the
 terminal window. If another app controls the amplifier at that moment,
-`dlna-ctl` will leave it alone. To keep an album going without the
+`dlna-ctl` leaves it alone. To keep an album going without the
 window, run `dlna-ctl` inside tmux and detach.
 
 The music goes through your computer, so the computer must stay awake. If
@@ -87,8 +135,8 @@ cargo build --release
 Development happens on Linux. CI also builds and tests on macOS, but
 nobody has tried it there with a real amplifier. Windows is untested.
 
-This needs Rust 1.90 or later. There is no release yet, and the binary
-does nothing useful so far.
+This needs Rust 1.90 or later. The program is then
+`target/release/dlna-ctl`.
 
 The code is three crates, so that another frontend can reuse everything
 below the terminal UI:

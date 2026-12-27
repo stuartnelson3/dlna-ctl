@@ -11,16 +11,21 @@ repository = "https://github.com/stuartnelson3/dlna-ctl"
 
 [workspace.dependencies]
 bytes = "1.12.1"
+env_logger = { version = "0.11.13", default-features = false }
 http-body-util = "0.1.5"
 hyper = "1.12.0"
 hyper-util = "0.1.20"
 if-addrs = "0.15.0"
+lexopt = "0.3.2"
 log = "0.4.28"
 proptest = { version = "1.7", default-features = false, features = ["std"] }
 quick-xml = "0.41.0"
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
 serde = "1.0.228"
 socket2 = "0.6.5"
+tempfile = "3"
 tokio = "1.53.1"
+toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }
 dlna-ctl-core = { path = "crates/dlna-ctl-core", version = "0.1.0" }
 dlna-ctl-upnp = { path = "crates/dlna-ctl-upnp", version = "0.1.0" }
 

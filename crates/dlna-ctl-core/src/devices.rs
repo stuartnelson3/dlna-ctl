@@ -108,7 +108,7 @@ impl Pinned {
     pub(crate) async fn find(&self) -> Result<Description, PinnedError> {
         let search = self.finder.search();
         let (location, description) = pinned::find(&self.location, self.service, search).await?;
-        log::info!("found {} at {}", self.service, location.as_str());
+        log::debug!("found {} at {}", self.service, location.as_str());
         Ok(description)
     }
 }

@@ -29,6 +29,7 @@ pub mod protocol {
     pub use dlna_ctl_upnp::content_directory::{BrowseError, Page};
     pub use dlna_ctl_upnp::description::DescriptionError;
     pub use dlna_ctl_upnp::didl::{Container, Item, Object, ObjectId, Resource, Unplayable};
+    pub use dlna_ctl_upnp::flac::FlacError;
     pub use dlna_ctl_upnp::flac_track::FlacTrackError;
     pub use dlna_ctl_upnp::http::HttpError;
     pub use dlna_ctl_upnp::pinned::{NotUsable, PinnedError};

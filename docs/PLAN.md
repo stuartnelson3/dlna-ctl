@@ -198,16 +198,16 @@ Write the results to `docs/SA2.md`.
 
 **Goal:** the `dlna-ctl` binary.
 
-- [ ] Config file, arguments, log file
-- [ ] Library, queue and status line, usable at 80x24. Test the layout with `TestBackend`
-- [ ] The current track: title, artist, album and length, with a progress bar. If the length is not known, show the position and no bar
-- [ ] Source format as `source: FLAC 24-bit / 192 kHz, 5204 kbps`, with only the known parts. No text calls it the output format
-- [ ] Decide the visual design before the code
+- [x] Config file, arguments, log file
+- [x] Library, queue and status line, usable at 80x24. Test the layout with `TestBackend`
+- [x] The current track: title, artist, album and length, with a progress bar. If the length is not known, show the position and no bar
+- [x] Source format as `source: FLAC 24-bit / 192 kHz, 5204 kbps`, with only the known parts. No text calls it the output format
+- [x] Decide the visual design: the layout of the brief, with the colours of the terminal. No colour is the only sign of something. The two extra keys are Page Up/Down with Home/End, and `r` to read a list again
 - [ ] Review desktop media controls. See "MPRIS" under "Later"
-- [ ] In words: whether the next track follows without a gap, and if not, why
-- [ ] Key bindings
-- [ ] Restore the terminal on exit, error and panic
-- [ ] Stop the music on `q`, `SIGTERM`, `SIGINT` and `SIGHUP`. Say so if the amp did not confirm it
+- [x] In words: whether the next track follows without a gap, and if not, why
+- [x] Key bindings
+- [x] Restore the terminal on exit, error and panic
+- [x] Stop the music on `q`, `SIGTERM`, `SIGINT` and `SIGHUP`. Say so if the amp did not confirm it
 
 **Exit criterion:** Stuart can find an album, play it without gaps, seek, change the volume and quit, without help. The music stops on quit and when the terminal closes.
 
@@ -234,6 +234,7 @@ Not part of any milestone. Decide on each one before work starts.
   - Send more audio at once at the start of a stream. Does the amp wait for a fixed amount?
   - Use the pause of the amp, and send about 15 s of new audio at once on resume. The amp went on after 4 s when it got audio at the speed of the sound, and then it stopped again. The try with more audio gave no result.
   - Play-Fi resumes on the same amp in 2 to 3 s. Look at what it does differently.
+- **Go on after a lost connection.** When the computer changes its Wi-Fi access point, the amp loses the stream. The player then shows `Stopped`, and the user must press play. It could go on by itself at the last place. But it must not do so after someone stopped the amp with another remote.
 - **MPRIS: desktop media controls on Linux.** MPRIS is a D-Bus interface through which a player tells the desktop what plays, and gets commands back. Media widgets, media keys and `playerctl` use it. Review the options before work on a frontend starts. Points to decide:
   - **Where it goes.** It is one more frontend of the controller: it reads the snapshot and sends commands. So it needs nothing in the core, and each frontend can use it. Only Linux has it.
   - **Dependency.** It needs a D-Bus crate, such as `zbus`. That is not in section 7 of the brief.

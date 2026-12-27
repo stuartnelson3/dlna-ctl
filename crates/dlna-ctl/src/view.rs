@@ -1,0 +1,517 @@
+//! Draws the screen. It shows values, and changes nothing.
+//!
+//! The colours are those of the terminal, so its theme decides. No colour is
+//! the only sign of something.
+
+use std::time::Instant;
+
+use dlna_ctl_core::protocol::Object;
+use dlna_ctl_core::queue::Track;
+use dlna_ctl_core::snapshot::{CurrentTrack, Playback, Snapshot};
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style, Stylize};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Cell, Clear, Paragraph, Row, Table};
+
+use crate::app::{App, Level, Load, Pane};
+use crate::text;
+
+/// The width of `1:02:05`.
+const TIME_WIDTH: u16 = 7;
+
+const HELP: [(&str, &str); 17] = [
+    ("j k, arrows", "Move. Page Up, Page Down, Home and End too"),
+    (
+        "Enter, l",
+        "Open a container, add a track, or play from the queue",
+    ),
+    ("Backspace, h", "Go up one level"),
+    ("a", "Add the track, or all tracks of the container"),
+    ("A", "Replace the queue, and play"),
+    ("r", "Read this list again"),
+    ("Tab", "Go to the other side"),
+    ("d", "Remove from the queue"),
+    ("D", "Clear the queue"),
+    ("", ""),
+    ("Space", "Play or pause"),
+    ("n p", "Next or previous track"),
+    ("[ ]", "Go back or forward 10 seconds"),
+    ("- +", "Volume"),
+    ("s", "Stop"),
+    ("?", "This help"),
+    ("q", "Stop the music and quit"),
+];
+
+pub fn draw(frame: &mut Frame, app: &App, now: &Snapshot, time: Instant) {
+    let [panes, status] =
+        Layout::vertical([Constraint::Min(0), Constraint::Length(4)]).areas(frame.area());
+    let [library, queue] = Layout::horizontal([Constraint::Fill(1); 2]).areas(panes);
+    draw_library(frame, library, app);
+    draw_queue(frame, queue, app, now);
+    draw_status(frame, status, app, now, time);
+    if app.shows_help {
+        draw_help(frame);
+    }
+}
+
+fn pane(title: String, has_focus: bool) -> Block<'static> {
+    let block = Block::bordered().border_type(BorderType::Rounded);
+    if has_focus {
+        block.title(title.bold()).border_style(Color::Cyan)
+    } else {
+        block.title(title).border_style(Modifier::DIM)
+    }
+}
+
+fn selected(has_focus: bool) -> Style {
+    if has_focus {
+        Modifier::REVERSED.into()
+    } else {
+        Modifier::UNDERLINED.into()
+    }
+}
+
+/// The first row to show, so that `row` is in the middle where possible.
+fn first_row(row: usize, height: usize, length: usize) -> usize {
+    row.saturating_sub(height / 2)
+        .min(length.saturating_sub(height))
+}
+
+fn draw_library(frame: &mut Frame, area: Rect, app: &App) {
+    let has_focus = app.focus == Pane::Library;
+    let level = &app.level;
+    let title = match app.parents.last() {
+        Some(parent) if !app.parents.is_empty() && app.parents.len() > 1 => {
+            format!(" {} / {} ", parent.title, level.title)
+        }
+        _ => format!(" {} ", level.title),
+    };
+    let block = pane(title, has_focus);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let [list, message] = match library_message(level) {
+        Some(_) => Layout::vertical([Constraint::Min(0), Constraint::Length(2)]).areas(inner),
+        None => [inner, Rect::default()],
+    };
+    let first = first_row(level.selected, list.height.into(), level.objects.len());
+    let rows = (first..)
+        .zip(level.objects.iter().skip(first))
+        .take(list.height.into())
+        .map(|(index, object)| {
+            let row = Row::new(library_cells(object));
+            if index == level.selected {
+                row.style(selected(has_focus))
+            } else {
+                row
+            }
+        });
+    let widths = [Constraint::Fill(1), Constraint::Length(TIME_WIDTH)];
+    frame.render_widget(Table::new(rows, widths), list);
+    if let Some(text) = library_message(level) {
+        let style = match level.load {
+            Load::Failed(_) => Style::from(Color::Red),
+            _ => Modifier::DIM.into(),
+        };
+        let text = Paragraph::new(text).wrap(ratatui::widgets::Wrap { trim: true });
+        frame.render_widget(text.style(style), message);
+    }
+}
+
+/// What the user must know about a list that is not complete.
+fn library_message(level: &Level) -> Option<String> {
+    match &level.load {
+        Load::Loading if level.objects.is_empty() => Some("Loading...".to_string()),
+        Load::Complete if level.objects.is_empty() => Some("Nothing is here.".to_string()),
+        Load::Failed(error) => Some(format!(
+            "{} Press r to try again.",
+            text::library_error(error)
+        )),
+        Load::Partial | Load::Loading | Load::Complete => None,
+    }
+}
+
+fn library_cells(object: &Object) -> [Cell<'_>; 2] {
+    let right = |text: String| Cell::from(Line::from(text).right_aligned().dim());
+    match object {
+        Object::Container(container) => {
+            let count = container.child_count;
+            let count = count.map_or(String::new(), |count| count.to_string());
+            [
+                Cell::from(container.title.as_str()),
+                right(format!("{count} >")),
+            ]
+        }
+        Object::Item(item) => match &item.resource {
+            Ok(resource) => {
+                let duration = resource.duration.map(text::time).unwrap_or_default();
+                [Cell::from(item.title.as_str()), right(duration)]
+            }
+            Err(_) => [
+                Cell::from(item.title.as_str().dim()),
+                right("no file".to_string()),
+            ],
+        },
+    }
+}
+
+fn draw_queue(frame: &mut Frame, area: Rect, app: &App, now: &Snapshot) {
+    let has_focus = app.focus == Pane::Queue;
+    let count = now.queue.len();
+    let title = match now.queue_index {
+        Some(index) => format!(" Queue, {} of {count} ", index + 1),
+        None => format!(" Queue, {count} "),
+    };
+    let block = pane(title, has_focus);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if count == 0 {
+        let text = "Press a on an album to add it.";
+        frame.render_widget(Paragraph::new(text).dim(), inner);
+        return;
+    }
+
+    let row = app.queue_row(count);
+    // Without the focus, follow the music.
+    let shown = if has_focus {
+        row
+    } else {
+        now.queue_index.unwrap_or(row)
+    };
+    let first = first_row(shown, inner.height.into(), count);
+    let rows = (first..)
+        .zip(now.queue.iter().skip(first))
+        .take(inner.height.into())
+        .map(|(index, entry)| {
+            let is_current = now.queue_index == Some(index);
+            let Track { item, resource } = &*entry.track;
+            let duration = resource.duration.map(text::time).unwrap_or_default();
+            let table_row = Row::new([
+                Cell::from(if is_current { ">" } else { "" }),
+                Cell::from(item.title.as_str()),
+                Cell::from(Line::from(duration).right_aligned().dim()),
+            ]);
+            let style = if has_focus && index == row {
+                selected(has_focus)
+            } else {
+                Style::default()
+            };
+            table_row.style(if is_current { style.bold() } else { style })
+        });
+    let widths = [
+        Constraint::Length(1),
+        Constraint::Fill(1),
+        Constraint::Length(TIME_WIDTH),
+    ];
+    frame.render_widget(Table::new(rows, widths), inner);
+}
+
+fn draw_status(frame: &mut Frame, area: Rect, app: &App, now: &Snapshot, time: Instant) {
+    let [track, progress, format, message] =
+        Layout::vertical([Constraint::Length(1); 4]).areas(area);
+    let volume = match now.volume {
+        Some(volume) => format!("  volume {volume}"),
+        None => "  volume ?".to_string(),
+    };
+    let width = u16::try_from(volume.len()).unwrap_or(0);
+    let [progress, right] =
+        Layout::horizontal([Constraint::Fill(1), Constraint::Length(width)]).areas(progress);
+    frame.render_widget(Line::from(volume), right);
+
+    frame.render_widget(track_line(now), track);
+    if let Some(current) = &now.current {
+        frame.render_widget(progress_line(current, time, progress.width), progress);
+        if let Some(source) = text::source(&current.entry.track.resource.source_format) {
+            frame.render_widget(Line::from(source).dim(), format);
+        }
+    }
+    if let Some(next) = text::next(now.next) {
+        // It lies over the format if there is not enough room for both.
+        let width = u16::try_from(next.len() + 2).unwrap_or(0);
+        let [_, right] =
+            Layout::horizontal([Constraint::Fill(1), Constraint::Length(width)]).areas(format);
+        frame.render_widget(Clear, right);
+        frame.render_widget(Line::from(next).right_aligned(), right);
+    }
+    frame.render_widget(message_line(app, now), message);
+}
+
+fn track_line(now: &Snapshot) -> Line<'_> {
+    let state = match now.playback {
+        Playback::Idle => return "Nothing plays".dim().into(),
+        Playback::OtherApp => return "Another app uses the amplifier".yellow().into(),
+        Playback::Starting => "Starting ".yellow(),
+        Playback::Playing => "Playing ".green(),
+        Playback::Paused => "Paused ".yellow(),
+        Playback::Stopped => "Stopped ".into(),
+    };
+    let mut line = Line::from(state.bold());
+    if let Some(current) = &now.current {
+        let item = &current.entry.track.item;
+        line.push_span(Span::from(item.title.as_str()).bold());
+        for part in [&item.artist, &item.album].into_iter().flatten() {
+            line.push_span(" - ".dim());
+            line.push_span(part.as_str());
+        }
+    }
+    line
+}
+
+/// `1:02 ━━━━━━──────── 3:20`. Without a length there is no bar.
+fn progress_line(current: &CurrentTrack, time: Instant, width: u16) -> Line<'static> {
+    let position = current.position.map(|position| position.estimate(time));
+    let Some(duration) = current.duration.filter(|duration| !duration.is_zero()) else {
+        return Line::from(position.map(text::time).unwrap_or_default());
+    };
+    let position = position.map(|position| position.min(duration));
+    let left = position.map_or("-:--".to_string(), text::time);
+    let right = text::time(duration);
+    let room = usize::from(width).saturating_sub(left.len() + right.len() + 2);
+    let part = position.map_or(0.0, |position| position.div_duration_f64(duration));
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let done = ((room as f64 * part) as usize).min(room);
+    Line::from(vec![
+        format!("{left} ").into(),
+        "━".repeat(done).cyan(),
+        "─".repeat(room - done).dim(),
+        format!(" {right}").into(),
+    ])
+}
+
+/// The most important thing to say now, or a reminder of some keys.
+fn message_line(app: &App, now: &Snapshot) -> Line<'static> {
+    if let Some(note) = app.note {
+        return note.yellow().into();
+    }
+    if let Some(error) = &now.error {
+        return text::player_error(error).red().into();
+    }
+    if now.is_offline {
+        return "The amplifier does not answer.".red().into();
+    }
+    if now.adding > 0 {
+        return "Adding tracks...".yellow().into();
+    }
+    "? help   q quit   Tab other side   a add   A play now   Space pause"
+        .dim()
+        .into()
+}
+
+fn draw_help(frame: &mut Frame) {
+    let screen = frame.area();
+    let height = u16::try_from(HELP.len() + 2).unwrap_or(u16::MAX);
+    let [area] = Layout::vertical([Constraint::Length(height)])
+        .flex(ratatui::layout::Flex::Center)
+        .areas(screen);
+    let [area] = Layout::horizontal([Constraint::Length(72)])
+        .flex(ratatui::layout::Flex::Center)
+        .areas(area);
+    let rows = HELP.map(|(keys, meaning)| Row::new([keys.bold(), meaning.into()]));
+    let widths = [Constraint::Length(14), Constraint::Fill(1)];
+    let table = Table::new(rows, widths).block(pane(" Keys ".to_string(), true));
+    frame.render_widget(Clear, area);
+    frame.render_widget(table, area);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::Action;
+    use crate::test_support::{container, item, snapshot, unplayable_item};
+    use dlna_ctl_core::library::LibraryError;
+    use dlna_ctl_core::player::PlayerError;
+    use dlna_ctl_core::protocol::Page;
+    use dlna_ctl_core::snapshot::{GapReason, NextTrack, Position};
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use ratatui::crossterm::event::{KeyCode, KeyEvent};
+    use std::time::Duration;
+
+    fn screen(app: &App, now: &Snapshot, time: Instant, size: (u16, u16)) -> Vec<String> {
+        let mut terminal = Terminal::new(TestBackend::new(size.0, size.1)).unwrap();
+        terminal.draw(|frame| draw(frame, app, now, time)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let rows = buffer.content().chunks(size.0.into());
+        rows.map(|row| row.iter().map(|cell| cell.symbol()).collect())
+            .collect()
+    }
+
+    fn text_of(app: &App, now: &Snapshot) -> String {
+        screen(app, now, Instant::now(), (80, 24)).join("\n")
+    }
+
+    fn app(objects: Vec<Object>) -> App {
+        let mut app = App::new();
+        app.wanted_page();
+        app.page(
+            0,
+            Ok(Page {
+                objects,
+                total: None,
+            }),
+        );
+        app
+    }
+
+    /// Track 2 of 3 plays, one minute from its start.
+    fn playing(time: Instant) -> Snapshot {
+        let mut now = snapshot(3);
+        now.playback = Playback::Playing;
+        now.queue_index = Some(1);
+        now.next = NextTrack::NoGap;
+        now.current = Some(CurrentTrack {
+            entry: now.queue[1].clone(),
+            position: Some(Position {
+                reported: Duration::from_secs(60),
+                at: time,
+                is_moving: true,
+            }),
+            duration: Some(Duration::from_secs(200)),
+        });
+        now
+    }
+
+    #[test]
+    fn everything_fits_on_80_by_24() {
+        let time = Instant::now();
+        let app = app(vec![
+            container("Albums"),
+            Object::Item(item("A Track")),
+            Object::Item(unplayable_item("Broken")),
+        ]);
+        let now = playing(time);
+        let rows = screen(&app, &now, time + Duration::from_secs(2), (80, 24));
+        let expected = [
+            "╭ Library ─────────────────────────────╮╭ Queue, 2 of 3 ───────────────────────╮",
+            "│Albums                            12 >││  track 1                         3:20│",
+            "│A Track                           3:20││> track 2                         3:20│",
+            "│Broken                         no file││  track 3                         3:20│",
+        ];
+        assert_eq!(rows[..4], expected);
+        let status = [
+            "Playing track 2 - The Artist - The Album                                        ",
+            "1:02 ━━━━━━━━━━━━━━━━━━─────────────────────────────────────────  3:20  volume 24",
+            "source: FLAC 24-bit / 192 kHz, 5204 kbps                            next: no gap",
+            "? help   q quit   Tab other side   a add   A play now   Space pause             ",
+        ];
+        assert_eq!(rows[20], status[0]);
+        assert!(rows[21].starts_with("1:02 ━") && rows[21].ends_with(" 3:20  volume 24"));
+        assert_eq!(rows[22], status[2]);
+        assert_eq!(rows[23], status[3]);
+    }
+
+    #[test]
+    fn the_longest_words_fit_too() {
+        let time = Instant::now();
+        let mut now = playing(time);
+        now.next = NextTrack::Gap(GapReason::ChangedTooLate);
+        now.volume = Some(100);
+        let text = text_of(&app(vec![]), &now);
+        assert!(text.contains("source: FLAC 24-bit / 192 kHz, 5204 kbps"));
+        assert!(text.contains("next: gap, changed too late"));
+        assert!(text.contains("volume 100"));
+    }
+
+    #[test]
+    fn no_text_claims_an_output_format() {
+        let text = text_of(&app(vec![]), &playing(Instant::now())).to_lowercase();
+        assert!(!text.contains("output"));
+    }
+
+    #[test]
+    fn the_bar_shows_the_part_that_played() {
+        let time = Instant::now();
+        let mut current = playing(time).current.unwrap();
+        let line = |current: &CurrentTrack, later: u64| {
+            progress_line(current, time + Duration::from_secs(later), 30).to_string()
+        };
+        // 20 columns for 200 seconds.
+        assert_eq!(line(&current, 0), "1:00 ━━━━━━────────────── 3:20");
+        assert_eq!(line(&current, 41), "1:41 ━━━━━━━━━━────────── 3:20");
+        // An estimate never goes past the end.
+        assert_eq!(line(&current, 900), "3:20 ━━━━━━━━━━━━━━━━━━━━ 3:20");
+        current.duration = None;
+        assert_eq!(line(&current, 0), "1:00");
+        current.duration = Some(Duration::ZERO);
+        assert_eq!(line(&current, 0), "1:00");
+        current.duration = Some(Duration::from_secs(200));
+        current.position = None;
+        assert_eq!(line(&current, 0), "-:-- ──────────────────── 3:20");
+    }
+
+    #[test]
+    fn no_size_of_the_terminal_is_a_problem() {
+        let time = Instant::now();
+        let mut app = app((0..50).map(|_| container("x")).collect());
+        let now = playing(time);
+        for shows_help in [false, true] {
+            app.shows_help = shows_help;
+            for width in [1, 2, 3, 5, 10, 20, 41, 79, 200] {
+                for height in [1, 2, 3, 4, 5, 6, 7, 10, 24] {
+                    screen(&app, &now, time, (width, height));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_list_keeps_the_selection_on_the_screen() {
+        for (row, expected) in [(0, 0), (4, 0), (5, 0), (6, 1), (50, 45), (95, 90), (99, 90)] {
+            assert_eq!(first_row(row, 10, 100), expected, "row {row}");
+        }
+        assert_eq!(first_row(2, 10, 3), 0);
+
+        let mut app = app((0..100).map(|n| container(&format!("album {n}"))).collect());
+        for _ in 0..50 {
+            app.key(KeyEvent::from(KeyCode::Down), &snapshot(0));
+            let selected = format!("album {} ", app.level.selected);
+            assert!(text_of(&app, &snapshot(0)).contains(&selected));
+        }
+    }
+
+    #[test]
+    fn a_long_queue_follows_the_music() {
+        let mut now = snapshot(100);
+        now.queue_index = Some(70);
+        assert!(text_of(&app(vec![]), &now).contains("> track 71 "));
+    }
+
+    #[test]
+    fn problems_are_told_in_words() {
+        let app = app(vec![]);
+        let mut now = snapshot(0);
+        now.is_offline = true;
+        assert!(text_of(&app, &now).contains("The amplifier does not answer."));
+        now.error = Some(PlayerError::NeverOpened);
+        assert!(text_of(&app, &now).contains("A firewall can be the cause."));
+        now.playback = Playback::OtherApp;
+        assert!(text_of(&app, &now).contains("Another app uses the amplifier"));
+
+        let mut app = App::new();
+        let Some(Action::Browse { level, .. }) = app.wanted_page() else {
+            panic!("no first page");
+        };
+        assert!(text_of(&app, &snapshot(0)).contains("Loading..."));
+        app.page(level, Err(LibraryError::Closed));
+        assert!(text_of(&app, &snapshot(0)).contains("Press r"));
+    }
+
+    #[test]
+    fn the_help_names_every_key() {
+        let mut app = app(vec![]);
+        app.shows_help = true;
+        let text = text_of(&app, &snapshot(0));
+        for (keys, meaning) in HELP {
+            assert!(text.contains(keys) && text.contains(meaning), "{keys}");
+        }
+    }
+
+    #[test]
+    fn a_title_cannot_leave_its_place() {
+        let title = "wide 音楽 🎵 ".repeat(20);
+        let app = app(vec![Object::Item(item(&title))]);
+        let rows = screen(&app, &snapshot(0), Instant::now(), (80, 24));
+        assert!(rows[1].contains("3:20│"));
+    }
+}

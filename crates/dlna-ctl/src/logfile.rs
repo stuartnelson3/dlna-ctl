@@ -1,0 +1,65 @@
+//! The log. It goes only to a file, because the screen has no room for it.
+
+use std::fs::OpenOptions;
+use std::io::{self, Write};
+use std::path::Path;
+use std::time::Instant;
+
+use env_logger::{Builder, Target};
+use log::LevelFilter;
+
+/// Adds to the file. `RUST_LOG` changes the level. Only the debug level has
+/// titles and addresses.
+pub fn start(path: &Path) -> io::Result<()> {
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    // The log can show what someone listens to.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options.open(path)?;
+    let start = Instant::now();
+    Builder::new()
+        .filter_level(LevelFilter::Info)
+        .parse_default_env()
+        .target(Target::Pipe(Box::new(file)))
+        .format(move |output, record| {
+            let time = start.elapsed().as_secs_f32();
+            let text = clean(&record.args().to_string());
+            writeln!(output, "{time:9.3} {} {text}", record.level())
+        })
+        .init();
+    Ok(())
+}
+
+/// One line for each record, and nothing that a terminal would act on.
+fn clean(text: &str) -> String {
+    text.replace(char::is_control, " ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_record_is_one_line_without_control_characters() {
+        assert_eq!(clean("a\nb\u{1b}[2Jc\u{9b}d"), "a b [2Jc d");
+        assert_eq!(clean("Sigur Rós"), "Sigur Rós");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_user_can_read_the_log() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("log");
+        start(&path).unwrap();
+        log::info!("one\ntwo");
+        log::debug!("a title");
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let content = std::fs::read_to_string(&path).unwrap();
+        assert!(content.contains("INFO one two\n"), "{content}");
+        assert!(!content.contains("a title"));
+    }
+}

@@ -2,7 +2,7 @@
 
 Update this document in the same commit as any behaviour it describes.
 
-**Status:** M1, M2 and M3 are done, and M4 comes next. The commit that adds the test for a control changes its status to `done` and names the test.
+**Status:** M1 to M4 are done, and M5 comes next. The commit that adds the test for a control changes its status to `done` and names the test.
 
 ## Trust boundary
 
@@ -36,7 +36,8 @@ The config file and the command line are trusted. The person who runs the progra
 | Bad numbers | Checked parsing for position, duration, volume, counts and source format. No arithmetic that can overflow | M1 | done: tests in `didl.rs`, `time.rs`, `av_transport.rs` and `rendering_control.rs` |
 | Volume change that nobody asked for | See "Volume" | M3 | done: tests in `player/tests.rs` and `playback.rs`. The random tests check that each write follows one key press |
 | Another device takes the place of a pinned one | If a pinned device does not answer, search for it, and accept only a reply from the same address. The port can differ, because the SA2 changes it after a restart. Never use another device | M2 | done: tests in `pinned.rs` |
-| Private data in logs | Log only to `--log-file`. Log titles and addresses only at debug level. Remove control characters from logged text | M4 | planned |
+| Private data in logs | Log only to `--log-file`. Log titles and addresses only at debug level. Remove control characters from logged text. Only the user can read the file | M4 | done: tests in `logfile.rs` |
+| Music that plays on after the program ends | A signal stops the music. The main thread waits for it, and not the thread of the screen, because `crossterm` can hang when the terminal closes | M4 | done: tests in `main.rs` and `signals.rs`. Tried with a real terminal |
 | Supply chain | Short dependency list, committed lockfile, `cargo-deny` and `cargo-audit` in CI, and a weekly `cargo-audit` | M0 | done: `ci.yml`, `scheduled.yml` |
 
 ### Address policy
