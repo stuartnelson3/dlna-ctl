@@ -11,6 +11,7 @@ repository.workspace = true
 dlna-ctl-upnp.workspace = true
 
 [dev-dependencies]
+proptest.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "signal", "time"] }
 
 # Cargo does not run the tests of an example without this.

@@ -1,6 +1,6 @@
 # Design: the player
 
-This document describes how the player gives the amp music without gaps, and how it decides what to do. Nothing here is built yet. M2 builds the stream. M3 builds `step`.
+This document describes how the player gives the amp music without gaps, and how it decides what to do. The stream is in `dlna-ctl-upnp`. `step` is in `player.rs` of `dlna-ctl-core`.
 
 ## Why a stream
 
@@ -60,7 +60,7 @@ A **segment** is one track in a stream. It has the `EntryId`, a copy of the trac
 The amp reports one position for the whole stream. A pure function turns that into a track and a position in the track:
 
 ```rust
-fn locate(segments: &[Segment], stream_position: Duration) -> Option<(&Segment, Duration)>
+fn place_at(&self, position: Duration) -> Option<Place>   // on Stream
 ```
 
 So a track change needs no signal from the amp, and the same track twice in a row is not a special case.
@@ -118,20 +118,19 @@ On the test server, a start at 5 minutes in a 24-bit/192 kHz track took about 0.
 ## `step`
 
 ```rust
-fn step(state: PlayerState, input: Input) -> (PlayerState, Vec<Effect>) {
+fn step(state: PlayerState, now: Duration, input: Input) -> (PlayerState, Vec<Effect>) {
     let state = observe(state, input);   // what do we now know and want?
     next_effect(state)                   // what follows, if anything?
 }
 ```
 
-`step` does no I/O, reads no clock and is not async. A driver runs each effect and feeds its result back in as an `Input`.
+`now` is the time since the program started. `step` does no I/O, reads no clock and is not async. A driver runs each effect and feeds its result back in as an `Input`.
 
 | Input | Content |
 |---|---|
-| `Tick` | The current time, as a `Duration` since the controller started |
+| `Tick` | Only the time changed. The driver sends one every 250 ms |
 | `Command` | One user action |
-| `Polled` | Transport state, `TrackURI`, position and duration, each optional |
-| `Done` | The result of any other request to the amp: success, UPnP fault with its code, or no usable reply |
+| `Done` | The result of one request to the amp: what it said, a UPnP fault with its code, or no usable reply. A poll gives the transport state, `TrackURI`, position and duration, each optional |
 | `Stream` | News from the feeder: the amp opened the stream, a track is sent, a track does not match, or the media server failed |
 
 ### One request to the amp at a time
@@ -163,23 +162,25 @@ Each field holds one fact. No field can be worked out from the others.
 
 | Field | Meaning |
 |---|---|
-| `now` | Time from the last `Tick`. The driver ticks every 250 ms |
+| `now` | The time of this step |
 | `queue` | The entries, each with its own `EntryId`, and a cursor |
 | `stream` | The segments, whether it is joined or direct, and whether it is complete. Or nothing |
-| `phase` | `Idle`, `Starting`, `Following`, `Paused { track, position }`, `Stopped` or `Detached` |
+| `phase` | `Idle`, `Starting`, `Following`, `Stopping`, `Paused`, `Stopped` or `Detached`. It holds what only that phase needs, such as the stream |
+| `transport` | What the amp does: its last report, or a command that it accepted since then. If it plays, a new start sends `Stop` first |
 | `link` | `Online` or `Offline { retry_at }` |
 | `last_position` | The last real position in the stream, and when it arrived. Never an estimate |
 | `wanted` | The user action that waits for the request slot |
 | `in_flight` | The current request |
 | `generation` | The count of streams |
 
-The current track is not a field. `locate` finds it from `stream` and `last_position`.
+The current track is not a field. `place_at` finds it from `stream` and `last_position`.
 
 | Phase | Meaning |
 |---|---|
 | `Idle` | We have put nothing on the amp |
 | `Starting` | We sent a stream and wait for the first `PLAYING` |
 | `Following` | Our stream plays, or our direct track is on pause |
+| `Stopping` | The amp must stop, and then another phase follows |
 | `Paused` | We stopped our joined stream, and know where to go on |
 | `Stopped` | Our track is known but does not play |
 | `Detached` | Another app uses the amp |
@@ -195,7 +196,7 @@ The cursor has two forms:
 - `At(i)`: entry `i` is the current track. The next track is `i + 1`. Invariant: `i < len`.
 - `Before(i)`: the current track is not in the queue. The next track is `i`. Invariant: `i <= len`.
 
-A segment has a copy of its track, so the queue can change without an effect on the sound:
+A segment shares its track with the queue, so the queue can change without an effect on the sound:
 
 - **Remove the playing track:** the cursor becomes `Before(i)`. The track plays to its end, and the one that followed it plays next.
 - **Clear the queue:** the cursor becomes `Before(0)`. The track plays to its end. A track added in the meantime plays next.
@@ -221,14 +222,16 @@ In `Following`, use the first rule that applies:
    - Otherwise someone stopped the amp. Go to `Stopped`.
 4. **The state is `TRANSITIONING`.** Decide nothing.
 5. **The state is `PAUSED_PLAYBACK` and the stream is joined.** Another remote paused it, or the amp gave up after it got no audio. The amp cannot go on by itself. Send `Stop`, close the stream and go to `Paused`.
-6. **Anything else.** Note whether the amp plays or is paused. Store the position only if it plays, because the SA2 reports a wrong one at the end. If `locate` gives a new track, move the cursor.
+6. **Anything else.** Note whether the amp plays or is paused. Store the position only if it plays, because the SA2 reports a wrong one at the end. If `place_at` gives a new track, move the cursor.
 
 **Send no request at a track change inside a stream.** The one exception is a wrong track, as described above.
 
 In the other phases:
 
 - **`Starting`:** ignore the poll until the state is `PLAYING` and `TrackURI` is ours or missing. After 20 s without that, report an error and go to `Stopped`. If the amp never opened the stream, the error says so and names the firewall, because that is the likely cause.
-- **`Paused` and `Stopped`:** if the amp plays the URL of our direct track, go to `Following`. If it plays an unknown URL, go to `Detached`.
+- **`Stopping`:** if another app took over, go to `Detached` and send nothing.
+- **`Stopped`:** if the amp plays the URL of our direct track, go to `Following`. If it plays an unknown URL, go to `Detached`.
+- **`Paused`:** change nothing, also if another app plays. Our place in the track is worth more than that news, and nothing goes to the amp until the user wants it.
 - **`Idle` and `Detached`:** show what the amp reports. Change nothing.
 
 ### Constants
@@ -250,7 +253,7 @@ Each of these is a way for a simpler design to fail. Each one needs a test.
 
 - **The amp reports an old state after a command.** For the settle time after `Stop`, `Pause` or `Play`, ignore a transport state that disagrees with the command.
 - **The amp waits for audio, and the player waits for `PLAYING`.** The limit must move in `TRANSITIONING` too, or both wait forever.
-- **An old position belongs to an old stream.** Each new stream starts at zero. Clear `last_position` at each start, or `locate` names the wrong track.
+- **An old position belongs to an old stream.** Each new stream starts at zero. Clear `last_position` at each start, or `place_at` names the wrong track.
 - **An old key press arrives late.** When the amp goes offline, drop every user action that waits. A volume press must not take effect minutes later.
 - **The amp is offline, but the music plays.** Polls can fail while the stream works. Continue to send.
 - **The media server fails in the middle of a track.** The stream is then complete, but too short. Go to `Stopped` with an error. Do not start the next track, because the fault would then run through the whole queue.
@@ -283,6 +286,9 @@ A zero position is a real value at the start of a stream. Only a zero duration b
 ## User actions
 
 - **Any other fault on `SetUri`:** report it and go to `Stopped`. Do not skip to the next track.
+- **Next on the last track:** stop. The queue is then over.
+- **A seek in a joined stream** waits 300 ms for the next press, so that a held key starts one stream and not ten.
+- **A seek in a direct track that did not start yet** does nothing.
 - **Pause while `Starting`:** go to `Paused` at the place where the stream was to start.
 - **Play while `Paused`:** start a new stream at that place. A change to the queue in the meantime is free. The paused track goes on also if it is no longer in the queue.
 - **Play while `Stopped`:** start the current track again from its beginning.
@@ -314,6 +320,8 @@ The amp drives speakers directly, so a wrong value is loud.
 
 - One key press sends one read, then one write. Presses made during that pair are ignored. A held key cannot build up a jump.
 - `+` never lowers the volume. It does nothing at or above the limit.
+- The amp's own range comes from its service description. If there is none, there is no write.
+- The player also reads the volume every ten seconds, because someone can change it at the amp.
 - If the read fails, there is no write. A failed write is not sent again.
 
 ## What the snapshot says about the next track
@@ -338,7 +346,7 @@ It describes the file on the server. The amp may resample, so no name and no tex
 |---|---|---|
 | FLAC joiner | `dlna-ctl-upnp` | It reads untrusted bytes, and this crate has the lints and the fuzz targets for that |
 | Stream server | `dlna-ctl-upnp` | It uses `hyper`, and the core has no HTTP types |
-| Segments, `locate`, the limit, `step` | `dlna-ctl-core` | These are playback decisions |
+| Segments, `place_at`, the limit, `step` | `dlna-ctl-core` | These are playback decisions |
 
 ## Assumptions
 

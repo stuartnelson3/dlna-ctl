@@ -1,0 +1,1208 @@
+//! Every playback decision, in one function without I/O.
+//!
+//! [`step`] takes the state, the time and one [`Input`]. It gives the new state
+//! and a list of [`Effect`]s. A driver runs the effects and feeds each result
+//! back in. `docs/DESIGN.md` explains the rules.
+
+use std::time::Duration;
+
+use dlna_ctl_upnp::address::HttpUrl;
+use dlna_ctl_upnp::av_transport::TransportState;
+use dlna_ctl_upnp::flac_track::FlacTrackError;
+use dlna_ctl_upnp::rendering_control::VolumeRange;
+use dlna_ctl_upnp::stream_server::OpenError;
+
+use crate::pacing::Progress;
+use crate::queue::{Entry, EntryId, Queue, Track};
+use crate::stream::{LastPosition, Place, Segment, Source, Stream, Unfit};
+
+/// How long the amp can report an old state after a command.
+const SETTLE: Duration = Duration::from_secs(3);
+/// The longest wait for the first `PLAYING`. The SA2 needed up to 9.5 s.
+const START_LIMIT: Duration = Duration::from_secs(20);
+const POLL_PLAYING: Duration = Duration::from_secs(1);
+const POLL_IDLE: Duration = Duration::from_secs(5);
+/// Someone can change the volume at the amp.
+const READ_VOLUME: Duration = Duration::from_secs(10);
+const RETRY_AFTER: Duration = Duration::from_millis(500);
+const MAX_RETRIES: u32 = 3;
+const FIRST_BACKOFF: Duration = Duration::from_secs(1);
+const MAX_BACKOFF: Duration = Duration::from_secs(30);
+/// How long to wait for the next key press before a seek starts a new stream.
+const SEEK_PAUSE: Duration = Duration::from_millis(300);
+/// A seek stops this long before the end of a track.
+const SEEK_END: Duration = Duration::from_secs(1);
+const VOLUME_STEP: u16 = 2;
+
+/// What the user wants.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    Play,
+    Pause,
+    /// Pause if it plays, or else play.
+    TogglePause,
+    Stop,
+    Next,
+    Previous,
+    Jump(EntryId),
+    /// To a position in the current track.
+    SeekTo(Duration),
+    SeekForward(Duration),
+    SeekBack(Duration),
+    VolumeUp,
+    VolumeDown,
+    /// Adds to the end of the queue. This does not start the music.
+    Add(Vec<Track>),
+    /// Puts these in the place of the queue, and plays them.
+    Replace(Vec<Track>),
+    /// The sound goes on if it is the current track.
+    Remove(EntryId),
+    /// The current track plays to its end.
+    Clear,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Input {
+    /// Only the time changed.
+    Tick,
+    Command(Command),
+    /// The result of the request with this number.
+    Done(u64, Result<Reply, AmpError>),
+    /// Something happened to the stream with this generation.
+    Stream(u64, News),
+    /// Stop the music, and accept no more commands.
+    Shutdown,
+}
+
+/// What the amp said.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reply {
+    /// It did what the request asked for.
+    Accepted,
+    Poll(Poll),
+    /// Each value is missing if the amp does not give it.
+    Volume {
+        volume: Option<u16>,
+        range: Option<VolumeRange>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Poll {
+    pub state: TransportState,
+    pub track_uri: Option<String>,
+    pub position: Option<Duration>,
+    pub duration: Option<Duration>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AmpError {
+    /// The amp refused, with this UPnP code if it sent one.
+    Fault(Option<u32>),
+    /// Nobody knows whether the amp got the request.
+    NoReply,
+}
+
+/// What the feeder says about a joined stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum News {
+    /// The port is open.
+    Ready(HttpUrl),
+    PortFailed(OpenError),
+    /// The amp asked for the stream.
+    Opened,
+    /// The audio of this track begins here.
+    TrackStarted(Segment),
+    /// All of the last track is sent, up to this place in the stream. The
+    /// feeder waits for [`Effect::Append`].
+    TrackSent(Duration),
+    /// This track cannot follow in the stream, which ends here.
+    DoesNotFit {
+        entry: EntryId,
+        reason: Unfit,
+        end: Duration,
+    },
+    /// This track cannot be read any further. The stream ends here.
+    TrackFailed {
+        entry: Entry,
+        error: FlacTrackError,
+        end: Duration,
+    },
+}
+
+/// Something for the driver to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Effect {
+    /// Needs exactly one [`Input::Done`] with the same number. There is never
+    /// a second one before that, except after [`Input::Shutdown`].
+    Request(u64, AmpRequest),
+    /// Opens a port and sends this track. The stream before it ends.
+    OpenStream {
+        generation: u64,
+        place: Place,
+    },
+    /// The answer to [`News::TrackSent`]. `None` ends the stream.
+    Append(Option<Entry>),
+    /// The amp plays, so nobody else needs the port.
+    ClosePort,
+    CloseStream,
+    /// The answer to [`Input::Shutdown`].
+    Finished(StopResult),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AmpRequest {
+    /// The entry gives the metadata.
+    SetUri(HttpUrl, Entry),
+    Play,
+    Pause,
+    Stop,
+    Seek(Duration),
+    GetVolume,
+    SetVolume(u16),
+    Poll,
+}
+
+impl AmpRequest {
+    /// Whether it changes nothing on the amp.
+    fn is_read(&self) -> bool {
+        matches!(self, Self::Poll | Self::GetVolume)
+    }
+}
+
+/// How a quit ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopResult {
+    /// The amp confirmed it.
+    Stopped,
+    /// The amp did not play music from this program.
+    NothingToStop,
+    NotConfirmed,
+}
+
+/// Something that the user should know.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlayerError {
+    /// The amp does not answer, so the command had no effect.
+    Offline,
+    PortFailed(OpenError),
+    /// The amp accepted the stream, but never asked for it. A firewall is the
+    /// likely cause. The SA2 also does this for two minutes after a lost
+    /// connection.
+    NeverOpened,
+    DidNotStart,
+    /// The amp refused a command, with this UPnP code if it sent one.
+    Refused(Option<u32>),
+    StopNotConfirmed,
+    TrackFailed(Entry, FlacTrackError),
+    /// The track stopped, and nobody knows whether that was its end.
+    LengthUnknown,
+    /// The amp gives no volume or no range, so a change is not safe.
+    VolumeUnknown,
+    QueueFull,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Phase {
+    /// The amp has nothing from us, or the queue is over.
+    Idle,
+    /// A stream is on its way. We wait for the first `PLAYING`.
+    Starting(Starting),
+    /// The amp plays our stream, or our direct track is on pause.
+    Following(Following),
+    /// The music must end, and then this phase follows.
+    Stopping(Halt),
+    /// We stopped our joined stream, and know where to go on.
+    Paused(Place),
+    /// The current track does not play. If it is a direct one, someone else
+    /// can start it again.
+    Stopped(Option<Stream>),
+    /// Another app uses the amp.
+    Detached,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Halt {
+    Idle,
+    Paused(Place),
+    Stopped,
+}
+
+impl Halt {
+    fn phase(self) -> Phase {
+        match self {
+            Self::Idle => Phase::Idle,
+            Self::Paused(place) => Phase::Paused(place),
+            Self::Stopped => Phase::Stopped(None),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Starting {
+    pub(crate) stream: Stream,
+    stage: Stage,
+    /// Do not send the next request before this time.
+    not_before: Duration,
+    retries: u32,
+    is_opened: bool,
+}
+
+/// What a start waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    /// The end of the old music. Then the port, for a joined stream.
+    Clear,
+    /// The URL of the port.
+    Port,
+    /// `SetAVTransportURI`
+    Load,
+    /// `Play`
+    Play,
+    /// The first `PLAYING`.
+    Sound {
+        since: Duration,
+        /// Whether the amp left the state that it had before.
+        has_changed: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Following {
+    pub(crate) stream: Stream,
+    /// The number of the segment that the cursor of the queue stands for.
+    segment: usize,
+    pub(crate) last: LastPosition,
+    /// Only a direct track can be on pause.
+    pub(crate) is_paused: bool,
+    /// Until then, the amp can still report the state before our command.
+    settles_at: Duration,
+    /// The user wants this, and the amp does not know it yet.
+    pause_wanted: Option<bool>,
+    seek_wanted: Option<Duration>,
+}
+
+impl Following {
+    /// The position in the current track.
+    pub(crate) fn place(&self) -> Option<Place> {
+        let position = self.last.reported?.position;
+        self.stream.place_at(position)
+    }
+
+    /// Whether this can be our own command that the amp does not show yet.
+    fn is_old(&self, state: TransportState, now: Duration) -> bool {
+        let expected = if self.is_paused {
+            TransportState::Paused
+        } else {
+            TransportState::Playing
+        };
+        now < self.settles_at && state != expected
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Link {
+    Online,
+    Offline { retry_at: Duration, delay: Duration },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VolumeChange {
+    Up,
+    Down,
+    /// The new value is known.
+    To(u16),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct InFlight {
+    number: u64,
+    generation: u64,
+    request: AmpRequest,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlayerState {
+    now: Duration,
+    pub(crate) queue: Queue,
+    pub(crate) phase: Phase,
+    /// Counts the streams.
+    generation: u64,
+    link: Link,
+    /// What the amp does, from its last report or from a command that it
+    /// accepted since then.
+    transport: Option<TransportState>,
+    /// The URL that we put on the amp last.
+    loaded: Option<HttpUrl>,
+    /// Whether the driver has a stream.
+    has_stream: bool,
+    in_flight: Option<InFlight>,
+    requests: u64,
+    poll_at: Duration,
+    pub(crate) volume: Option<u16>,
+    max_volume: Option<u16>,
+    volume_wanted: Option<VolumeChange>,
+    read_volume_at: Duration,
+    pub(crate) error: Option<PlayerError>,
+    shutdown: Option<StopResult>,
+    is_finished: bool,
+}
+
+/// Gives the next state, and what to do now. `now` is the time since the
+/// program started. It never goes back.
+pub fn step(mut state: PlayerState, now: Duration, input: Input) -> (PlayerState, Vec<Effect>) {
+    state.now = now;
+    let mut effects = Vec::new();
+    state.observe(input, &mut effects);
+    while let Some(effect) = state.next_effect() {
+        effects.push(effect);
+    }
+    (state, effects)
+}
+
+impl PlayerState {
+    /// `max_volume` is a limit of the user, below the one of the amp.
+    pub fn new(max_volume: Option<u16>) -> Self {
+        Self {
+            now: Duration::ZERO,
+            queue: Queue::default(),
+            phase: Phase::Idle,
+            generation: 0,
+            link: Link::Online,
+            transport: None,
+            loaded: None,
+            has_stream: false,
+            in_flight: None,
+            requests: 0,
+            poll_at: Duration::ZERO,
+            volume: None,
+            max_volume,
+            volume_wanted: None,
+            read_volume_at: Duration::ZERO,
+            error: None,
+            shutdown: None,
+            is_finished: false,
+        }
+    }
+
+    pub fn is_offline(&self) -> bool {
+        matches!(self.link, Link::Offline { .. })
+    }
+
+    /// The base for the limit of the feeder. Missing until the amp plays.
+    pub fn progress(&self) -> Option<Progress> {
+        match &self.phase {
+            Phase::Following(following) => Some(following.last.progress()),
+            _ => None,
+        }
+    }
+
+    // What do we now know and want?
+
+    fn observe(&mut self, input: Input, effects: &mut Vec<Effect>) {
+        match input {
+            Input::Tick => {}
+            Input::Command(command) if self.shutdown.is_none() => self.command(command),
+            Input::Command(_) => {}
+            Input::Done(number, result) => self.done(number, result, effects),
+            Input::Stream(generation, news) if generation == self.generation => {
+                self.news(news, effects);
+            }
+            Input::Stream(..) => {}
+            Input::Shutdown => self.shut_down(),
+        }
+        self.check_start_limit();
+    }
+
+    fn command(&mut self, command: Command) {
+        self.error = None;
+        // Changes to the queue need no amp.
+        match command {
+            Command::Add(tracks) => return self.add(tracks),
+            Command::Remove(id) => return self.queue.remove(id),
+            Command::Clear => return self.queue.clear(),
+            _ if self.is_offline() => {
+                self.error = Some(PlayerError::Offline);
+                return;
+            }
+            _ => {}
+        }
+        match command {
+            Command::Play => self.play(),
+            Command::Pause => self.pause(),
+            Command::TogglePause if self.is_playing() => self.pause(),
+            Command::TogglePause => self.play(),
+            Command::Stop => self.stop(),
+            Command::Next => match self.queue.next() {
+                Some(index) => self.play_index(index),
+                None => self.end_queue(),
+            },
+            Command::Previous => {
+                if let Some(index) = self.queue.previous() {
+                    self.play_index(index);
+                }
+            }
+            Command::Jump(id) => {
+                if let Some(index) = self.queue.index_of(id) {
+                    self.play_index(index);
+                }
+            }
+            Command::SeekTo(position) => self.seek(|_| position),
+            Command::SeekForward(time) => self.seek(|position| position.saturating_add(time)),
+            Command::SeekBack(time) => self.seek(|position| position.saturating_sub(time)),
+            Command::VolumeUp => self.change_volume(VolumeChange::Up),
+            Command::VolumeDown => self.change_volume(VolumeChange::Down),
+            Command::Replace(tracks) if !tracks.is_empty() => {
+                self.queue.clear();
+                self.add(tracks);
+                self.play_index(0);
+            }
+            Command::Replace(_) => {}
+            // Done above.
+            Command::Add(_) | Command::Remove(_) | Command::Clear => {}
+        }
+    }
+
+    fn add(&mut self, tracks: Vec<Track>) {
+        if !self.queue.add(tracks) {
+            self.error = Some(PlayerError::QueueFull);
+        }
+    }
+
+    /// Whether the user hears music from us, or soon will.
+    pub(crate) fn is_playing(&self) -> bool {
+        match &self.phase {
+            Phase::Starting(_) => true,
+            Phase::Following(following) => !following.pause_wanted.unwrap_or(following.is_paused),
+            _ => false,
+        }
+    }
+
+    fn play(&mut self) {
+        match &mut self.phase {
+            Phase::Starting(_) => {}
+            Phase::Following(following) => {
+                following.pause_wanted = following.is_paused.then_some(false);
+            }
+            Phase::Paused(place) | Phase::Stopping(Halt::Paused(place)) => {
+                let place = place.clone();
+                self.start(place);
+            }
+            Phase::Idle | Phase::Stopped(_) | Phase::Detached | Phase::Stopping(_) => {
+                if let Some(index) = self.queue.resume() {
+                    self.play_index(index);
+                }
+            }
+        }
+    }
+
+    fn pause(&mut self) {
+        match &mut self.phase {
+            Phase::Starting(starting) => {
+                if let Some(place) = starting.stream.first_place() {
+                    self.phase = Phase::Stopping(Halt::Paused(place));
+                }
+            }
+            Phase::Following(following) if following.stream.source == Source::Direct => {
+                following.pause_wanted = (!following.is_paused).then_some(true);
+            }
+            Phase::Following(following) => {
+                // Without a position, go on at the start of the track.
+                let first = following.stream.first_place();
+                if let Some(place) = following.place().or(first) {
+                    self.phase = Phase::Stopping(Halt::Paused(place));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn stop(&mut self) {
+        match self.phase {
+            Phase::Starting(_) | Phase::Following(_) | Phase::Stopping(_) => {
+                self.phase = Phase::Stopping(Halt::Stopped);
+            }
+            Phase::Paused(_) => self.phase = Phase::Stopped(None),
+            Phase::Idle | Phase::Stopped(_) | Phase::Detached => {}
+        }
+    }
+
+    /// Every track played, or the user skipped the last one.
+    fn end_queue(&mut self) {
+        self.queue.finish();
+        match self.phase {
+            Phase::Starting(_) | Phase::Following(_) | Phase::Stopping(_) => {
+                self.phase = Phase::Stopping(Halt::Idle);
+            }
+            Phase::Paused(_) | Phase::Stopped(_) => self.phase = Phase::Idle,
+            Phase::Idle | Phase::Detached => {}
+        }
+    }
+
+    /// Plays an entry of the queue from its beginning.
+    fn play_index(&mut self, index: usize) {
+        self.queue.go_to(index);
+        if let Some(entry) = self.queue.get(index) {
+            self.start(Place {
+                entry: entry.clone(),
+                position: Duration::ZERO,
+            });
+        }
+    }
+
+    fn start(&mut self, place: Place) {
+        let source = if place.entry.track.is_flac() {
+            Source::Joined
+        } else {
+            Source::Direct
+        };
+        self.start_from(source, place);
+    }
+
+    /// From here on, all news of the stream before this one is old.
+    fn start_from(&mut self, source: Source, place: Place) {
+        self.generation += 1;
+        self.phase = Phase::Starting(Starting {
+            stream: Stream::new(source, place.entry, place.position),
+            stage: Stage::Clear,
+            not_before: Duration::ZERO,
+            retries: 0,
+            is_opened: false,
+        });
+    }
+
+    /// `target` gives the new position in the track from the old one.
+    fn seek(&mut self, target: impl Fn(Duration) -> Duration) {
+        let now = self.now;
+        let place = match &self.phase {
+            Phase::Starting(starting) => starting.stream.first_place(),
+            Phase::Following(following) => {
+                // Another press counts from the target of the one before it.
+                let on_its_way = match &self.in_flight {
+                    Some(InFlight {
+                        request: AmpRequest::Seek(position),
+                        ..
+                    }) => Some(*position),
+                    _ => None,
+                };
+                let target = following.seek_wanted.or(on_its_way);
+                following.place().map(|place| Place {
+                    position: target.unwrap_or(place.position),
+                    ..place
+                })
+            }
+            Phase::Paused(place) => Some(place.clone()),
+            _ => None,
+        };
+        let Some(mut place) = place else {
+            return;
+        };
+        place.position = target(place.position);
+        if let Some(duration) = place.entry.track.resource.duration {
+            place.position = place.position.min(duration.saturating_sub(SEEK_END));
+        }
+        match &mut self.phase {
+            Phase::Following(following) if following.stream.source == Source::Direct => {
+                following.seek_wanted = Some(place.position);
+            }
+            // A direct track cannot start in the middle.
+            Phase::Starting(starting) if starting.stream.source == Source::Direct => {}
+            Phase::Starting(_) | Phase::Following(_) => {
+                self.start(place);
+                if let Phase::Starting(starting) = &mut self.phase {
+                    starting.not_before = now + SEEK_PAUSE;
+                }
+            }
+            Phase::Paused(paused) => *paused = place,
+            _ => {}
+        }
+    }
+
+    /// One key press is one change. Another press before the end of this one
+    /// has no effect, so a held key cannot build up a jump.
+    fn change_volume(&mut self, change: VolumeChange) {
+        self.volume_wanted.get_or_insert(change);
+    }
+
+    fn shut_down(&mut self) {
+        if self.shutdown.is_some() {
+            return;
+        }
+        self.shutdown = Some(StopResult::NothingToStop);
+        self.volume_wanted = None;
+        // A read changes nothing on the amp, so its result does not matter.
+        self.in_flight.take_if(|flight| flight.request.is_read());
+        // Nobody knows whether the amp got the last `Play` for a direct track.
+        if matches!(self.phase, Phase::Stopped(Some(_))) && self.has_sound() {
+            self.phase = Phase::Stopping(Halt::Stopped);
+        }
+        self.stop();
+    }
+
+    // The results of requests to the amp
+
+    fn done(&mut self, number: u64, result: Result<Reply, AmpError>, effects: &mut Vec<Effect>) {
+        let Some(flight) = self.in_flight.take_if(|flight| flight.number == number) else {
+            return;
+        };
+        // This is a fact about the amp, whatever the user did since then.
+        match (&flight.request, &result) {
+            (AmpRequest::Stop, Ok(_)) => self.transport = Some(TransportState::Stopped),
+            // It could be that the amp does not play. Do not try again.
+            (AmpRequest::Stop, Err(_)) => self.transport = None,
+            // Without a reply, the amp can still have started.
+            (AmpRequest::Play, Ok(_) | Err(AmpError::NoReply)) => {
+                self.transport = Some(TransportState::Transitioning);
+            }
+            _ => {}
+        }
+        if let Some(outcome) = &mut self.shutdown
+            && flight.request == AmpRequest::Stop
+        {
+            *outcome = match result {
+                Ok(_) => StopResult::Stopped,
+                Err(_) => StopResult::NotConfirmed,
+            };
+        }
+        if result == Err(AmpError::NoReply) {
+            self.go_offline(&flight.request);
+            return;
+        }
+        self.link = Link::Online;
+        match flight.request {
+            AmpRequest::GetVolume => self.volume_read(result),
+            AmpRequest::SetVolume(volume) => {
+                self.volume_wanted = None;
+                match result {
+                    Err(AmpError::Fault(code)) => self.error = Some(PlayerError::Refused(code)),
+                    _ => self.volume = Some(volume),
+                }
+            }
+            // The user started something else since then.
+            _ if flight.generation != self.generation => {}
+            AmpRequest::SetUri(..) | AmpRequest::Play | AmpRequest::Pause => {
+                self.transport_changed(&flight.request, result);
+            }
+            AmpRequest::Seek(position) => self.sought(position, result),
+            AmpRequest::Stop => {
+                if matches!((&self.phase, &result), (Phase::Stopping(_), Err(_))) {
+                    self.error = Some(PlayerError::StopNotConfirmed);
+                }
+            }
+            AmpRequest::Poll => {
+                if let Ok(Reply::Poll(poll)) = result {
+                    self.polled(&poll, effects);
+                }
+            }
+        }
+    }
+
+    /// Drops each action that waits. An old key press must not have an effect
+    /// when the amp comes back.
+    fn go_offline(&mut self, request: &AmpRequest) {
+        let delay = match self.link {
+            Link::Online => FIRST_BACKOFF,
+            Link::Offline { delay, .. } => (delay * 2).min(MAX_BACKOFF),
+        };
+        self.link = Link::Offline {
+            retry_at: self.now + delay,
+            delay,
+        };
+        self.volume_wanted = None;
+        match &mut self.phase {
+            Phase::Following(following) => {
+                following.pause_wanted = None;
+                following.seek_wanted = None;
+            }
+            Phase::Starting(starting) => {
+                // If the amp got the `Play`, the next poll shows it.
+                let is_direct = starting.stream.source == Source::Direct;
+                let stream =
+                    (is_direct && *request == AmpRequest::Play).then(|| starting.stream.clone());
+                self.phase = Phase::Stopped(stream);
+                self.error = Some(PlayerError::Offline);
+            }
+            // At a quit, `Stop` gets its one try.
+            Phase::Stopping(_) if self.shutdown.is_some() && *request != AmpRequest::Stop => {}
+            Phase::Stopping(halt) => {
+                let halt = halt.clone();
+                self.phase = halt.phase();
+                self.error = Some(PlayerError::StopNotConfirmed);
+            }
+            _ => {}
+        }
+    }
+
+    /// The amp answered a command of a start, or the user's pause.
+    fn transport_changed(&mut self, request: &AmpRequest, result: Result<Reply, AmpError>) {
+        let now = self.now;
+        match (&mut self.phase, result) {
+            (Phase::Starting(starting), Ok(_)) => {
+                starting.retries = 0;
+                starting.stage = if *request == AmpRequest::Play {
+                    self.poll_at = now;
+                    Stage::Sound {
+                        since: now,
+                        has_changed: false,
+                    }
+                } else {
+                    Stage::Play
+                };
+            }
+            // The amp can need a moment after a new URL.
+            (Phase::Starting(starting), Err(AmpError::Fault(Some(701 | 705))))
+                if starting.retries < MAX_RETRIES =>
+            {
+                starting.retries += 1;
+                starting.not_before = now + RETRY_AFTER;
+            }
+            (Phase::Starting(_), Err(AmpError::Fault(code))) => {
+                self.give_up(PlayerError::Refused(code));
+            }
+            (Phase::Following(following), Ok(_)) => {
+                following.is_paused = *request == AmpRequest::Pause;
+                following.settles_at = now + SETTLE;
+                self.poll_at = now + POLL_PLAYING;
+                // The time of the pause does not count as playing time.
+                if let Some(progress) = &mut following.last.reported {
+                    progress.at = now;
+                }
+            }
+            (Phase::Following(_), Err(AmpError::Fault(code))) => {
+                self.error = Some(PlayerError::Refused(code));
+            }
+            _ => {}
+        }
+    }
+
+    fn sought(&mut self, position: Duration, result: Result<Reply, AmpError>) {
+        let now = self.now;
+        match (&mut self.phase, result) {
+            (Phase::Following(following), Ok(_)) => {
+                following.last.reported = Some(Progress { position, at: now });
+            }
+            (_, Err(AmpError::Fault(code))) => self.error = Some(PlayerError::Refused(code)),
+            _ => {}
+        }
+    }
+
+    fn volume_read(&mut self, result: Result<Reply, AmpError>) {
+        self.read_volume_at = self.now + READ_VOLUME;
+        let (volume, range) = match result {
+            Ok(Reply::Volume { volume, range }) => (volume, range),
+            _ => (None, None),
+        };
+        self.volume = volume;
+        let Some(change) = self.volume_wanted.take() else {
+            return;
+        };
+        let (Some(volume), Some(range)) = (volume, range) else {
+            self.error = Some(PlayerError::VolumeUnknown);
+            return;
+        };
+        self.volume_wanted =
+            changed_volume(change, volume, range, self.max_volume).map(VolumeChange::To);
+    }
+
+    /// The start failed. Nothing must play later by surprise.
+    fn give_up(&mut self, error: PlayerError) {
+        self.error = Some(error);
+        self.phase = Phase::Stopping(Halt::Stopped);
+    }
+
+    fn check_start_limit(&mut self) {
+        if let Phase::Starting(starting) = &self.phase
+            && let Stage::Sound { since, .. } = starting.stage
+            && self.now.saturating_sub(since) >= START_LIMIT
+        {
+            let is_unopened = starting.stream.source == Source::Joined && !starting.is_opened;
+            self.give_up(if is_unopened {
+                PlayerError::NeverOpened
+            } else {
+                PlayerError::DidNotStart
+            });
+        }
+    }
+
+    // What the amp reports
+
+    fn polled(&mut self, poll: &Poll, effects: &mut Vec<Effect>) {
+        let now = self.now;
+        let is_foreign = match (&poll.track_uri, &self.loaded) {
+            (Some(uri), Some(loaded)) => uri != loaded.as_str(),
+            (Some(_), None) => true,
+            // Some amps give no URL.
+            (None, _) => false,
+        };
+        let is_playing = poll.state == TransportState::Playing;
+        // Just after `Play`, the SA2 can still report `STOPPED`.
+        if is_playing || !matches!(self.phase, Phase::Starting(_)) {
+            self.transport = Some(poll.state);
+        }
+        match &mut self.phase {
+            Phase::Starting(starting) => {
+                let Stage::Sound { since, has_changed } = &mut starting.stage else {
+                    return;
+                };
+                *has_changed |= !is_playing;
+                // Before that, this can still be the music before ours.
+                let is_new = *has_changed || now.saturating_sub(*since) >= SETTLE;
+                let is_open = starting.stream.source == Source::Direct || starting.is_opened;
+                if is_playing && !is_foreign && is_new && is_open {
+                    let stream = starting.stream.clone();
+                    if stream.source == Source::Joined {
+                        effects.push(Effect::ClosePort);
+                    }
+                    self.follow(stream, poll);
+                }
+            }
+            Phase::Following(_) | Phase::Stopping(_) if is_foreign => {
+                self.phase = Phase::Detached;
+            }
+            Phase::Following(_) => self.followed(poll),
+            Phase::Stopped(stream) => {
+                if !is_playing {
+                } else if is_foreign {
+                    self.phase = Phase::Detached;
+                } else if let Some(stream) = stream.take() {
+                    self.follow(stream, poll);
+                }
+            }
+            // Our place in the track is worth more than the news that another
+            // app plays. Nothing goes to the amp until the user wants it.
+            Phase::Paused(_) | Phase::Idle | Phase::Detached | Phase::Stopping(_) => {}
+        }
+    }
+
+    /// The amp plays our stream.
+    fn follow(&mut self, stream: Stream, poll: &Poll) {
+        self.phase = Phase::Following(Following {
+            stream,
+            segment: 0,
+            last: LastPosition {
+                reported: None,
+                playing_since: self.now,
+            },
+            is_paused: false,
+            settles_at: self.now,
+            pause_wanted: None,
+            seek_wanted: None,
+        });
+        self.followed(poll);
+    }
+
+    /// Reads a poll while our stream is on the amp.
+    fn followed(&mut self, poll: &Poll) {
+        let now = self.now;
+        let Phase::Following(following) = &mut self.phase else {
+            return;
+        };
+        if following.is_old(poll.state, now) {
+            return;
+        }
+        let is_joined = following.stream.source == Source::Joined;
+        if following.stream.is_over(&following.last, poll.state, now) {
+            if following.stream.has_failed {
+                self.phase = Phase::Stopping(Halt::Stopped);
+            } else {
+                self.next_track();
+            }
+            return;
+        }
+        match poll.state {
+            TransportState::Stopped | TransportState::NoMedia => {
+                if following.stream.is_near_end(&following.last, now) {
+                    // The last sound can still play.
+                    return;
+                }
+                if following.stream.end.is_none() && !is_joined {
+                    self.error = Some(PlayerError::LengthUnknown);
+                }
+                self.phase = Phase::Stopped((!is_joined).then(|| following.stream.clone()));
+            }
+            // The amp cannot go on with a joined stream after its own pause.
+            TransportState::Paused if is_joined => self.pause(),
+            TransportState::Paused => following.is_paused = true,
+            TransportState::Playing => {
+                following.is_paused = false;
+                if !is_joined {
+                    following.stream.end = poll.duration.or(following.stream.end);
+                }
+                if let Some(position) = poll.position {
+                    following.last.reported = Some(Progress { position, at: now });
+                    self.moved_to(position);
+                }
+            }
+            TransportState::Transitioning | TransportState::Other => {}
+        }
+    }
+
+    /// Moves the cursor if another track of the stream plays now.
+    fn moved_to(&mut self, position: Duration) {
+        let Phase::Following(following) = &mut self.phase else {
+            return;
+        };
+        let segment = following.stream.segment_at(position);
+        while following.segment < segment {
+            following.segment += 1;
+            let played = following.stream.segments().get(following.segment);
+            let next = self.queue.next();
+            let wanted = next.and_then(|index| self.queue.get(index));
+            match (next, wanted, played) {
+                (Some(index), Some(wanted), Some(played)) if wanted.id == played.entry.id => {
+                    self.queue.go_to(index);
+                }
+                // The queue changed after this track was sent.
+                _ => return self.next_track(),
+            }
+        }
+    }
+
+    /// The current track is over, and the next one is not in the stream.
+    fn next_track(&mut self) {
+        match self.queue.next() {
+            Some(index) => self.play_index(index),
+            None => self.end_queue(),
+        }
+    }
+
+    // What the feeder says
+
+    fn news(&mut self, news: News, effects: &mut Vec<Effect>) {
+        let (stream, playing) = match &mut self.phase {
+            Phase::Starting(starting) => (&mut starting.stream, 0),
+            Phase::Following(following) => (&mut following.stream, following.segment),
+            // The stream closes soon, so the feeder needs no answer.
+            _ => return,
+        };
+        match news {
+            News::Ready(url) => {
+                if let Phase::Starting(starting) = &mut self.phase
+                    && starting.stage == Stage::Port
+                {
+                    starting.stream.url = Some(url);
+                    starting.stage = Stage::Load;
+                }
+            }
+            News::PortFailed(error) => self.give_up(PlayerError::PortFailed(error)),
+            News::Opened => {
+                if let Phase::Starting(starting) = &mut self.phase {
+                    starting.is_opened = true;
+                }
+            }
+            News::TrackStarted(segment) => stream.track_started(segment),
+            News::TrackSent(end) => {
+                let next = next_to_send(stream, playing, &self.queue);
+                if next.is_none() {
+                    stream.end = Some(end);
+                }
+                effects.push(Effect::Append(next));
+            }
+            News::DoesNotFit { entry, reason, end } => {
+                stream.end = Some(end);
+                stream.unfit = Some((entry, reason));
+                // The first track is not what the server promised.
+                if let Some(place) = stream.first_place()
+                    && place.entry.id == entry
+                {
+                    let position = Duration::ZERO;
+                    self.start_from(Source::Direct, Place { position, ..place });
+                }
+            }
+            News::TrackFailed { entry, error, end } => {
+                stream.end = Some(end);
+                stream.has_failed = true;
+                let error = PlayerError::TrackFailed(entry, error);
+                if end.is_zero() {
+                    self.give_up(error);
+                } else {
+                    self.error = Some(error);
+                }
+            }
+        }
+    }
+
+    // What follows, if anything?
+
+    fn next_effect(&mut self) -> Option<Effect> {
+        if self.is_finished {
+            return None;
+        }
+        if self.in_flight.is_none()
+            && let Some(effect) = self.next_change()
+        {
+            return Some(effect);
+        }
+        if self.has_stream && !self.needs_stream() {
+            self.has_stream = false;
+            return Some(Effect::CloseStream);
+        }
+        if self.in_flight.is_some() {
+            return None;
+        }
+        if let Some(result) = self.shutdown {
+            self.is_finished = true;
+            return Some(Effect::Finished(result));
+        }
+        self.next_read()
+    }
+
+    /// Whether the audio of the driver's stream still has a use.
+    fn needs_stream(&self) -> bool {
+        match &self.phase {
+            Phase::Starting(starting) => {
+                starting.stream.source == Source::Joined || starting.stage == Stage::Clear
+            }
+            Phase::Following(following) => following.stream.source == Source::Joined,
+            // It ends when the amp accepts the `Stop`.
+            Phase::Stopping(_) => true,
+            Phase::Idle | Phase::Paused(_) | Phase::Stopped(_) | Phase::Detached => false,
+        }
+    }
+
+    /// Whether the amp plays, or could.
+    fn has_sound(&self) -> bool {
+        !matches!(
+            self.transport,
+            None | Some(TransportState::Stopped | TransportState::NoMedia)
+        )
+    }
+
+    /// A request that the user or the music needs.
+    fn next_change(&mut self) -> Option<Effect> {
+        let has_sound = self.has_sound();
+        if let Phase::Stopping(halt) = &self.phase {
+            if has_sound {
+                return Some(self.request(AmpRequest::Stop));
+            }
+            let halt = halt.clone();
+            self.phase = halt.phase();
+        }
+        // While the amp is offline and after a quit, nothing below is wanted.
+        if let Phase::Starting(starting) = &mut self.phase {
+            // The old music can stop at once.
+            if starting.stage == Stage::Clear && has_sound {
+                return Some(self.request(AmpRequest::Stop));
+            }
+            if self.now >= starting.not_before
+                && let Some(effect) = self.next_of_start()
+            {
+                return Some(effect);
+            }
+        }
+        if let Phase::Following(following) = &mut self.phase {
+            if let Some(pause) = following.pause_wanted.take() {
+                return Some(self.request(if pause {
+                    AmpRequest::Pause
+                } else {
+                    AmpRequest::Play
+                }));
+            }
+            if let Some(position) = following.seek_wanted.take() {
+                return Some(self.request(AmpRequest::Seek(position)));
+            }
+        }
+        match self.volume_wanted? {
+            VolumeChange::Up | VolumeChange::Down => Some(self.request(AmpRequest::GetVolume)),
+            VolumeChange::To(volume) => Some(self.request(AmpRequest::SetVolume(volume))),
+        }
+    }
+
+    fn next_of_start(&mut self) -> Option<Effect> {
+        let Phase::Starting(starting) = &mut self.phase else {
+            return None;
+        };
+        let place = starting.stream.first_place()?;
+        match (starting.stage, &starting.stream.url) {
+            (Stage::Clear, None) => {
+                starting.stage = Stage::Port;
+                self.has_stream = true;
+                Some(Effect::OpenStream {
+                    generation: self.generation,
+                    place,
+                })
+            }
+            (Stage::Clear | Stage::Load, Some(url)) => {
+                starting.stage = Stage::Load;
+                let url = url.clone();
+                self.loaded = Some(url.clone());
+                Some(self.request(AmpRequest::SetUri(url, place.entry)))
+            }
+            (Stage::Play, _) => Some(self.request(AmpRequest::Play)),
+            (Stage::Port | Stage::Load | Stage::Sound { .. }, _) => None,
+        }
+    }
+
+    /// A look at the amp, if one is due.
+    fn next_read(&mut self) -> Option<Effect> {
+        if let Link::Offline { retry_at, .. } = self.link {
+            return (self.now >= retry_at).then(|| self.request(AmpRequest::Poll));
+        }
+        // Until the amp has our `Play`, a poll says nothing about it.
+        let is_loading = matches!(&self.phase, Phase::Starting(starting)
+            if !matches!(starting.stage, Stage::Sound { .. }));
+        if is_loading {
+            return None;
+        }
+        if self.now >= self.poll_at {
+            let wait = if self.is_playing() {
+                POLL_PLAYING
+            } else {
+                POLL_IDLE
+            };
+            self.poll_at = self.now + wait;
+            return Some(self.request(AmpRequest::Poll));
+        }
+        (self.now >= self.read_volume_at).then(|| self.request(AmpRequest::GetVolume))
+    }
+
+    fn request(&mut self, request: AmpRequest) -> Effect {
+        self.requests += 1;
+        self.in_flight = Some(InFlight {
+            number: self.requests,
+            generation: self.generation,
+            request: request.clone(),
+        });
+        Effect::Request(self.requests, request)
+    }
+}
+
+/// The track that follows the last one in the stream, if it can. `playing` is
+/// the number of the segment that plays.
+fn next_to_send(stream: &Stream, playing: usize, queue: &Queue) -> Option<Entry> {
+    let segments = stream.segments();
+    let next = if playing + 1 >= segments.len() {
+        // The current track can be gone from the queue.
+        queue.next()?
+    } else {
+        queue.index_of(segments.last()?.entry.id)? + 1
+    };
+    let entry = queue.get(next)?;
+    entry.track.is_flac().then(|| entry.clone())
+}
+
+/// The new volume, or `None` if there is nothing to change.
+fn changed_volume(
+    change: VolumeChange,
+    volume: u16,
+    range: VolumeRange,
+    max_volume: Option<u16>,
+) -> Option<u16> {
+    let limit = max_volume.map_or(range.max, |max| max.min(range.max));
+    let new = match change {
+        // A volume above the limit stays, because `+` must not make it lower.
+        VolumeChange::Up if volume >= limit => volume,
+        VolumeChange::Up => volume
+            .saturating_add(VOLUME_STEP)
+            .clamp(range.min, limit.max(range.min)),
+        VolumeChange::Down => volume
+            .saturating_sub(VOLUME_STEP)
+            .max(range.min)
+            .min(volume),
+        VolumeChange::To(volume) => volume,
+    };
+    (new != volume).then_some(new)
+}
+
+#[cfg(test)]
+mod tests;

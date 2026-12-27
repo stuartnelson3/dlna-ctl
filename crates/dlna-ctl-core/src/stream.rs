@@ -9,7 +9,7 @@ use dlna_ctl_upnp::address::HttpUrl;
 use dlna_ctl_upnp::av_transport::TransportState;
 
 use crate::pacing::Progress;
-use crate::queue::Entry;
+use crate::queue::{Entry, EntryId};
 
 /// How close to the end the last position must be, for the end of the stream
 /// to be the reason why the amp does not play. It allows for two slow polls.
@@ -18,6 +18,14 @@ const NEAR_END: Duration = Duration::from_secs(3);
 /// The SA2 leaves `PLAYING` before the last sound. This is the extra time that
 /// the last sound gets.
 const END_MARGIN: Duration = Duration::from_secs(1);
+
+/// Why a track cannot follow in a joined stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unfit {
+    OtherFormat,
+    /// The server said that it is FLAC, but it is not.
+    NotFlac,
+}
 
 /// One track in a stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +64,10 @@ pub struct Stream {
     /// missing until the last track is sent. For a direct one, until the amp
     /// or the media server gives the length.
     pub end: Option<Duration>,
+    /// The end came too early, because a track could not be read.
+    pub has_failed: bool,
+    /// The track that could not follow, and why.
+    pub unfit: Option<(EntryId, Unfit)>,
 }
 
 impl Stream {
@@ -74,6 +86,8 @@ impl Stream {
                 offset,
             }],
             end,
+            has_failed: false,
+            unfit: None,
         }
     }
 

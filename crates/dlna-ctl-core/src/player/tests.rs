@@ -1,0 +1,1461 @@
+use std::io::ErrorKind;
+
+use dlna_ctl_upnp::flac::FlacError;
+use proptest::prelude::*;
+
+use super::*;
+use crate::queue::Cursor;
+use crate::test_support::{flac, mp3, tracks, url};
+use TransportState::{Paused, Playing, Stopped, Transitioning};
+
+const fn seconds(seconds: u64) -> Duration {
+    Duration::from_secs(seconds)
+}
+
+const RANGE: VolumeRange = VolumeRange { min: 0, max: 100 };
+const FAULT: Result<Reply, AmpError> = Err(AmpError::Fault(Some(701)));
+const NO_REPLY: Result<Reply, AmpError> = Err(AmpError::NoReply);
+
+/// The player, and a clock that the test moves.
+struct Sim {
+    state: PlayerState,
+    now: Duration,
+}
+
+impl Sim {
+    fn new(tracks: Vec<Track>) -> Self {
+        let mut sim = Self {
+            state: PlayerState::new(None),
+            now: Duration::ZERO,
+        };
+        // The first poll and the first look at the volume.
+        assert_eq!(
+            sim.send(Input::Tick),
+            [Effect::Request(1, AmpRequest::Poll)]
+        );
+        sim.poll(Stopped, None, None);
+        sim.volume(Some(24));
+        assert_eq!(sim.command(Command::Add(tracks)), []);
+        sim
+    }
+
+    /// A player whose joined stream plays from track 0.
+    fn joined(tracks: Vec<Track>) -> Self {
+        let mut sim = Self::new(tracks);
+        sim.command(Command::Play);
+        sim.start_joined();
+        sim
+    }
+
+    /// A player whose direct track plays.
+    fn direct(tracks: Vec<Track>) -> Self {
+        let mut sim = Self::new(tracks);
+        assert_eq!(sim.requests_of(Command::Play), ["SetUri"]);
+        sim.start_direct();
+        sim
+    }
+
+    fn send(&mut self, input: Input) -> Vec<Effect> {
+        let state = self.state.clone();
+        let (state, effects) = step(state, self.now, input);
+        self.state = state;
+        assert!(self.state.queue.is_valid());
+        effects
+    }
+
+    fn command(&mut self, command: Command) -> Vec<Effect> {
+        self.send(Input::Command(command))
+    }
+
+    /// The names of the requests that a command causes at once.
+    fn requests_of(&mut self, command: Command) -> Vec<String> {
+        names(&self.command(command))
+    }
+
+    fn reply(&mut self, result: Result<Reply, AmpError>) -> Vec<Effect> {
+        let number = self.state.in_flight.as_ref().expect("a request").number;
+        self.send(Input::Done(number, result))
+    }
+
+    fn accept(&mut self) -> Vec<Effect> {
+        self.reply(Ok(Reply::Accepted))
+    }
+
+    fn volume(&mut self, volume: Option<u16>) -> Vec<Effect> {
+        let range = Some(RANGE);
+        self.reply(Ok(Reply::Volume { volume, range }))
+    }
+
+    fn poll(
+        &mut self,
+        state: TransportState,
+        track_uri: Option<&str>,
+        position: Option<u64>,
+    ) -> Vec<Effect> {
+        self.reply(Ok(Reply::Poll(Poll {
+            state,
+            track_uri: track_uri.map(str::to_string),
+            position: position.map(seconds),
+            duration: None,
+        })))
+    }
+
+    /// Waits until a poll is in flight. Answers a look at the volume.
+    fn wait_for_poll(&mut self) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        for _ in 0..200 {
+            match self.in_flight() {
+                Some(AmpRequest::Poll) => return effects,
+                Some(AmpRequest::GetVolume) => effects.extend(self.volume(Some(24))),
+                Some(other) => panic!("{other:?} is in flight"),
+                None => {
+                    self.now += Duration::from_millis(250);
+                    effects.extend(self.send(Input::Tick));
+                }
+            }
+        }
+        panic!("no poll");
+    }
+
+    /// The next poll says this about our own music.
+    fn hears(&mut self, state: TransportState, position: u64) -> Vec<Effect> {
+        self.wait_for_poll();
+        let uri = self.state.loaded.clone();
+        self.poll(state, uri.as_ref().map(HttpUrl::as_str), Some(position))
+    }
+
+    fn in_flight(&self) -> Option<AmpRequest> {
+        self.state
+            .in_flight
+            .as_ref()
+            .map(|flight| flight.request.clone())
+    }
+
+    fn news(&mut self, news: News) -> Vec<Effect> {
+        self.send(Input::Stream(self.state.generation, news))
+    }
+
+    fn port(&self) -> HttpUrl {
+        url(&format!("{}.flac", self.state.generation))
+    }
+
+    /// Goes from the open port to the first `PLAYING`.
+    fn start_joined(&mut self) {
+        self.start_joined_at(Some(0));
+    }
+
+    fn start_joined_at(&mut self, position: Option<u64>) {
+        let port = self.port();
+        assert_eq!(names(&self.news(News::Ready(port.clone()))), ["SetUri"]);
+        assert_eq!(names(&self.accept()), ["Play"]);
+        assert_eq!(names(&self.accept()), ["Poll"]);
+        assert_eq!(self.news(News::Opened), []);
+        self.poll(Transitioning, Some(port.as_str()), position);
+        self.wait_for_poll();
+        let effects = self.poll(Playing, Some(port.as_str()), position);
+        assert_eq!(effects, [Effect::ClosePort]);
+        self.following();
+    }
+
+    /// Waits for an error, while the amp says that it will play soon.
+    fn wait_for_error(&mut self) -> PlayerError {
+        for _ in 0..200 {
+            match (&self.state.error, self.in_flight()) {
+                (Some(error), _) => return error.clone(),
+                (None, Some(AmpRequest::Poll)) => {
+                    self.poll(Transitioning, None, None);
+                }
+                (None, Some(_)) => {
+                    self.volume(Some(24));
+                }
+                (None, None) => {
+                    self.now += Duration::from_millis(250);
+                    self.send(Input::Tick);
+                }
+            }
+        }
+        panic!("no error");
+    }
+
+    fn start_direct(&mut self) {
+        assert_eq!(names(&self.accept()), ["Play"]);
+        assert_eq!(names(&self.accept()), ["Poll"]);
+        let loaded = self.state.loaded.clone().unwrap();
+        self.poll(Transitioning, Some(loaded.as_str()), Some(0));
+        self.hears(Playing, 0);
+        self.following();
+    }
+
+    fn following(&self) -> &Following {
+        match &self.state.phase {
+            Phase::Following(following) => following,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn entry(&self, index: usize) -> Entry {
+        self.state.queue.get(index).unwrap().clone()
+    }
+
+    /// The feeder sent track `index`, which ends at `end` in the stream.
+    fn sent(&mut self, end: u64) -> Option<Entry> {
+        match self.news(News::TrackSent(seconds(end))).as_slice() {
+            [Effect::Append(next)] => next.clone(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The feeder joins the next track at `start`.
+    fn append(&mut self, start: u64) -> EntryId {
+        let entry = self.sent(start).expect("a next track");
+        let id = entry.id;
+        self.news(News::TrackStarted(Segment {
+            entry,
+            start: seconds(start),
+            offset: Duration::ZERO,
+        }));
+        id
+    }
+
+    fn cursor(&self) -> Cursor {
+        self.state.queue.cursor()
+    }
+
+    /// The place at which a stream starts now.
+    fn opened_at(&self, effects: &[Effect]) -> (EntryId, Duration) {
+        let places: Vec<_> = effects
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::OpenStream { place, generation } => {
+                    assert_eq!(*generation, self.state.generation);
+                    Some((place.entry.id, place.position))
+                }
+                _ => None,
+            })
+            .collect();
+        match places.as_slice() {
+            [place] => *place,
+            _ => panic!("{effects:?}"),
+        }
+    }
+}
+
+/// The names of the requests, without the other effects.
+fn names(effects: &[Effect]) -> Vec<String> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Request(_, request) => {
+                let name = format!("{request:?}");
+                Some(name.split('(').next().unwrap().to_string())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn changes(effects: &[Effect]) -> Vec<String> {
+    let mut names = names(effects);
+    names.retain(|name| name != "Poll" && name != "GetVolume");
+    names
+}
+
+// A normal start
+
+#[test]
+fn a_flac_track_starts_as_a_joined_stream() {
+    let mut sim = Sim::new(tracks(2));
+    let effects = sim.command(Command::Play);
+    let id = sim.entry(0).id;
+    assert_eq!(sim.opened_at(&effects), (id, Duration::ZERO));
+    // `Stop` is not needed, because the amp plays nothing.
+    assert_eq!(names(&effects), [""; 0]);
+    sim.start_joined();
+    assert_eq!(sim.cursor(), Cursor::At(0));
+}
+
+#[test]
+fn another_file_type_starts_as_a_direct_track() {
+    let mut sim = Sim::new(vec![mp3("a")]);
+    let entry = sim.entry(0);
+    let resource = entry.track.resource.url.clone();
+    assert_eq!(
+        sim.command(Command::Play),
+        [Effect::Request(3, AmpRequest::SetUri(resource, entry))]
+    );
+    sim.start_direct();
+}
+
+#[test]
+fn an_empty_queue_has_nothing_to_play() {
+    let mut sim = Sim::new(vec![]);
+    assert_eq!(sim.command(Command::Play), []);
+    assert_eq!(sim.command(Command::Next), []);
+    assert_eq!(sim.command(Command::Previous), []);
+    assert_eq!(sim.state.phase, Phase::Idle);
+}
+
+#[test]
+fn an_added_track_does_not_start_the_music() {
+    let mut sim = Sim::new(vec![]);
+    assert_eq!(sim.command(Command::Add(tracks(1))), []);
+    assert_eq!(sim.state.phase, Phase::Idle);
+}
+
+#[test]
+fn the_state_before_our_music_does_not_count() {
+    // The amp still reports the old music just after `Play`.
+    let mut sim = Sim::new(tracks(1));
+    sim.command(Command::Play);
+    let port = sim.port();
+    sim.news(News::Ready(port.clone()));
+    sim.accept();
+    sim.accept();
+    sim.news(News::Opened);
+    assert_eq!(sim.poll(Playing, Some(port.as_str()), Some(9)), []);
+    assert!(matches!(sim.state.phase, Phase::Starting(_)));
+    assert_eq!(sim.hears(Stopped, 0), []);
+    assert_eq!(sim.hears(Playing, 0), [Effect::ClosePort]);
+}
+
+#[test]
+fn an_amp_that_never_changes_its_state_starts_after_a_while() {
+    let mut sim = Sim::new(tracks(1));
+    sim.command(Command::Play);
+    let port = sim.port();
+    sim.news(News::Ready(port));
+    sim.accept();
+    sim.accept();
+    sim.news(News::Opened);
+    for _ in 0..3 {
+        assert_eq!(sim.hears(Playing, 0), []);
+    }
+    assert_eq!(sim.hears(Playing, 3), [Effect::ClosePort]);
+}
+
+// Section 4.2 of the brief
+
+#[test]
+fn a_matching_track_continues_the_stream() {
+    let mut sim = Sim::joined(tracks(3));
+    let second = sim.append(200);
+    assert_eq!(second, sim.entry(1).id);
+    assert_eq!(sim.hears(Playing, 199), []);
+    assert_eq!(sim.cursor(), Cursor::At(0));
+    // The amp gets no command at the change.
+    assert_eq!(sim.hears(Playing, 200), []);
+    assert_eq!(sim.cursor(), Cursor::At(1));
+    assert_eq!(sim.append(400), sim.entry(2).id);
+    assert_eq!(sim.hears(Playing, 401), []);
+    assert_eq!(sim.cursor(), Cursor::At(2));
+    assert_eq!(sim.sent(600), None);
+}
+
+#[test]
+fn several_short_tracks_can_be_sent_before_the_first_ends() {
+    let mut sim = Sim::joined(tracks(4));
+    sim.append(3);
+    sim.append(6);
+    assert_eq!(sim.append(9), sim.entry(3).id);
+    // One slow poll can miss a track.
+    assert_eq!(sim.hears(Playing, 7), []);
+    assert_eq!(sim.cursor(), Cursor::At(2));
+}
+
+#[test]
+fn a_track_of_another_type_starts_after_the_end() {
+    let mut sim = Sim::joined(vec![flac("a"), mp3("b")]);
+    assert_eq!(sim.sent(200), None);
+    assert_eq!(sim.hears(Playing, 199), []);
+    // The rest of the audio needs its time.
+    assert_eq!(sim.hears(Transitioning, 0), []);
+    let effects = sim.hears(Transitioning, 0);
+    assert_eq!(changes(&effects), ["Stop"]);
+    assert_eq!(names(&sim.accept()), ["SetUri"]);
+    sim.start_direct();
+    assert_eq!(sim.cursor(), Cursor::At(1));
+}
+
+#[test]
+fn a_track_of_another_format_starts_after_the_end() {
+    let mut sim = Sim::joined(tracks(2));
+    let next = sim.sent(200).unwrap();
+    let news = News::DoesNotFit {
+        entry: next.id,
+        reason: Unfit::OtherFormat,
+        end: seconds(200),
+    };
+    assert_eq!(sim.news(news), []);
+    sim.hears(Playing, 199);
+    sim.hears(Stopped, 0);
+    let effects = sim.hears(Stopped, 0);
+    assert_eq!(sim.opened_at(&effects), (next.id, Duration::ZERO));
+    assert_eq!(names(&effects), [""; 0]);
+}
+
+#[test]
+fn the_same_track_twice_is_two_parts() {
+    let mut sim = Sim::joined(vec![flac("a"), flac("a")]);
+    sim.append(200);
+    assert_eq!(sim.hears(Playing, 201), []);
+    assert_eq!(sim.cursor(), Cursor::At(1));
+    assert_eq!(sim.following().place().unwrap().position, seconds(1));
+}
+
+#[test]
+fn a_change_before_the_next_track_is_sent_is_free() {
+    let mut sim = Sim::joined(tracks(3));
+    let second = sim.entry(1).id;
+    assert_eq!(sim.command(Command::Remove(second)), []);
+    assert_eq!(sim.append(200), sim.entry(1).id);
+    assert_eq!(sim.hears(Playing, 201), []);
+    assert_eq!(sim.cursor(), Cursor::At(1));
+}
+
+#[test]
+fn a_change_after_the_next_track_is_sent_starts_a_new_stream() {
+    let mut sim = Sim::joined(tracks(3));
+    let second = sim.append(200);
+    let third = sim.entry(2).id;
+    sim.command(Command::Remove(second));
+    assert_eq!(sim.hears(Playing, 199), []);
+    assert_eq!(changes(&sim.hears(Playing, 200)), ["Stop"]);
+    let effects = sim.accept();
+    assert_eq!(sim.opened_at(&effects), (third, Duration::ZERO));
+    assert_eq!(sim.cursor(), Cursor::At(1));
+}
+
+#[test]
+fn a_wrong_track_stops_if_there_is_no_other() {
+    let mut sim = Sim::joined(tracks(2));
+    let second = sim.append(200);
+    sim.command(Command::Remove(second));
+    assert_eq!(changes(&sim.hears(Playing, 200)), ["Stop"]);
+    assert_eq!(sim.accept(), [Effect::CloseStream]);
+    assert_eq!(sim.state.phase, Phase::Idle);
+}
+
+#[test]
+fn the_current_track_plays_to_its_end_after_a_clear() {
+    let mut sim = Sim::joined(tracks(3));
+    assert_eq!(sim.command(Command::Clear), []);
+    assert_eq!(sim.hears(Playing, 100), []);
+    assert_eq!(sim.cursor(), Cursor::Before(0));
+    // A track that comes in the meantime plays next, without a gap.
+    sim.command(Command::Add(vec![flac("new")]));
+    assert_eq!(sim.append(200), sim.entry(0).id);
+    sim.hears(Playing, 201);
+    assert_eq!(sim.cursor(), Cursor::At(0));
+}
+
+#[test]
+fn the_removed_last_track_of_a_long_stream_has_a_next_one() {
+    let mut sim = Sim::joined(tracks(3));
+    let second = sim.append(200);
+    sim.hears(Playing, 201);
+    sim.command(Command::Remove(second));
+    assert_eq!(sim.append(400), sim.entry(1).id);
+}
+
+#[test]
+fn a_jump_starts_a_new_stream() {
+    let mut sim = Sim::joined(tracks(4));
+    let third = sim.entry(2).id;
+    sim.wait_for_poll();
+    sim.poll(Playing, None, Some(5));
+    assert_eq!(names(&sim.command(Command::Jump(third))), ["Stop"]);
+    let effects = sim.accept();
+    assert_eq!(sim.opened_at(&effects), (third, Duration::ZERO));
+    sim.start_joined();
+    assert_eq!(sim.cursor(), Cursor::At(2));
+
+    for (command, index) in [(Command::Next, 3), (Command::Previous, 2)] {
+        assert_eq!(names(&sim.command(command)), ["Stop"]);
+        let effects = sim.accept();
+        assert_eq!(sim.opened_at(&effects).0, sim.entry(index).id);
+        sim.start_joined();
+        assert_eq!(sim.cursor(), Cursor::At(index));
+    }
+}
+
+#[test]
+fn a_seek_in_a_joined_stream_starts_a_new_one() {
+    let mut sim = Sim::joined(tracks(1));
+    sim.hears(Playing, 60);
+    let ten = seconds(10);
+    // Several presses are one seek.
+    assert_eq!(names(&sim.command(Command::SeekForward(ten))), ["Stop"]);
+    assert_eq!(sim.command(Command::SeekForward(ten)), []);
+    assert_eq!(sim.accept(), []);
+    assert_eq!(sim.command(Command::SeekBack(seconds(5))), []);
+    sim.now += SEEK_PAUSE;
+    let effects = sim.send(Input::Tick);
+    assert_eq!(sim.opened_at(&effects), (sim.entry(0).id, seconds(75)));
+}
+
+#[test]
+fn a_seek_stays_inside_the_track() {
+    let mut sim = Sim::joined(tracks(2));
+    sim.command(Command::SeekTo(seconds(900)));
+    let place = |sim: &Sim| match &sim.state.phase {
+        Phase::Starting(starting) => starting.stream.first_place().unwrap(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(place(&sim).position, seconds(199));
+    sim.command(Command::SeekBack(seconds(900)));
+    assert_eq!(place(&sim).position, Duration::ZERO);
+    assert_eq!(sim.cursor(), Cursor::At(0));
+}
+
+#[test]
+fn an_amp_that_never_opens_the_stream_is_reported() {
+    let mut sim = Sim::new(tracks(1));
+    sim.command(Command::Play);
+    let port = sim.port();
+    sim.news(News::Ready(port));
+    sim.accept();
+    sim.accept();
+    let started = sim.now;
+    assert_eq!(sim.wait_for_error(), PlayerError::NeverOpened);
+    assert_eq!(sim.now - started, START_LIMIT);
+    assert_eq!(sim.in_flight(), Some(AmpRequest::Stop));
+    assert_eq!(sim.accept().first(), Some(&Effect::CloseStream));
+    assert_eq!(sim.state.phase, Phase::Stopped(None));
+}
+
+#[test]
+fn an_amp_that_opens_the_stream_but_does_not_play_is_another_error() {
+    let mut sim = Sim::new(vec![mp3("a")]);
+    sim.command(Command::Play);
+    sim.accept();
+    sim.accept();
+    assert_eq!(sim.wait_for_error(), PlayerError::DidNotStart);
+}
+
+#[test]
+fn a_failed_media_server_ends_the_queue() {
+    let mut sim = Sim::joined(tracks(3));
+    let entry = sim.entry(0);
+    let error = FlacTrackError::Flac(FlacError::Truncated);
+    let failed = PlayerError::TrackFailed(entry.clone(), error.clone());
+    let end = seconds(90);
+    assert_eq!(sim.news(News::TrackFailed { entry, error, end }), []);
+    assert_eq!(sim.state.error, Some(failed.clone()));
+    // What the amp has still plays. The next track does not.
+    assert_eq!(sim.hears(Playing, 88), []);
+    sim.hears(Transitioning, 0);
+    sim.hears(Transitioning, 0);
+    assert_eq!(changes(&sim.hears(Transitioning, 0)), ["Stop"]);
+    assert_eq!(sim.accept(), [Effect::CloseStream]);
+    assert_eq!(sim.state.phase, Phase::Stopped(None));
+    assert_eq!(sim.state.error, Some(failed));
+}
+
+#[test]
+fn a_track_that_fails_before_its_first_sound_stops_the_start() {
+    let mut sim = Sim::new(tracks(2));
+    sim.command(Command::Play);
+    let entry = sim.entry(0);
+    let error = FlacTrackError::Flac(FlacError::Malformed);
+    let end = Duration::ZERO;
+    let effects = sim.news(News::TrackFailed { entry, error, end });
+    assert_eq!(effects, [Effect::CloseStream]);
+    assert_eq!(sim.state.phase, Phase::Stopped(None));
+}
+
+#[test]
+fn a_file_that_is_not_flac_plays_direct() {
+    let mut sim = Sim::new(tracks(1));
+    sim.command(Command::Play);
+    let port = sim.port();
+    sim.news(News::Ready(port));
+    let news = News::DoesNotFit {
+        entry: sim.entry(0).id,
+        reason: Unfit::NotFlac,
+        end: Duration::ZERO,
+    };
+    assert_eq!(sim.news(news), []);
+    // The result of the old `SetUri` frees the way.
+    let entry = sim.entry(0);
+    let resource = entry.track.resource.url.clone();
+    let effects = sim.accept();
+    assert!(effects.contains(&Effect::CloseStream));
+    assert_eq!(sim.in_flight(), Some(AmpRequest::SetUri(resource, entry)));
+    sim.start_direct();
+}
+
+#[test]
+fn another_app_takes_over() {
+    let mut sim = Sim::joined(tracks(2));
+    sim.wait_for_poll();
+    let effects = sim.poll(Playing, Some("http://10.0.0.9/other"), Some(3));
+    assert_eq!(effects, [Effect::CloseStream]);
+    assert_eq!(sim.state.phase, Phase::Detached);
+    // Nothing goes to the amp without the user.
+    for command in [
+        Command::Stop,
+        Command::Pause,
+        Command::SeekForward(seconds(10)),
+    ] {
+        assert_eq!(changes(&sim.command(command)), [""; 0]);
+    }
+    for _ in 0..3 {
+        sim.wait_for_poll();
+        let effects = sim.poll(Playing, Some("http://10.0.0.9/other"), Some(3));
+        assert_eq!(changes(&effects), [""; 0]);
+    }
+    // The user takes the amp back.
+    assert_eq!(names(&sim.command(Command::Play)), ["Stop"]);
+    let effects = sim.accept();
+    assert_eq!(sim.opened_at(&effects).0, sim.entry(0).id);
+}
+
+#[test]
+fn another_app_takes_over_at_the_end_of_a_stream() {
+    let mut sim = Sim::joined(tracks(1));
+    sim.sent(200);
+    sim.hears(Playing, 199);
+    sim.now += seconds(60);
+    sim.send(Input::Tick);
+    sim.wait_for_poll();
+    let effects = sim.poll(Stopped, Some("other"), Some(0));
+    assert_eq!(changes(&effects), [""; 0]);
+    assert_eq!(sim.state.phase, Phase::Detached);
+}
+
+#[test]
+fn a_stop_in_the_middle_is_a_stop_of_the_user() {
+    let mut sim = Sim::joined(tracks(2));
+    sim.append(200);
+    sim.hears(Playing, 100);
+    assert_eq!(sim.hears(Stopped, 0), [Effect::CloseStream]);
+    assert_eq!(sim.state.phase, Phase::Stopped(None));
+    assert_eq!(sim.cursor(), Cursor::At(0));
+    // The same track starts again.
+    let effects = sim.command(Command::Play);
+    assert_eq!(sim.opened_at(&effects).0, sim.entry(0).id);
+}
+
+#[test]
+fn a_fault_after_the_url_gets_three_retries() {
+    let mut sim = Sim::new(vec![mp3("a")]);
+    sim.command(Command::Play);
+    for _ in 0..3 {
+        assert_eq!(sim.reply(FAULT), []);
+        assert_eq!(sim.send(Input::Tick), []);
+        sim.now += RETRY_AFTER;
+        assert_eq!(names(&sim.send(Input::Tick)), ["SetUri"]);
+    }
+    assert_eq!(sim.reply(FAULT), []);
+    assert_eq!(sim.state.error, Some(PlayerError::Refused(Some(701))));
+    assert_eq!(sim.state.phase, Phase::Stopped(None));
+}
+
+#[test]
+fn a_retry_that_works_gives_play_its_own_retries() {
+    let mut sim = Sim::new(vec![mp3("a")]);
+    sim.command(Command::Play);
+    for expected in ["SetUri", "SetUri", "SetUri"] {
+        sim.reply(FAULT);
+        sim.now += RETRY_AFTER;
+        assert_eq!(names(&sim.send(Input::Tick)), [expected]);
+    }
+    assert_eq!(names(&sim.accept()), ["Play"]);
+    sim.reply(Err(AmpError::Fault(Some(705))));
+    assert_eq!(sim.state.error, None);
+    sim.now += RETRY_AFTER;
+    assert_eq!(names(&sim.send(Input::Tick)), ["Play"]);
+}
+
+#[test]
+fn any_other_fault_is_reported_at_once() {
+    let mut sim = Sim::new(vec![mp3("a"), mp3("b")]);
+    sim.command(Command::Play);
+    sim.reply(Err(AmpError::Fault(Some(714))));
+    assert_eq!(sim.state.error, Some(PlayerError::Refused(Some(714))));
+    // It does not skip to the next track.
+    assert_eq!(sim.cursor(), Cursor::At(0));
+    assert_eq!(sim.state.phase, Phase::Stopped(None));
+}
+
+#[test]
+fn an_amp_that_does_not_answer_gets_fewer_polls() {
+    let mut sim = Sim::joined(tracks(2));
+    let mut waits = Vec::new();
+    for _ in 0..7 {
+        sim.wait_for_poll();
+        let sent = sim.now;
+        assert_eq!(sim.reply(NO_REPLY), []);
+        assert!(sim.state.is_offline());
+        sim.wait_for_poll();
+        waits.push((sim.now - sent).as_secs());
+    }
+    assert_eq!(waits, [1, 2, 4, 8, 16, 30, 30]);
+    // The music went on, and so does the stream.
+    assert!(sim.state.progress().is_some());
+    assert_eq!(sim.append(200), sim.entry(1).id);
+    sim.hears(Playing, 90);
+    assert!(!sim.state.is_offline());
+    assert_eq!(sim.following().place().unwrap().position, seconds(90));
+}
+
+#[test]
+fn an_amp_without_a_position_still_reaches_the_next_track() {
+    let mut sim = Sim::new(vec![flac("a"), mp3("b")]);
+    sim.command(Command::Play);
+    sim.start_joined_at(None);
+    sim.sent(200);
+    for _ in 0..150 {
+        sim.wait_for_poll();
+        assert_eq!(changes(&sim.poll(Playing, None, None)), [""; 0]);
+    }
+    assert_eq!(sim.following().place(), None);
+    // The feeder needs an estimate, or the amp gets no more audio.
+    assert!(sim.state.progress().is_some());
+    sim.now += seconds(52);
+    sim.wait_for_poll();
+    assert_eq!(changes(&sim.poll(Transitioning, None, None)), ["Stop"]);
+}
+
+// Pause
+
+#[test]
+fn a_pause_of_a_joined_stream_is_a_stop_and_a_new_stream() {
+    let mut sim = Sim::joined(tracks(3));
+    let second = sim.append(200);
+    sim.hears(Playing, 230);
+    assert_eq!(names(&sim.command(Command::Pause)), ["Stop"]);
+    assert_eq!(sim.accept(), [Effect::CloseStream]);
+    assert!(matches!(sim.state.phase, Phase::Paused(_)));
+    // The queue can change in the meantime, also without the current track.
+    sim.command(Command::Remove(second));
+    let effects = sim.command(Command::Play);
+    assert_eq!(sim.opened_at(&effects), (second, seconds(30)));
+    sim.start_joined();
+    assert_eq!(sim.append(170), sim.entry(1).id);
+}
+
+#[test]
+fn a_seek_during_a_pause_moves_the_place() {
+    let mut sim = Sim::joined(tracks(1));
+    sim.hears(Playing, 60);
+    sim.command(Command::TogglePause);
+    sim.accept();
+    assert_eq!(
+        changes(&sim.command(Command::SeekBack(seconds(20)))),
+        [""; 0]
+    );
+    let effects = sim.command(Command::TogglePause);
+    assert_eq!(sim.opened_at(&effects).1, seconds(40));
+}
+
+#[test]
+fn a_pause_during_the_start_keeps_the_place() {
+    let mut sim = Sim::new(tracks(1));
+    sim.command(Command::Play);
+    assert_eq!(sim.command(Command::Pause), [Effect::CloseStream]);
+    assert!(matches!(&sim.state.phase, Phase::Paused(place) if place.position.is_zero()));
+
+    // The `Play` is on its way, so a `Stop` must follow it.
+    sim.command(Command::Play);
+    let port = sim.port();
+    sim.news(News::Ready(port));
+    sim.accept();
+    assert_eq!(sim.command(Command::Pause), []);
+    assert_eq!(names(&sim.accept()), ["Stop"]);
+}
+
+#[test]
+fn a_pause_of_another_remote_ends_a_joined_stream() {
+    let mut sim = Sim::joined(tracks(1));
+    sim.hears(Playing, 60);
+    assert_eq!(names(&sim.hears(Paused, 61)), ["Stop"]);
+    sim.accept();
+    assert!(matches!(&sim.state.phase, Phase::Paused(place) if place.position == seconds(60)));
+}
+
+#[test]
+fn a_direct_track_uses_the_pause_of_the_amp() {
+    let mut sim = Sim::direct(vec![mp3("a")]);
+    sim.hears(Playing, 20);
+    assert_eq!(names(&sim.command(Command::TogglePause)), ["Pause"]);
+    assert!(!sim.state.is_playing() || sim.in_flight().is_some());
+    sim.accept();
+    // An old state does not count.
+    sim.hears(Playing, 21);
+    assert!(sim.following().is_paused);
+    for _ in 0..3 {
+        sim.hears(Paused, 21);
+        assert!(sim.following().is_paused);
+    }
+    assert_eq!(names(&sim.command(Command::TogglePause)), ["Play"]);
+    sim.accept();
+    sim.hears(Paused, 21);
+    assert!(!sim.following().is_paused);
+}
+
+#[test]
+fn another_remote_can_pause_a_direct_track() {
+    let mut sim = Sim::direct(vec![mp3("a")]);
+    sim.hears(Playing, 20);
+    sim.hears(Paused, 21);
+    assert!(sim.following().is_paused);
+    sim.hears(Playing, 21);
+    assert!(!sim.following().is_paused);
+}
+
+#[test]
+fn a_seek_in_a_direct_track_goes_to_the_amp() {
+    let mut sim = Sim::direct(vec![mp3("a")]);
+    sim.hears(Playing, 20);
+    let ten = seconds(10);
+    assert_eq!(
+        sim.command(Command::SeekForward(ten)).last(),
+        Some(&Effect::Request(
+            sim.state.requests,
+            AmpRequest::Seek(seconds(30))
+        ))
+    );
+    // Two presses during the request are one more seek.
+    sim.command(Command::SeekForward(ten));
+    sim.command(Command::SeekForward(ten));
+    sim.accept();
+    assert_eq!(sim.in_flight(), Some(AmpRequest::Seek(seconds(50))));
+    // The next one counts from there, also before the amp says so.
+    sim.accept();
+    sim.command(Command::SeekBack(ten));
+    assert_eq!(sim.in_flight(), Some(AmpRequest::Seek(seconds(40))));
+}
+
+// The end
+
+#[test]
+fn a_stream_that_never_says_stopped_ends_the_queue() {
+    let mut sim = Sim::joined(tracks(1));
+    assert_eq!(sim.sent(200), None);
+    sim.hears(Playing, 198);
+    // The SA2 reports a wrong position now.
+    sim.hears(Transitioning, 185);
+    sim.hears(Transitioning, 185);
+    assert_eq!(changes(&sim.hears(Transitioning, 185)), ["Stop"]);
+    assert_eq!(sim.accept(), [Effect::CloseStream]);
+    assert_eq!(sim.state.phase, Phase::Idle);
+    assert_eq!(sim.cursor(), Cursor::Before(1));
+    // `Play` starts the queue again.
+    let effects = sim.command(Command::Play);
+    assert_eq!(sim.opened_at(&effects).0, sim.entry(0).id);
+}
+
+#[test]
+fn a_direct_track_ends_with_stopped() {
+    let mut sim = Sim::direct(vec![mp3("a"), mp3("b")]);
+    sim.hears(Playing, 199);
+    // The SA2 drops the URL at the end.
+    sim.wait_for_poll();
+    sim.poll(Stopped, None, Some(0));
+    sim.wait_for_poll();
+    assert_eq!(names(&sim.poll(Stopped, None, Some(0))), ["SetUri"]);
+    assert_eq!(sim.cursor(), Cursor::At(1));
+}
+
+#[test]
+fn a_direct_track_of_unknown_length_ends_the_queue() {
+    let mut track = mp3("a");
+    track.resource.duration = None;
+    let mut sim = Sim::direct(vec![track, mp3("b")]);
+    sim.hears(Playing, 199);
+    sim.hears(Stopped, 0);
+    assert_eq!(sim.state.error, Some(PlayerError::LengthUnknown));
+    assert_eq!(sim.cursor(), Cursor::At(0));
+    assert!(matches!(sim.state.phase, Phase::Stopped(_)));
+}
+
+#[test]
+fn next_after_the_last_track_stops() {
+    let mut sim = Sim::joined(tracks(1));
+    assert_eq!(names(&sim.command(Command::Next)), ["Stop"]);
+    sim.accept();
+    assert_eq!(sim.state.phase, Phase::Idle);
+}
+
+// Old and lost results
+
+#[test]
+fn an_old_result_frees_the_way() {
+    let mut sim = Sim::joined(tracks(2));
+    sim.wait_for_poll();
+    assert_eq!(sim.command(Command::Next), []);
+    // The poll belongs to the stream before this one.
+    assert_eq!(names(&sim.poll(Stopped, None, Some(0))), ["Stop"]);
+    let effects = sim.accept();
+    assert_eq!(sim.opened_at(&effects).0, sim.entry(1).id);
+}
+
+#[test]
+fn news_of_an_old_stream_has_no_effect() {
+    let mut sim = Sim::joined(tracks(2));
+    let old = sim.state.generation;
+    sim.command(Command::Next);
+    assert_eq!(
+        sim.send(Input::Stream(old, News::TrackSent(seconds(9)))),
+        []
+    );
+    assert_eq!(sim.send(Input::Stream(old, News::Opened)), []);
+}
+
+#[test]
+fn a_second_result_for_one_request_has_no_effect() {
+    let mut sim = Sim::new(vec![mp3("a")]);
+    sim.command(Command::Play);
+    let number = sim.state.requests;
+    sim.accept();
+    assert_eq!(sim.send(Input::Done(number, Ok(Reply::Accepted))), []);
+    assert_eq!(sim.in_flight(), Some(AmpRequest::Play));
+}
+
+#[test]
+fn a_direct_track_whose_play_got_lost_is_found_again() {
+    let mut sim = Sim::new(vec![mp3("a")]);
+    sim.command(Command::Play);
+    sim.accept();
+    sim.reply(NO_REPLY);
+    assert_eq!(sim.state.error, Some(PlayerError::Offline));
+    assert!(matches!(sim.state.phase, Phase::Stopped(Some(_))));
+    sim.hears(Playing, 4);
+    assert_eq!(sim.following().place().unwrap().position, seconds(4));
+}
+
+#[test]
+fn an_old_key_press_has_no_effect_when_the_amp_comes_back() {
+    let mut sim = Sim::direct(vec![mp3("a")]);
+    sim.hears(Playing, 20);
+    sim.wait_for_poll();
+    sim.command(Command::VolumeUp);
+    sim.command(Command::Pause);
+    sim.command(Command::SeekForward(seconds(10)));
+    assert_eq!(sim.reply(NO_REPLY), []);
+    for command in [Command::VolumeUp, Command::Pause, Command::Next] {
+        assert_eq!(changes(&sim.command(command)), [""; 0]);
+        assert_eq!(sim.state.error, Some(PlayerError::Offline));
+    }
+    for _ in 0..3 {
+        assert_eq!(changes(&sim.hears(Playing, 30)), [""; 0]);
+    }
+}
+
+#[test]
+fn a_stop_without_an_answer_is_reported() {
+    let mut sim = Sim::joined(tracks(1));
+    assert_eq!(names(&sim.command(Command::Stop)), ["Stop"]);
+    assert_eq!(sim.reply(NO_REPLY), [Effect::CloseStream]);
+    assert_eq!(sim.state.error, Some(PlayerError::StopNotConfirmed));
+    // The rest of our own audio is not another app.
+    sim.hears(Playing, 9);
+    assert_eq!(sim.state.phase, Phase::Stopped(None));
+}
+
+#[test]
+fn a_pause_keeps_its_place_while_another_app_plays() {
+    let mut sim = Sim::joined(tracks(1));
+    sim.hears(Playing, 60);
+    sim.command(Command::Pause);
+    sim.accept();
+    sim.wait_for_poll();
+    sim.poll(Playing, Some("other"), Some(3));
+    assert_eq!(names(&sim.command(Command::Play)), ["Stop"]);
+    let effects = sim.accept();
+    assert_eq!(sim.opened_at(&effects).1, seconds(60));
+}
+
+#[test]
+fn a_stop_does_not_reach_another_app() {
+    let mut sim = Sim::joined(tracks(1));
+    sim.wait_for_poll();
+    assert_eq!(sim.command(Command::Stop), []);
+    let effects = sim.poll(Playing, Some("other"), Some(3));
+    assert_eq!(effects, [Effect::CloseStream]);
+    assert_eq!(sim.state.phase, Phase::Detached);
+}
+
+#[test]
+fn a_stream_that_the_amp_did_not_open_does_not_play() {
+    let mut sim = Sim::new(tracks(1));
+    sim.command(Command::Play);
+    let port = sim.port();
+    sim.news(News::Ready(port));
+    sim.accept();
+    sim.accept();
+    sim.hears(Transitioning, 0);
+    assert_eq!(sim.hears(Playing, 0), []);
+    sim.news(News::Opened);
+    assert_eq!(sim.hears(Playing, 0), [Effect::ClosePort]);
+}
+
+#[test]
+fn a_pause_just_after_play_still_sends_stop() {
+    let mut sim = Sim::new(vec![mp3("a")]);
+    sim.command(Command::Play);
+    sim.accept();
+    sim.accept();
+    // The SA2 can report this for some seconds, and then it plays.
+    sim.hears(Stopped, 0);
+    assert_eq!(names(&sim.command(Command::Pause)), ["Stop"]);
+}
+
+#[test]
+fn a_length_from_the_amp_is_enough() {
+    let mut track = mp3("a");
+    track.resource.duration = None;
+    let mut sim = Sim::direct(vec![track, mp3("b")]);
+    sim.wait_for_poll();
+    let uri = sim
+        .state
+        .loaded
+        .as_ref()
+        .map(|url| url.as_str().to_string());
+    sim.reply(Ok(Reply::Poll(Poll {
+        state: Playing,
+        track_uri: uri,
+        position: Some(seconds(89)),
+        duration: Some(seconds(90)),
+    })));
+    sim.hears(Stopped, 0);
+    assert_eq!(names(&sim.hears(Stopped, 0)), ["SetUri"]);
+    assert_eq!(sim.cursor(), Cursor::At(1));
+}
+
+#[test]
+fn next_after_the_last_track_ends_a_pause() {
+    let mut sim = Sim::joined(tracks(1));
+    sim.command(Command::Pause);
+    sim.accept();
+    sim.command(Command::Next);
+    assert_eq!(sim.state.phase, Phase::Idle);
+}
+
+#[test]
+fn a_quit_stops_a_direct_track_whose_play_got_lost() {
+    let mut sim = Sim::new(vec![mp3("a")]);
+    sim.command(Command::Play);
+    sim.accept();
+    sim.reply(NO_REPLY);
+    assert_eq!(names(&sim.send(Input::Shutdown)), ["Stop"]);
+}
+
+// Volume
+
+fn volume_after(start: Option<u16>, command: Command, max_volume: Option<u16>) -> Option<u16> {
+    let mut sim = Sim::new(vec![]);
+    sim.state.max_volume = max_volume;
+    assert_eq!(sim.requests_of(command), ["GetVolume"]);
+    match sim.volume(start).as_slice() {
+        [Effect::Request(_, AmpRequest::SetVolume(volume))] => Some(*volume),
+        [] => None,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_key_press_is_one_step_of_volume() {
+    for (start, up, down) in [
+        (24, Some(26), Some(22)),
+        (0, Some(2), None),
+        (1, Some(3), Some(0)),
+        (99, Some(100), Some(97)),
+        (100, None, Some(98)),
+        (59, Some(61), Some(57)),
+    ] {
+        let start = Some(start);
+        assert_eq!(volume_after(start, Command::VolumeUp, None), up);
+        assert_eq!(volume_after(start, Command::VolumeDown, None), down);
+    }
+    for (start, up) in [(57, Some(59)), (59, Some(60)), (60, None), (80, None)] {
+        assert_eq!(volume_after(Some(start), Command::VolumeUp, Some(60)), up);
+    }
+    // From above the limit, it goes down by one step and not at once.
+    assert_eq!(
+        volume_after(Some(80), Command::VolumeDown, Some(60)),
+        Some(78)
+    );
+}
+
+#[test]
+fn an_unknown_volume_does_not_change() {
+    assert_eq!(volume_after(None, Command::VolumeUp, None), None);
+    let mut sim = Sim::new(vec![]);
+    sim.command(Command::VolumeUp);
+    let no_range = Reply::Volume {
+        volume: Some(24),
+        range: None,
+    };
+    assert_eq!(sim.reply(Ok(no_range)), []);
+    assert_eq!(sim.state.error, Some(PlayerError::VolumeUnknown));
+}
+
+#[test]
+fn a_held_key_does_not_build_up() {
+    let mut sim = Sim::new(vec![]);
+    sim.command(Command::VolumeUp);
+    sim.command(Command::VolumeDown);
+    sim.volume(Some(24));
+    sim.command(Command::VolumeUp);
+    assert_eq!(sim.in_flight(), Some(AmpRequest::SetVolume(26)));
+    assert_eq!(sim.accept(), []);
+    assert_eq!(sim.state.volume, Some(26));
+}
+
+#[test]
+fn a_failed_change_is_not_sent_again() {
+    let mut sim = Sim::new(vec![]);
+    sim.command(Command::VolumeUp);
+    sim.volume(Some(24));
+    assert_eq!(sim.reply(FAULT), []);
+    assert_eq!(sim.state.volume, Some(24));
+    assert_eq!(sim.state.error, Some(PlayerError::Refused(Some(701))));
+}
+
+// Quit
+
+fn finished(result: StopResult) -> Effect {
+    Effect::Finished(result)
+}
+
+#[test]
+fn a_quit_stops_the_music_first() {
+    let mut sim = Sim::joined(tracks(2));
+    assert_eq!(names(&sim.send(Input::Shutdown)), ["Stop"]);
+    assert_eq!(sim.command(Command::Play), []);
+    assert_eq!(
+        sim.accept(),
+        [Effect::CloseStream, finished(StopResult::Stopped)]
+    );
+    assert_eq!(sim.command(Command::Play), []);
+    sim.now += seconds(60);
+    assert_eq!(sim.send(Input::Tick), []);
+}
+
+#[test]
+fn a_quit_does_not_wait_for_a_poll() {
+    let mut sim = Sim::joined(tracks(1));
+    sim.wait_for_poll();
+    let old = sim.state.requests;
+    assert_eq!(names(&sim.send(Input::Shutdown)), ["Stop"]);
+    assert_eq!(sim.send(Input::Done(old, NO_REPLY)), []);
+    assert_eq!(sim.accept().last(), Some(&finished(StopResult::Stopped)));
+}
+
+#[test]
+fn a_quit_lets_a_command_finish() {
+    let mut sim = Sim::new(vec![mp3("a")]);
+    sim.command(Command::Play);
+    sim.accept();
+    assert_eq!(sim.in_flight(), Some(AmpRequest::Play));
+    assert_eq!(sim.send(Input::Shutdown), []);
+    // The amp may have got the `Play`.
+    assert_eq!(names(&sim.reply(NO_REPLY)), ["Stop"]);
+    assert_eq!(sim.accept(), [finished(StopResult::Stopped)]);
+}
+
+#[test]
+fn a_quit_sends_nothing_if_nothing_plays() {
+    let nothing = [finished(StopResult::NothingToStop)];
+    let mut sim = Sim::new(tracks(1));
+    assert_eq!(sim.send(Input::Shutdown), nothing);
+
+    let mut sim = Sim::joined(tracks(1));
+    sim.command(Command::Pause);
+    sim.accept();
+    assert_eq!(sim.send(Input::Shutdown), nothing);
+
+    let mut sim = Sim::joined(tracks(1));
+    sim.wait_for_poll();
+    sim.poll(Playing, Some("other"), None);
+    assert_eq!(sim.send(Input::Shutdown), nothing);
+
+    // Only the port is open so far.
+    let mut sim = Sim::new(tracks(1));
+    sim.command(Command::Play);
+    let effects = sim.send(Input::Shutdown);
+    assert_eq!(effects, [Effect::CloseStream, nothing[0].clone()]);
+}
+
+#[test]
+fn a_quit_tries_once_if_the_amp_is_offline() {
+    let mut sim = Sim::joined(tracks(1));
+    sim.wait_for_poll();
+    sim.reply(NO_REPLY);
+    assert_eq!(names(&sim.send(Input::Shutdown)), ["Stop"]);
+    assert_eq!(
+        sim.reply(NO_REPLY),
+        [Effect::CloseStream, finished(StopResult::NotConfirmed)]
+    );
+}
+
+#[test]
+fn a_refused_stop_is_not_a_success() {
+    let mut sim = Sim::joined(tracks(1));
+    sim.send(Input::Shutdown);
+    let effects = sim.reply(FAULT);
+    assert_eq!(effects.last(), Some(&finished(StopResult::NotConfirmed)));
+}
+
+#[test]
+fn a_port_that_does_not_open_is_reported() {
+    let mut sim = Sim::new(tracks(1));
+    sim.command(Command::Play);
+    let error = OpenError::Io(ErrorKind::AddrInUse);
+    assert_eq!(sim.news(News::PortFailed(error)), [Effect::CloseStream]);
+    assert_eq!(sim.state.error, Some(PlayerError::PortFailed(error)));
+}
+
+#[test]
+fn replace_plays_the_new_tracks() {
+    let mut sim = Sim::joined(tracks(3));
+    assert_eq!(names(&sim.command(Command::Replace(tracks(2)))), ["Stop"]);
+    assert_eq!(sim.state.queue.entries().len(), 2);
+    let effects = sim.accept();
+    assert_eq!(sim.opened_at(&effects).0, sim.entry(0).id);
+}
+
+// Random sequences
+
+#[derive(Debug, Clone)]
+enum Event {
+    Press(u8),
+    /// Milliseconds.
+    Wait(u16),
+    Answer(u8, u16),
+    Feed(u8, u16),
+    Shutdown,
+}
+
+fn event() -> impl Strategy<Value = Event> {
+    prop_oneof![
+        6 => any::<u8>().prop_map(Event::Press),
+        6 => (0..4000_u16).prop_map(Event::Wait),
+        12 => (any::<u8>(), 0..300_u16).prop_map(|(kind, value)| Event::Answer(kind, value)),
+        6 => (any::<u8>(), 0..300_u16).prop_map(|(kind, value)| Event::Feed(kind, value)),
+        1 => Just(Event::Shutdown),
+    ]
+}
+
+/// Runs random events, and checks after each one what must always be true.
+struct Checker {
+    sim: Sim,
+    pending: Option<(u64, AmpRequest)>,
+    presses: usize,
+    volume_writes: usize,
+    is_port_open: bool,
+    has_stream: bool,
+    stops_after_shutdown: usize,
+    is_shutdown: bool,
+    is_finished: bool,
+}
+
+impl Checker {
+    fn new() -> Self {
+        Self {
+            sim: Sim {
+                state: PlayerState::new(Some(60)),
+                now: Duration::ZERO,
+            },
+            pending: None,
+            presses: 0,
+            volume_writes: 0,
+            is_port_open: false,
+            has_stream: false,
+            stops_after_shutdown: 0,
+            is_shutdown: false,
+            is_finished: false,
+        }
+    }
+
+    fn press(&mut self, key: u8) {
+        let entries = self.sim.state.queue.entries();
+        let some_id = entries.get(usize::from(key / 16)).map(|entry| entry.id);
+        let command = match (key % 16, some_id) {
+            (0, _) => Command::Play,
+            (1, _) => Command::Pause,
+            (2, _) => Command::TogglePause,
+            (3, _) => Command::Stop,
+            (4, _) => Command::Next,
+            (5, _) => Command::Previous,
+            (6, Some(id)) => Command::Jump(id),
+            (7, Some(id)) => Command::Remove(id),
+            (8, _) => Command::SeekForward(seconds(10)),
+            (9, _) => Command::SeekBack(seconds(10)),
+            (10, _) => Command::VolumeUp,
+            (11, _) => Command::VolumeDown,
+            (12, _) => Command::Clear,
+            (13, _) => Command::Replace(tracks(2)),
+            _ => Command::Add(vec![flac("a"), mp3("b"), flac("c")]),
+        };
+        if matches!(command, Command::VolumeUp | Command::VolumeDown) {
+            self.presses += 1;
+        }
+        self.send(Input::Command(command), true);
+    }
+
+    fn answer(&mut self, kind: u8, value: u16) {
+        let Some((number, request)) = self.pending.take() else {
+            return;
+        };
+        let result = match (kind % 8, &request) {
+            (0, _) => NO_REPLY,
+            (1, _) => FAULT,
+            (_, AmpRequest::Poll) => {
+                let states = [Playing, Playing, Stopped, Paused, Transitioning];
+                let loaded = self
+                    .sim
+                    .state
+                    .loaded
+                    .as_ref()
+                    .map(|url| url.as_str().to_string());
+                Ok(Reply::Poll(Poll {
+                    state: states[usize::from(kind) % states.len()],
+                    track_uri: match kind % 11 {
+                        0 => Some("other".to_string()),
+                        1 => None,
+                        _ => loaded,
+                    },
+                    position: (!kind.is_multiple_of(7)).then(|| seconds(value.into())),
+                    duration: None,
+                }))
+            }
+            (_, AmpRequest::GetVolume) => Ok(Reply::Volume {
+                volume: Some(value % 101),
+                range: Some(RANGE),
+            }),
+            _ => Ok(Reply::Accepted),
+        };
+        self.send(Input::Done(number, result), false);
+    }
+
+    fn feed(&mut self, kind: u8, value: u16) {
+        let entries = self.sim.state.queue.entries();
+        let entry = entries.get(usize::from(kind / 16)).cloned();
+        let end = seconds(value.into());
+        let news = match (kind % 8, entry) {
+            (0, _) => News::Ready(self.sim.port()),
+            (1 | 2, _) => News::Opened,
+            (3 | 4, Some(entry)) => News::TrackStarted(Segment {
+                entry,
+                start: end,
+                offset: Duration::ZERO,
+            }),
+            (5, Some(entry)) => News::DoesNotFit {
+                entry: entry.id,
+                reason: Unfit::NotFlac,
+                end,
+            },
+            (6, Some(entry)) => News::TrackFailed {
+                entry,
+                error: FlacTrackError::Flac(FlacError::Truncated),
+                end,
+            },
+            _ => News::TrackSent(end),
+        };
+        // Sometimes it comes from an old stream.
+        let generation = self
+            .sim
+            .state
+            .generation
+            .saturating_sub(u64::from(value.is_multiple_of(5)));
+        self.send(Input::Stream(generation, news), false);
+    }
+
+    fn send(&mut self, input: Input, is_user: bool) {
+        let was_detached = self.sim.state.phase == Phase::Detached;
+        // Any reply shows that the amp is back.
+        let was_offline = self.sim.state.is_offline() && !matches!(input, Input::Done(..));
+        self.is_shutdown |= input == Input::Shutdown;
+        if input == Input::Shutdown {
+            // The driver drops a read.
+            self.pending.take_if(|(_, request)| request.is_read());
+        }
+        for effect in self.sim.send(input) {
+            assert!(!self.is_finished, "{effect:?} after the end");
+            match effect {
+                Effect::Request(number, request) => {
+                    // The write of a volume follows its read, see below.
+                    let is_harmless =
+                        request.is_read() || matches!(request, AmpRequest::SetVolume(_));
+                    assert!(is_harmless || is_user || !was_detached, "{request:?}");
+                    if was_offline {
+                        assert!(matches!(request, AmpRequest::Poll | AmpRequest::Stop));
+                    }
+                    if self.is_shutdown {
+                        assert_eq!(request, AmpRequest::Stop);
+                        self.stops_after_shutdown += 1;
+                    }
+                    if let AmpRequest::SetVolume(_) = request {
+                        self.volume_writes += 1;
+                    }
+                    let before = self.pending.replace((number, request));
+                    assert_eq!(before, None, "two requests at once");
+                }
+                Effect::OpenStream { .. } => {
+                    self.is_port_open = true;
+                    self.has_stream = true;
+                }
+                Effect::ClosePort => {
+                    assert!(self.is_port_open);
+                    self.is_port_open = false;
+                }
+                Effect::CloseStream => {
+                    assert!(self.has_stream);
+                    self.is_port_open = false;
+                    self.has_stream = false;
+                }
+                Effect::Append(_) => {}
+                Effect::Finished(_) => self.is_finished = true,
+            }
+        }
+        assert!(self.volume_writes <= self.presses);
+        assert!(self.stops_after_shutdown <= 1);
+        let state = &self.sim.state;
+        let is_quiet = matches!(
+            state.phase,
+            Phase::Idle | Phase::Stopped(_) | Phase::Paused(_) | Phase::Detached
+        );
+        assert!(!(self.has_stream && is_quiet), "{:?}", state.phase);
+        let can_be_open = matches!(state.phase, Phase::Starting(_) | Phase::Stopping(_));
+        assert!(!self.is_port_open || can_be_open, "{:?}", state.phase);
+    }
+
+    /// Whatever happened, a quit reaches its end.
+    fn quit(mut self) {
+        self.send(Input::Shutdown, true);
+        for _ in 0..3 {
+            self.answer(2, 0);
+        }
+        assert!(self.is_finished);
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 2000,
+        // A failure prints its events. Turn them into a test above.
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
+
+    #[test]
+    fn random_events_break_no_rule(events in prop::collection::vec(event(), 1..150)) {
+        let mut checker = Checker::new();
+        for event in events {
+            match event {
+                Event::Press(key) => checker.press(key),
+                Event::Wait(time) => {
+                    checker.sim.now += Duration::from_millis(time.into());
+                    checker.send(Input::Tick, false);
+                }
+                Event::Answer(kind, value) => checker.answer(kind, value),
+                Event::Feed(kind, value) => checker.feed(kind, value),
+                Event::Shutdown => checker.send(Input::Shutdown, true),
+            }
+        }
+        checker.quit();
+    }
+}
