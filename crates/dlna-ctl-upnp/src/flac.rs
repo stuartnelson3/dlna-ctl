@@ -281,7 +281,7 @@ impl FrameReader {
         if header.format != format {
             return Err(FlacError::FormatChanged);
         }
-        let Some(length) = self.find_end(header.length, format)? else {
+        let Some(length) = self.find_end(&header)? else {
             return Ok(None);
         };
         self.searched = 0;
@@ -296,14 +296,10 @@ impl FrameReader {
     ///
     /// The checksum at the end of a frame makes the checksum of the whole
     /// frame zero. That alone happens by chance in one of 65,536 places, so
-    /// the header of another frame must follow.
-    fn find_end(
-        &mut self,
-        header_length: usize,
-        format: StreamFormat,
-    ) -> Result<Option<usize>, FlacError> {
+    /// the header of the next frame must follow.
+    fn find_end(&mut self, header: &FrameHeader) -> Result<Option<usize>, FlacError> {
         if self.searched == 0 {
-            self.search_on(header_length);
+            self.search_on(header.length);
         }
         loop {
             let rest = self.buffer.get(self.searched..).unwrap_or_default();
@@ -319,7 +315,9 @@ impl FrameReader {
             if rest.is_empty() {
                 return self.find_last_end().map(Some);
             }
-            if self.checksum == 0 && FrameHeader::read(rest, format).is_some() {
+            if self.checksum == 0
+                && FrameHeader::read(rest, header.format).is_some_and(|next| header.precedes(&next))
+            {
                 return Ok(Some(self.searched));
             }
             self.search_on(1);
@@ -391,8 +389,12 @@ fn read_stream_info(block: &[u8]) -> Option<StreamFormat> {
 struct FrameHeader {
     /// In bytes, with the checksum.
     length: usize,
-    /// Where the number of the frame ends.
+    /// The number of the frame, or of its first sample if the blocks of the
+    /// file have different sizes.
+    number: u64,
+    /// Where that number ends.
     number_end: usize,
+    has_variable_blocks: bool,
     samples: u32,
     format: StreamFormat,
 }
@@ -407,7 +409,7 @@ impl FrameHeader {
         if sync & 0xfe != 0xf8 || layout & 1 != 0 {
             return None;
         }
-        let number_length = coded_number_length(rest)?;
+        let (number, number_length) = read_number(rest)?;
         let mut rest = rest.get(number_length..)?;
 
         let samples = match sizes >> 4 {
@@ -461,7 +463,9 @@ impl FrameHeader {
         }
         Some(Self {
             length: without_checksum + 1,
+            number,
             number_end: 4 + number_length,
+            has_variable_blocks: sync & 1 != 0,
             samples,
             format: StreamFormat {
                 sample_rate,
@@ -470,21 +474,40 @@ impl FrameHeader {
             },
         })
     }
+
+    /// Whether `next` can be the frame after this one. Audio data can look like
+    /// a header by chance, but it rarely looks like one of the same file.
+    ///
+    /// A frame with another format and the right number is real. The file is
+    /// then wrong, and the reader reports it.
+    fn precedes(&self, next: &Self) -> bool {
+        let step = if self.has_variable_blocks {
+            u64::from(self.samples)
+        } else {
+            1
+        };
+        next.has_variable_blocks == self.has_variable_blocks
+            && (next.format == self.format || next.number == self.number + step)
+    }
 }
 
-/// The number of a frame or a sample has a form like UTF-8, with up to 7
-/// bytes. The first byte says how many there are.
-fn coded_number_length(bytes: &[u8]) -> Option<usize> {
-    let length = match bytes.first()?.leading_ones() {
-        0 => 1,
-        ones @ 2..=7 => ones as usize,
+/// Reads the number of a frame or a sample, and how many bytes it has. It has
+/// a form like UTF-8 with up to 7 bytes. The first byte says how many.
+pub(crate) fn read_number(bytes: &[u8]) -> Option<(u64, usize)> {
+    let first = *bytes.first()?;
+    let (length, start) = match first.leading_ones() {
+        0 => (1, first),
+        ones @ 2..=7 => (ones as usize, first & 0x7f >> ones),
         _ => return None,
     };
-    let others = bytes.get(1..length)?;
-    others
-        .iter()
-        .all(|byte| byte & 0xc0 == 0x80)
-        .then_some(length)
+    let mut number = u64::from(start);
+    for byte in bytes.get(1..length)? {
+        if byte & 0xc0 != 0x80 {
+            return None;
+        }
+        number = number << 6 | u64::from(byte & 0x3f);
+    }
+    Some((number, length))
 }
 
 fn take<const N: usize>(bytes: &mut &[u8]) -> Option<[u8; N]> {
@@ -709,7 +732,10 @@ mod tests {
     fn a_checksum_that_is_right_by_chance_does_not_end_a_frame() {
         let mut bad_header = frame(1, &[0; 8])[..8].to_vec();
         bad_header[7] ^= 1;
-        for follows in [vec![0xff; 8], bad_header] {
+        // Correct headers, but not of this file.
+        let other_format = frame_with(0xf8, 10, 0x18, &[2], &[0; 8])[..8].to_vec();
+        let other_form = frame_with(0xf9, 9, 0x18, &[1], &[0; 8])[..8].to_vec();
+        for follows in [vec![0xff; 8], bad_header, other_format, other_form] {
             // The audio has the checksum of all that comes before it.
             let start = &frame(0, &[0; 32])[..9];
             let mut audio = crc16(0, start).to_be_bytes().to_vec();
@@ -792,11 +818,15 @@ mod tests {
 
     #[test]
     fn a_frame_with_another_format_is_refused() {
-        for (sizes, layout) in [(10, 0x18), (9, 0x08), (9, 0x1c)] {
-            let other = frame_with(0xf8, sizes, layout, &[1], &[0; 16]);
-            let bytes = file(&[frame(0, &[7; 64]), other]);
-            let expected = (vec![frame(0, &[7; 64])], Err(FlacError::FormatChanged));
-            assert_eq!(read_whole(&bytes), expected);
+        // The number of the second frame, if the blocks have one size or not.
+        for (sync, second) in [(0xf8, 1), (0xf9, 16)] {
+            for (sizes, layout) in [(10, 0x18), (9, 0x08), (9, 0x1c)] {
+                let first = frame_with(sync, 9, 0x18, &[0], &[7; 64]);
+                let other = frame_with(sync, sizes, layout, &[second], &[0; 16]);
+                let bytes = file(&[first.clone(), other]);
+                let expected = (vec![first], Err(FlacError::FormatChanged));
+                assert_eq!(read_whole(&bytes), expected);
+            }
         }
     }
 

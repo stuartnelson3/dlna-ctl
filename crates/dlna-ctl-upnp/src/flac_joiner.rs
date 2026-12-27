@@ -110,7 +110,7 @@ fn put_number(bytes: &mut BytesMut, number: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::flac::FrameReader;
+    use crate::flac::{FrameReader, read_number};
     use crate::test_flac::{CD, file, frame, frame_with};
 
     fn read(bytes: &[u8]) -> (StreamFormat, Vec<Frame>) {
@@ -160,6 +160,7 @@ mod tests {
         ];
         for (value, expected) in cases {
             assert_eq!(number(value), expected, "{value:x}");
+            assert_eq!(read_number(expected), Some((value, expected.len())));
         }
     }
 

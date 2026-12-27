@@ -33,7 +33,7 @@ A FLAC file has a header and then frames. Each frame has its own small header wi
 
 For each stream, the joiner writes one header. For each frame, it does this:
 
-1. Find where the frame ends. A frame has no length field. It ends where its CRC-16 is correct and a valid frame header follows, or where the file ends.
+1. Find where the frame ends. A frame has no length field. It ends where its CRC-16 is correct and a header of the same file follows, or where the file ends. The header must have the same format or the next number.
 2. Replace the frame number with the number of its first sample in the whole stream.
 3. Mark the frame as one with a variable block size. The last frame of a track is shorter than the others, and only this form allows that in the middle of a stream.
 4. Write both checksums again.
