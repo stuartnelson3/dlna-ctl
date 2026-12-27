@@ -2,7 +2,7 @@
 
 Update this document in the same commit as any behaviour it describes.
 
-**Status:** M1 is in progress. The commit that adds the test for a control changes its status to `done` and names the test.
+**Status:** M1 is done, and M2 comes next. The commit that adds the test for a control changes its status to `done` and names the test.
 
 ## Trust boundary
 
@@ -17,24 +17,25 @@ The config file and the command line are trusted. The person who runs the progra
 - **The computer that runs the program:** no code execution, no crash, no unbounded memory use, no control of the terminal.
 - **Other hosts:** no device can make the program send requests to a host of its choice.
 - **The speakers and the people near them:** no volume change that nobody asked for.
-- **Privacy:** library titles and LAN addresses stay on the machine.
+- **Privacy:** library titles and LAN addresses stay on the machine. The amp gets the title, artist and album of what plays.
 
 ## Controls
 
 | Threat | Control | Milestone | Status |
 |---|---|---|---|
-| Remote connection to this program | No TCP listener. The only bound socket is the temporary UDP socket for discovery | M1 | done: `discovery.rs` closes it after each search. Check with `ss` in M5 |
+| Remote connection to this program | One TCP port, and only while a joined stream plays. See "Listening port". The only other bound socket is the temporary UDP socket for discovery | M2 | UDP done: `discovery.rs` closes it after each search. TCP: planned. There is no listener yet. Check with `ss` in M5 |
+| Hostile audio file | See "Audio data" | M2 | planned |
 | A device sends us to another host | See "Address policy" | M1 | done: tests in `address.rs`, `description.rs` and `discovery.rs`, redirect test in `http.rs`. No code reads names or proxy settings |
-| Hostile track URL passed to the amp | The URL must be `http` and on the media server's host. Otherwise the item is shown as unplayable | M1 | done: tests in `didl.rs` |
+| Hostile track URL, used by the amp or by this program | The URL must be `http` and on the media server's host. Otherwise the item is shown as unplayable | M1 | done: tests in `didl.rs` |
 | Oversized or slow replies | See "Limits" | M1 | done: tests in `http.rs` and `discovery.rs` |
 | Endless container | See "Limits". Stop at an empty page, whatever `TotalMatches` says | M2 | planned |
 | XML attacks | Reject any `DOCTYPE`. Resolve only the five predefined entities and character references. No recursion on nesting depth. No comparison of each attribute with all others | M1 | done: tests in `xml.rs` |
 | Terminal escape codes | See "Display text" | M1 | done: tests in `text.rs`, `soap.rs`, `description.rs`, `didl.rs` and `connection_manager.rs` |
 | SOAP or DIDL injection | One function builds all SOAP and one builds all DIDL. Each escapes every text value. No other code writes XML. Never forward the server's DIDL to the amp | M1 | done: tests in `soap.rs`, `metadata.rs` and `av_transport.rs` |
-| Panic on bad input | Parsers return `Result`. No `unwrap`, `expect` or unchecked indexing on network data. Clippy enforces this in `dlna-ctl-upnp` | M1 | done for each parser so far: the lint, and tests of bad input in each module. `SCPD`: planned |
+| Panic on bad input | Parsers return `Result`. No `unwrap`, `expect` or unchecked indexing on network data. Clippy enforces this in `dlna-ctl-upnp` | M1 | done for each parser so far: the lint, and tests of bad input in each module. `SCPD` and FLAC: planned |
 | Bad numbers | Checked parsing for position, duration, volume, counts and source format. No arithmetic that can overflow | M1 | done for DIDL, times and position: tests in `didl.rs`, `time.rs` and `av_transport.rs`. Volume: planned |
 | Volume change that nobody asked for | See "Volume" | M3 | planned |
-| Another device takes the place of a pinned one | If a pinned device does not answer, show an error. Never fall back to discovery | M3 | planned |
+| Another device takes the place of a pinned one | If a pinned device does not answer, search for it, and accept only a reply from the same address. The port can differ, because the SA2 changes it after a restart. Never use another device | M3 | planned |
 | Private data in logs | Log only to `--log-file`. Log titles and addresses only at debug level. Remove control characters from logged text | M4 | planned |
 | Supply chain | Short dependency list, committed lockfile, `cargo-deny` and `cargo-audit` in CI, and a weekly `cargo-audit` | M0 | done: `ci.yml`, `scheduled.yml` |
 
@@ -47,6 +48,41 @@ The config file and the command line are trusted. The person who runs the progra
 - A URL is printable ASCII without spaces or backslashes. This stops a URL that adds lines to a request. A server that sends unescaped non-ASCII URLs gets unplayable items.
 
 Tests need loopback addresses. They pass a different policy in as a value. The real binary has no flag and no environment variable that relaxes the policy.
+
+### Listening port
+
+The amp gets a joined stream from this program over HTTP. The port exists only for that.
+
+- **When:** open it when a joined stream starts. Close it when the stream ends, stops or loses the amp to another app. It is never open at rest.
+- **Where:** bind to the one local IPv4 address that faces the amp. Never bind to all addresses.
+- **Who:** close a connection at once if it does not come from the address of the amp. Do this before the program reads a byte.
+- **What:** answer `GET` for the one path of the current stream. Everything else gets an empty error. The path has the number of the stream, so an old URL does not work. The program compares the path with one known text. It never uses it to find a file.
+- **How long:** accept a request for the stream only until the amp plays.
+
+| Item | Limit |
+|---|---|
+| Open connections | 2, because the SA2 opens each URL twice |
+| Request line and headers | 4 KB |
+| Time to send the request | 5 s |
+
+The check of the address is the main control. It does not stop a device that takes over the address of the amp. That device can hear the music. It cannot reach a file, a command or the rest of the library through this port.
+
+The path is not a secret. The amp shows it to every device that asks.
+
+### Audio data
+
+For a joined stream, this program reads FLAC files from the media server. It finds the frames and writes new headers. It does not decode the audio.
+
+The threat: someone uses this program on a network with a hostile media server, or with a device that pretends to be the server. They play a track, and the file is not music but data made to attack the reader. It tries to crash the program, to fill the memory, to keep the processor busy, or to run code.
+
+- The reader is safe Rust with no `unwrap` and no unchecked index, and has a fuzz target.
+- It keeps at most one frame in memory. A frame larger than 2 MB is an error.
+- It passes over tags and pictures without a copy. More than 64 MB of them is an error.
+- It tests each frame against its checksum. A frame with the wrong format is refused. So the amp gets only complete frames.
+- The work grows with the size of the data, and no faster. A file full of false frame headers must not take longer.
+- It reads only as fast as the amp plays, so an endless file does not fill the memory. The user can skip it.
+
+A decoder fault in the amp can still be triggered by a hostile file. That is also true when the amp gets the file by itself.
 
 ### Limits
 
@@ -61,7 +97,8 @@ Count the bytes that arrive. Do not trust `Content-Length`.
 | Browse page | 4 MB |
 | Any other SOAP reply | 64 KB |
 | Connect timeout | 3 s |
-| Total time for a request | 10 s |
+| Total time for a request, except for audio | 10 s |
+| Wait for the next bytes of audio | 10 s, three times per track |
 | Discovered devices | 64 |
 | Queue entries | 10,000 |
 
@@ -101,6 +138,8 @@ A hostile device that claims to be the amp can lie about the current volume. It 
 | `description` | M2 | none |
 | `soap_response` | M2 | none |
 | `didl` | M2 | none |
+| `flac` | M2 | none |
+| `stream_request` | M2 | none |
 | `step` | M3 | none |
 
 Each one must run for 120 seconds without a crash before M5 ends.
@@ -111,11 +150,12 @@ No UPnP controller can prevent these:
 
 - Any device on the LAN can control the amp directly. It does not need this program.
 - An attacker who takes over the address of a pinned device can pretend to be that device.
-- Anyone who can read LAN traffic can see what plays.
+- Anyone who can read LAN traffic can see and hear what plays.
+- A device that takes over the address of the amp can get the current stream.
 - During discovery, a hostile device can use the name of the real amp. Pin both devices in the config to avoid this.
 
 ## Not in scope
 
 - A hostile user on the same computer.
 - A fault in the amp itself that a valid UPnP command triggers.
-- A hostile audio file. This program never opens one; the amp does.
+- What the amp does with a hostile audio file.

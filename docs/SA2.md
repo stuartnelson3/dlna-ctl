@@ -34,11 +34,21 @@ This is what the amp says it accepts. It gives no sample rate and no bit depth, 
 
 ## Playback
 
-Eight runs with 16-bit/44.1 kHz FLAC tracks, 2026-12-27. Times are from a poll about every 300 ms.
+All with 16-bit/44.1 kHz FLAC tracks, 2026-12-27. Times are from a poll about every 300 ms.
 
-### Is it gapless?
+### Summary
 
-**Not with `SetNextAVTransportURI`, in any run.** The amp accepts `SetNextAVTransportURI` and shows the track in `NextURI`. At the end of the current track it clears `NextURI`, goes to `STOPPED`, and never plays the next track.
+| Method | Between two tracks |
+|---|---|
+| `SetNextAVTransportURI`, eight runs | The amp stops. The next track never plays |
+| QPlay queue | The amp takes no tracks |
+| Google Cast, with VLC | A gap of about 1 s |
+| Play-Fi, from a phone | No gap |
+| **One stream that joins the tracks** | **No gap** |
+
+### `SetNextAVTransportURI`
+
+**It is not gapless in any run.** The amp accepts `SetNextAVTransportURI` and shows the track in `NextURI`. At the end of the current track it clears `NextURI`, goes to `STOPPED`, and never plays the next track.
 
 | Run | Seek | Metadata | Result |
 |---|---|---|---|
@@ -53,7 +63,32 @@ Eight runs with 16-bit/44.1 kHz FLAC tracks, 2026-12-27. Times are from a poll a
 
 In runs 3 to 8, a relay logged each request from the amp to the server. The amp got the whole first file within 3 s, and **never asked for the second file**. So the cause is not the server, the network or the format of the second file.
 
-Not tested: 24-bit/192 kHz, another album, and another UPnP controller.
+### One joined stream
+
+Three runs with two tracks that run into each other. A person listened, and heard no gap and no click in any of them.
+
+| Run | What the amp got | From `Play` to `PLAYING` |
+|---|---|---|
+| 1 | One FLAC file, encoded again from both tracks, with a known length | 8.7 s |
+| 2 | WAV, joined during playback, with no length | 6.8 s |
+| 3 | FLAC, joined during playback without a decoder, with no length, sent about 10 s ahead of the clock | 3.8 s |
+
+- **The amp needs no `Content-Length`.** The server closed the connection at the end. The amp played the rest of its buffer, and went to `STOPPED` by itself.
+- **It reads as fast as it can.** In run 2 it took 53 s of audio in 7 s.
+- **It also plays well with little audio in its buffer.** In run 3 it had about 14 s, and never stopped to wait.
+- The position counts from the start of the stream. The last value before the end was about 1 s short.
+- It accepts FLAC frames with a variable block size, and a FLAC header with no length and no MD5 value.
+- A seek in run 1 worked. The amp asked for the rest of the file with a `Range` header, and played again after 5 s. Nobody checked that it was the exact position.
+
+Not tested: 24-bit/192 kHz, a stream longer than one minute, a pause, and a stream that the network slows down.
+
+### QPlay
+
+**Do not use it.** `SetTracksInfo` accepted 0 of 2 tracks. It can need a key from Tencent, or the request was wrong. A `Play` with the empty queue then made the whole UPnP service of the amp stop. It came back after about 15 s, **with another port**: 49153 in place of 49152. A fixed description URL does not survive this.
+
+### Google Cast
+
+The amp announces itself as a Google Cast device (`_googlecast._tcp`) and as an AirPlay device (`_raop._tcp`). This project uses neither. A test with VLC took about 10 s to start and left a gap of about 1 s.
 
 ### How Play-Fi does it
 
@@ -63,13 +98,13 @@ Play-Fi plays the same files without a gap. During that, the server showed this:
 - The phone gets the second file before the first one ends.
 - So the phone sends the audio to the amp with the protocol of Play-Fi. It does not use `SetNextAVTransportURI`.
 - The amp reports `STOPPED` for the whole time, also when Play-Fi is on pause. **A UPnP controller cannot see that Play-Fi uses the amp.**
-- `TrackURI` was `qplay://12345`, but the QPlay queue was empty afterwards.
+- `TrackURI` was `qplay://12345`, but the QPlay queue was empty afterwards. The same value was there again later, when nothing played. So it does not show who uses the amp.
 
 ### Other facts
 
 - `TrackURI` is our URL, byte for byte.
-- It took 5 to 9.5 s from `Play` to `PLAYING`. Before that, the state can be `STOPPED`, `TRANSITIONING` or `PAUSED_PLAYBACK`.
-- The amp asks for a file twice. It drops the first request after a moment.
+- For a file from the media server, it took 5 to 9.5 s from `Play` to `PLAYING`. Before that, the state can be `STOPPED`, `TRANSITIONING` or `PAUSED_PLAYBACK`.
+- The amp asks for each URL twice, files and streams. It drops the first request after a moment.
 - After a seek, the position is the new one at once. The state stays `PLAYING` for a moment, then it is `TRANSITIONING` for about 4 s.
 - At the end of a track, the state is `TRANSITIONING` for about 1.5 s, then `STOPPED`. `TrackURI` becomes empty.
 

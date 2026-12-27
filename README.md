@@ -6,9 +6,10 @@ A small UPnP/DLNA controller for the terminal, written in Rust.
 
 The goal is to browse a media server, queue some albums, and play them on
 a network amplifier with no gap between tracks. UPnP has a command for
-that, `SetNextAVTransportURI`, but controllers and amplifiers do not
-always get it right. This project does that one job, and it always shows
-whether the next track is ready on the amplifier.
+that, `SetNextAVTransportURI`, but some amplifiers accept it and then do
+nothing. So `dlna-ctl` will join the tracks itself and send them to the
+amplifier as one stream. It will always show whether the next track
+follows without a gap.
 
 It is the companion to [dlna-rs](https://github.com/stuartnelson3/dlna-rs),
 a media server with the same approach: the bare minimum, security first,
@@ -19,13 +20,13 @@ a limited feature set.
 **Early development. It does not play anything yet.** The protocol code
 is in progress. It can find the devices on the network and browse the
 library of a media server, and send playback commands to an amplifier.
-The first real milestone is a probe that tests whether the target
-amplifier, an Argon Audio SA2, plays without gaps over UPnP. So far it does
-not: it accepts the next track, but it stops at the end of the current one. The
-plan can change because of this.
-The rest of the project depends on that result. See
-[`docs/SA2.md`](docs/SA2.md) for what the amplifier does.
-See [`docs/PLAN.md`](docs/PLAN.md) for the milestones.
+
+The target amplifier is an Argon Audio SA2. It does not play without gaps
+through `SetNextAVTransportURI`: it accepts the next track, and stops at
+the end of the current one. An experiment with one joined FLAC stream
+played without a gap. That stream is the next thing to build. See
+[`docs/SA2.md`](docs/SA2.md) for what the amplifier does, and
+[`docs/PLAN.md`](docs/PLAN.md) for the milestones.
 
 ## What it will do
 
@@ -34,8 +35,10 @@ See [`docs/PLAN.md`](docs/PLAN.md) for the milestones.
 - Browse the library, one page at a time.
 - Keep a queue: add a track or a whole container, remove, clear, jump.
 - Play, pause, stop, next, previous, seek and volume.
-- Play without gaps, and say so in words when the amplifier does not
-  cooperate.
+- Play FLAC tracks without gaps, if they have the same sample rate, bit
+  depth and number of channels. Tracks of one album usually do.
+- Play other files too, such as MP3, with a gap between tracks. Say in
+  words when there will be a gap, and why.
 - Show the current track with its length and a progress bar.
 - Show the format, bitrate, sample rate and bit depth of the source file,
   when the server gives them. The amplifier can still convert the audio,
@@ -44,8 +47,9 @@ See [`docs/PLAN.md`](docs/PLAN.md) for the milestones.
 ## What it will not do
 
 No search, saved playlists, shuffle, repeat or cover art. No Chromecast,
-AirPlay or OpenHome. No decoding or transcoding: the amplifier fetches
-each file from the server by itself. No IPv6.
+AirPlay or OpenHome. No decoding or transcoding: to join FLAC files,
+`dlna-ctl` changes frame headers and checksums, and never the audio data.
+No IPv6.
 
 ## Security
 
@@ -53,9 +57,10 @@ UPnP has no authentication and no encryption, and this program cannot add
 them. Any device on your network can control the amplifier directly, with
 or without `dlna-ctl`. Use it on a network that you trust.
 
-The design treats every reply from the network as hostile. The program
-will open no listening TCP port, and will talk only to private IPv4
-addresses. It will never need root, so run it as a normal user.
+The design treats every reply from the network as hostile, including the
+audio files. The program will talk only to private IPv4 addresses. While
+it plays a joined stream, it will open one TCP port that answers only the
+amplifier. If you use a firewall, it must allow that connection. It will never need root, so run it as a normal user.
 [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) lists each control and
 whether it is built yet.
 
@@ -66,9 +71,9 @@ terminal window. If another app controls the amplifier at that moment,
 `dlna-ctl` will leave it alone. To keep an album going without the
 window, run `dlna-ctl` inside tmux and detach.
 
-If the program crashes, is killed by force or loses the network, it
-cannot stop anything. The amplifier then plays the current track to its
-end, and the next one if it already has it.
+The music goes through your computer, so the computer must stay awake. If
+the program crashes or is killed by force, a joined stream ends after
+about 15 seconds. Other files play to the end of the current track.
 
 ## Building from source
 
@@ -94,7 +99,9 @@ below the terminal UI:
 
 - [`docs/PLAN.md`](docs/PLAN.md): the milestones, with tasks and exit
   criteria.
-- [`docs/DESIGN.md`](docs/DESIGN.md): how the player decides what to do.
+- [`docs/DESIGN.md`](docs/DESIGN.md): how the player joins the tracks and
+  decides what to do.
+- [`docs/SA2.md`](docs/SA2.md): what the target amplifier really does.
 - [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md): what can go wrong on a
   hostile network, and what stops it.
 

@@ -2,7 +2,7 @@
 
 Each milestone has a goal, tasks and an exit criterion that you can check. Tick a task (`[x]`) in the commit that completes it. If the design changes, change this file in the same commit.
 
-M0 and M1 are in detail. M2 to M5 are outlines, because the M1 gate decides whether they happen.
+M0 and M1 are done. M2 is in detail. M3 to M5 are outlines, because the M2 gate decides whether they happen.
 
 `docs/DESIGN.md` says how the player works. `docs/THREAT_MODEL.md` says what each security control is.
 
@@ -82,7 +82,7 @@ The times are in UTC. To see when the amp asks for track 2, run `sudo TZ=UTC tcp
 - [x] Discover the SA2 and read its descriptions. This is silent
 - [x] Write the `Sink` value to `docs/SA2.md`. It lists what the amp says it accepts. It does not prove what the amp outputs
 - [x] **Run A:** an album whose tracks run into each other, 16-bit/44.1 kHz. The amp stopped after the first track. See `docs/SA2.md`
-- [ ] **Run B:** two consecutive 24-bit/192 kHz tracks
+- [x] **Run B:** not done. The amp never asks for the second track, so its format does not matter. M2 tests this format with the stream
 - [x] During each run, watch on the server when the amp asks for track 2. It never does
 
 If there is a gap, try these one at a time:
@@ -90,19 +90,18 @@ If there is a gap, try these one at a time:
 - [x] Arm right after `PLAYING`, and before `Play`: no change
 - [x] Play the whole track, without the seek: no change
 - [x] Full metadata, minimal metadata, no metadata: no change
-- [ ] Another 16-bit/44.1 kHz album
+- [x] Other tracks: a second pair from the same album, no change
 
 ### Record in `docs/SA2.md`
 
 No addresses, device IDs or titles. The design of `step` depends on these answers:
 
 - [x] Does the amp return our `TrackURI` byte for byte? Yes
-- [ ] Does `TrackURI` change at an advance, and does the position go back to zero?
-- [ ] After `Play`, `Stop` and `Seek`, how long does the amp report the old state?
-- [ ] Does a seek drop the armed track?
-- [ ] Does the amp accept an empty next URI?
-- [ ] Does it accept `SetAVTransportURI` while it plays, or does it return 705?
-- [ ] Which actions return a fault, and with which code?
+- [x] Does `TrackURI` change at an advance? The amp never advances
+- [x] After `Play` and `Seek`, how long does the amp report the old state? About 3 s after `Play`, and up to 0.4 s after a seek
+- [x] Which actions return a fault, and with which code? 402 for empty metadata, 501 for `Next`
+
+Two questions move to M2: whether the amp accepts `SetAVTransportURI` while it plays, and what it does on pause.
 
 ### Gate
 
@@ -114,17 +113,62 @@ No addresses, device IDs or titles. The design of `step` depends on these answer
 | Partial: A is gapless, B is not | Report. Stuart decides whether to go on |
 | A gap in every variant | Do not build the rest. The likely alternative is one continuous stream per album from dlna-rs, which is a separate project |
 
+**Result, 2026-12-27: a gap in every variant.** The amp accepts the next track and never plays it.
+
+Experiments then showed that the amp plays one joined stream without a gap. Stuart decided that `dlna-ctl` joins the tracks, not dlna-rs. dlna-rs serves files as they are, and only the controller knows the queue. `docs/DESIGN.md` has the new design.
+
 ---
 
-## M2: Protocol crate
+## M2: Stream and protocol crate
 
-**Goal:** finish `dlna-ctl-upnp`.
+**Goal:** real code that plays an album on the SA2 as one stream. Then finish `dlna-ctl-upnp`.
+
+The experiments used scripts and one minute of music. This milestone starts with the parts that can still fail.
+
+### Part A: the stream
+
+Each step is at least one commit with its tests.
+
+- [ ] **FLAC frames.** Read a file in pieces and find each frame. Tests use small files that the test code makes. Cases are in `docs/DESIGN.md`
+- [ ] **FLAC joiner.** One header, new sample numbers, new checksums. Test: the audio data of each frame does not change. By hand: compare the samples of real tracks with a decoder
+- [ ] **Audio from the media server.** Read a track in pieces, with a limit on the wait and not on the total. Continue with `Range` after a lost connection
+- [ ] **Stream server.** The rules in "Listening port". Tests: wrong address, wrong path, wrong method, slow request, third connection, two requests for one stream, closed port after the end
+- [ ] **How far ahead to send.** The limit as a pure function. Test: it does not move on pause
+- [ ] **`examples/stream_probe.rs`.** It plays a container as one stream. Like the first probe, it makes no sound without `--play`, and always sends `Stop` at the end
+- [ ] Remove what the stream replaces: `gapless_probe.rs`, `set_next_uri`, `clear_next_uri`, `media_info` and the metadata levels
+
+### Runs
+
+**Ask before each run. It plays sound in a home.**
+
+- [ ] **A whole album** at 16-bit/44.1 kHz, without a gap or a dropout
+- [ ] **Two 24-bit/192 kHz tracks** in one stream. This has about six times the data
+- [ ] **Pause** for 30 seconds, and for 10 minutes, then resume
+- [ ] **Skip:** time from the key press to the sound. Is `Stop` needed before `SetAVTransportURI`?
+- [ ] **Seek** in a 24-bit/192 kHz track: is it fast enough to read from the start of the file?
+- [ ] **A lost program:** kill the probe by force. How long does the amp play on?
+
+Write the results to `docs/SA2.md`.
+
+### Gate
+
+**Stop here and report in every case.**
+
+| Result | Next |
+|---|---|
+| All runs work | Go on to part B after a go-ahead |
+| 24-bit/192 kHz fails | Report. Stuart decides whether to go on without it |
+| A long pause fails | Go on. Change the design: a long pause ends the stream, and resume starts a new one |
+| An album has gaps or dropouts | Find the cause first. Send more audio ahead, or use WAV, which needs a decoder and a new dependency |
+
+### Part B: the rest
 
 - [ ] Pages of 200, with the stop at an empty page
 - [ ] RenderingControl: volume, and its range from the service description
+- [ ] A pinned device that changed its port
 - [ ] The remaining controls in the threat model
-- [ ] Fuzz targets `ssdp_response`, `description`, `soap_response` and `didl`, and a CI job for them
-- [ ] A fake server, and a fake renderer with four modes: normal, rejects `SetNext`, accepts but ignores it, never updates `TrackURI`
+- [ ] Fuzz targets `ssdp_response`, `description`, `soap_response`, `didl`, `flac` and `stream_request`, and a CI job for them
+- [ ] A fake server, and a fake renderer that gets the stream. Modes: normal, opens the URL twice, never opens it, stops in the middle, reports no position
 
 **Exit criterion:** every row in the threat model for M1 and M2 names a test.
 
@@ -132,11 +176,12 @@ No addresses, device IDs or titles. The design of `step` depends on these answer
 
 **Goal:** `step`, the driver, the controller API and the headless example.
 
-- [ ] Correct `docs/DESIGN.md` from `docs/SA2.md` first
-- [ ] Queue and cursor, then `observe`, then `next_effect`
+- [ ] Correct `docs/DESIGN.md` from the M2 runs first
+- [ ] Queue and cursor, segments and `locate`, then `observe`, then `next_effect`
 - [ ] Property tests and the `step` fuzz target
-- [ ] Driver: runs effects, and returns exactly one result for each
-- [ ] Shutdown: stops the music and clears the next track, within 2 seconds. Test it with a fake amp that never answers
+- [ ] Driver: runs effects, and returns exactly one result for each request
+- [ ] Feeder: gets, joins and sends the tracks, and asks `step` for the next one
+- [ ] Shutdown: stops the music and closes the port, within 2 seconds. Test it with a fake amp that never answers
 - [ ] Controller, snapshot with `SourceFormat`, config types
 - [ ] `examples/headless.rs`
 
@@ -151,7 +196,7 @@ No addresses, device IDs or titles. The design of `step` depends on these answer
 - [ ] The current track: title, artist, album and length, with a progress bar. If the length is not known, show the position and no bar
 - [ ] Source format as `source: FLAC 24-bit / 192 kHz, 5204 kbps`, with only the known parts. No text calls it the output format
 - [ ] Decide the visual design before the code
-- [ ] Gapless state in words
+- [ ] In words: whether the next track follows without a gap, and if not, why
 - [ ] Key bindings
 - [ ] Restore the terminal on exit, error and panic
 - [ ] Stop the music on `q`, `SIGTERM`, `SIGINT` and `SIGHUP`. Say so if the amp did not confirm it
@@ -166,7 +211,7 @@ No addresses, device IDs or titles. The design of `step` depends on these answer
 - [ ] Example config
 - [ ] Release build and dependency check
 - [ ] Each fuzz target runs for 120 seconds without a crash
-- [ ] `ss -ltnp` shows no listening socket while the program runs
+- [ ] `ss -ltnp` shows one listening socket while a joined stream plays, and none at any other time
 
 **Exit criterion:** section 12 of the brief is true. No tag, push or release without a go-ahead.
 
@@ -176,4 +221,6 @@ No addresses, device IDs or titles. The design of `step` depends on these answer
 
 Not part of any milestone. Decide on each one before work starts.
 
+- **MP3 and AAC without a gap.** This needs a decoder, to remove the silence at the ends of each track.
+- **Album art as ASCII art.** An idea in the brief. Cover art is on the "Not in v1" list.
 - **Add a whole artist to the queue.** An artist contains albums and no tracks, so "add container" finds nothing there. This needs a walk through the levels below, with a limit on depth and size, and a question before a very large add. Until then, the program says that the container has no tracks of its own.
