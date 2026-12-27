@@ -227,7 +227,8 @@ impl FrameReader {
         };
         let is_last = kind & 0x80 != 0;
         let length = u32::from_be_bytes([0, a, b, c]) as usize;
-        self.metadata += length;
+        // Count the header too, or empty blocks could go on without end.
+        self.metadata += 4 + length;
         if self.metadata > MAX_METADATA {
             return Err(FlacError::TooMuchMetadata);
         }
@@ -830,6 +831,19 @@ mod tests {
         }
         reader.push(&block[..4]);
         assert_eq!(reader.next_frame(), Err(FlacError::TooMuchMetadata));
+    }
+
+    #[test]
+    fn empty_metadata_blocks_count_too() {
+        let mut reader = FrameReader::new();
+        reader.push(MARKER);
+        reader.push(&metadata(STREAM_INFO, &stream_info(CD)));
+        let blocks = metadata(6, &[]).repeat(16_384);
+        let error = (0..=MAX_METADATA / blocks.len()).find_map(|_| {
+            reader.push(&blocks);
+            reader.next_frame().err()
+        });
+        assert_eq!(error, Some(FlacError::TooMuchMetadata));
     }
 
     #[test]
