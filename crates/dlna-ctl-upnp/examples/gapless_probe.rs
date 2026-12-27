@@ -38,8 +38,12 @@ SERVER and RENDERER are description URLs. CONTAINER is the ID of an album.
 const LEAD: Duration = Duration::from_secs(30);
 /// How long to listen after the first track should be over.
 const TAIL: Duration = Duration::from_secs(30);
-/// How long the renderer can take to do what a command says.
-const PATIENCE: Duration = Duration::from_secs(10);
+/// How long the renderer can take to do what a command says. The SA2 needs
+/// almost 10 seconds to start a track.
+const PATIENCE: Duration = Duration::from_secs(20);
+/// How long the state must stay `PLAYING` after a seek. A renderer can report
+/// `PLAYING` for a moment before it starts to fill its buffer again.
+const STEADY: Duration = Duration::from_secs(2);
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -227,6 +231,16 @@ fn changes(before: &Observation, after: &Observation) -> Vec<String> {
     lines
 }
 
+/// When the current stretch of `PLAYING` began. Any other state ends it.
+fn playing_since(
+    before: Option<Instant>,
+    state: Option<TransportState>,
+    now: Instant,
+) -> Option<Instant> {
+    let is_playing = state == Some(TransportState::Playing);
+    is_playing.then(|| before.unwrap_or(now))
+}
+
 fn minutes(time: Duration) -> String {
     let seconds = time.as_secs();
     format!("{}:{:02}", seconds / 60, seconds % 60)
@@ -318,6 +332,22 @@ impl Probe {
         }
     }
 
+    /// Polls until the renderer plays for `STEADY` without a pause.
+    async fn watch_until_steady(&mut self) -> bool {
+        let started = Instant::now();
+        let mut since = None;
+        while started.elapsed() < PATIENCE {
+            self.poll().await;
+            let now = Instant::now();
+            since = playing_since(since, self.last.state, now);
+            if since.is_some_and(|since| now - since >= STEADY) {
+                return true;
+            }
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
+        false
+    }
+
     async fn watch_for(&mut self, time: Duration) {
         self.watch(time, |_| false).await;
     }
@@ -364,12 +394,8 @@ impl Probe {
             let result = self.amp.seek(target).await;
             report(&format!("Seek to {}", minutes(target)), started, &result);
             result.map_err(|_| "the renderer did not seek; use --no-seek")?;
-            let is_there = |now: &Observation| {
-                let margin = Duration::from_secs(2);
-                is_playing(now) && now.position.is_some_and(|at| at + margin >= target)
-            };
-            if !self.watch(PATIENCE, is_there).await {
-                log("the renderer does not report the new position");
+            if !self.watch_until_steady().await {
+                log("the renderer does not play steadily after the seek");
             }
         }
         if !options.arm_at_once {
@@ -618,7 +644,7 @@ mod tests {
 
     #[test]
     fn a_short_first_track_cannot_have_a_seek() {
-        let short = tracks(item("a", 39, 44_100, 16), item("b", 5, 44_100, 16)).unwrap();
+        let short = tracks(item("a", 49, 44_100, 16), item("b", 5, 44_100, 16)).unwrap();
         assert!(check_tracks(&short, &options("s r c").unwrap()).is_err());
         assert!(check_tracks(&short, &options("s r c --no-seek").unwrap()).is_ok());
     }
@@ -668,6 +694,18 @@ mod tests {
             changes(&Observation::default(), &before),
             ["state: Playing", "TrackURI: track 1", "NextURI: track 2"]
         );
+    }
+
+    #[test]
+    fn a_pause_starts_the_stretch_again() {
+        let start = Instant::now();
+        let later = start + Duration::from_secs(1);
+        let playing = Some(TransportState::Playing);
+        assert_eq!(playing_since(None, playing, start), Some(start));
+        assert_eq!(playing_since(Some(start), playing, later), Some(start));
+        for other in [Some(TransportState::Transitioning), None] {
+            assert_eq!(playing_since(Some(start), other, later), None);
+        }
     }
 
     #[test]

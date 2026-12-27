@@ -116,7 +116,7 @@ After an advance, move the cursor and arm the next track. **Do not send `SetUri`
 
 In the other phases:
 
-- **`Starting`:** ignore the poll until the state is `PLAYING` and `TrackURI` is ours or missing. After 10 s without that, report an error and go to `Stopped`.
+- **`Starting`:** ignore the poll until the state is `PLAYING` and `TrackURI` is ours or missing. After 20 s without that, report an error and go to `Stopped`.
 - **`Stopped`:** if the amp plays our URI, go to `Following`. If it plays an unknown URI, go to `Detached`.
 - **`Idle` and `Detached`:** show what the amp reports. Change nothing.
 
@@ -129,7 +129,7 @@ M1 measures the real values. Change them there, not in the rules.
 | Near the end | 3 s before the duration | Allows for two slow polls |
 | Near zero | under 5 s | Allows for a late first poll of the new track |
 | Settle time | 3 s | How long the amp may report an old state |
-| Start limit | 10 s | Longest wait for the first `PLAYING` |
+| Start limit | 20 s | Longest wait for the first `PLAYING`. The SA2 needed 9.5 s |
 
 Use the duration that the amp reports. If it reports none, use the one from the DIDL.
 
