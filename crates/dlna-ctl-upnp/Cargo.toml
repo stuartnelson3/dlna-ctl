@@ -12,6 +12,7 @@ bytes.workspace = true
 http-body-util.workspace = true
 hyper = { workspace = true, features = ["client", "http1"] }
 hyper-util = { workspace = true, features = ["tokio"] }
+quick-xml.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "time"] }
 
 [dev-dependencies]

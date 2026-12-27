@@ -9,4 +9,6 @@
 
 pub mod address;
 pub mod http;
+pub mod soap;
 pub mod text;
+pub mod xml;

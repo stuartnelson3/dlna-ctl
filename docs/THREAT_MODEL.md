@@ -28,9 +28,9 @@ The config file and the command line are trusted. The person who runs the progra
 | Hostile track URL passed to the amp | The URL must be `http` and on the media server's host. Otherwise the item is shown as unplayable | M1 | planned |
 | Oversized or slow replies | See "Limits" | M1 | HTTP done: tests in `http.rs`. Discovery: planned |
 | Endless container | See "Limits". Stop at an empty page, whatever `TotalMatches` says | M2 | planned |
-| XML attacks | Reject any `DOCTYPE`. Resolve only the five predefined entities and character references. No recursion on nesting depth | M1 | planned |
+| XML attacks | Reject any `DOCTYPE`. Resolve only the five predefined entities and character references. No recursion on nesting depth | M1 | done: tests in `xml.rs` |
 | Terminal escape codes | See "Display text" | M1 | done: tests in `text.rs`. Each parser that uses it: planned |
-| SOAP or DIDL injection | One builder function escapes every value. No hand-made XML anywhere else. Never forward the server's DIDL to the amp | M1 | planned |
+| SOAP or DIDL injection | One builder function escapes every value. No hand-made XML anywhere else. Never forward the server's DIDL to the amp | M1 | SOAP done: tests in `soap.rs`. DIDL: planned |
 | Panic on bad input | Parsers return `Result`. No `unwrap`, `expect` or unchecked indexing on network data. Clippy enforces this in `dlna-ctl-upnp` | M1 | lint done, parsers planned |
 | Bad numbers | Checked parsing for position, duration, volume, counts and source format. No arithmetic that can overflow | M1 | planned |
 | Volume change that nobody asked for | See "Volume" | M3 | planned |
