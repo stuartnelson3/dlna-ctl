@@ -159,7 +159,7 @@ impl App {
                 // The terminal sends no signal for this in raw mode.
                 KeyCode::Char('c') => return Some(Action::Quit),
                 KeyCode::Char('d') => KeyCode::PageDown,
-                KeyCode::Char('u' | 'a') => KeyCode::PageUp,
+                KeyCode::Char('u') => KeyCode::PageUp,
                 _ => return None,
             };
             return self.key(KeyEvent::from(code), now);
@@ -367,14 +367,7 @@ mod tests {
         let now = snapshot(30);
         let mut app = app();
         press(&mut app, "\t");
-        for (key, row) in [
-            ('d', 10),
-            ('d', 20),
-            ('u', 10),
-            ('d', 20),
-            ('a', 10),
-            ('x', 10),
-        ] {
+        for (key, row) in [('d', 10), ('d', 20), ('u', 10), ('a', 10), ('x', 10)] {
             let key = KeyEvent::new(KeyCode::Char(key), KeyModifiers::CONTROL);
             // Above all, it removes nothing.
             assert_eq!(app.key(key, &now), None);

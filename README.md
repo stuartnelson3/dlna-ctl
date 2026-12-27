@@ -83,16 +83,16 @@ port = 8202          # the port for the amplifier, to allow in a firewall
 | Key | Action |
 |---|---|
 | `j` `k`, arrows, Home, End | Move |
-| `Ctrl+D` / `Ctrl+U`, `Ctrl+A` | Move 10 rows down / up. Page Down and Page Up too |
-| `Enter`, `l` | Open a container, add a track, or play from the queue |
-| `Backspace`, `h` | Go up one level |
+| `[ctrl]+d` / `[ctrl]+u` | Move 10 rows down / up. Page Down and Page Up too |
+| `[enter]`, `l` | Open a container, add a track, or play from the queue |
+| `[backspace]`, `h` | Go up one level |
 | `a` | Add the track, or all tracks of the container |
 | `A` | Replace the queue, and play |
 | `r` | Read the list again |
-| `Tab` | Go to the other side |
+| `[tab]` | Go to the other side |
 | `d` | Remove from the queue. If this track plays, the next one starts |
 | `D` | Clear the queue, and stop |
-| `Space` | Play or pause |
+| `[space]` | Play or pause |
 | `n` / `p` | Next / previous track |
 | `[` / `]` | Go back / forward 10 seconds |
 | `-` / `+` | Volume |

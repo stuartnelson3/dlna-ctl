@@ -23,22 +23,22 @@ const TIME_WIDTH: u16 = 7;
 const HELP: [(&str, &str); 18] = [
     ("j k, arrows", "Move. Home and End too"),
     (
-        "Ctrl+D Ctrl+U",
-        "Move 10 rows. Page Down, Page Up and Ctrl+A too",
+        "[ctrl]+d [ctrl]+u",
+        "Move 10 rows. Page Down and Page Up too",
     ),
     (
-        "Enter, l",
+        "[enter], l",
         "Open a container, add a track, or play from the queue",
     ),
-    ("Backspace, h", "Go up one level"),
+    ("[backspace], h", "Go up one level"),
     ("a", "Add the track, or all tracks of the container"),
     ("A", "Replace the queue, and play"),
     ("r", "Read this list again"),
-    ("Tab", "Go to the other side"),
+    ("[tab]", "Go to the other side"),
     ("d", "Remove from the queue"),
     ("D", "Clear the queue, and stop"),
     ("", ""),
-    ("Space", "Play or pause"),
+    ("[space]", "Play or pause"),
     ("n p", "Next or previous track"),
     ("[ ]", "Go back or forward 10 seconds"),
     ("- +", "Volume"),
@@ -313,8 +313,8 @@ fn key_line(focus: Pane, now: &Snapshot) -> Line<'static> {
     let keys = [
         first,
         second,
-        ("Tab", other_side),
-        ("Space", space),
+        ("tab", other_side),
+        ("space", space),
         ("?", "help"),
         ("q", "quit"),
     ];
@@ -333,11 +333,11 @@ fn draw_help(frame: &mut Frame) {
     let [area] = Layout::vertical([Constraint::Length(height)])
         .flex(ratatui::layout::Flex::Center)
         .areas(screen);
-    let [area] = Layout::horizontal([Constraint::Length(72)])
+    let [area] = Layout::horizontal([Constraint::Length(74)])
         .flex(ratatui::layout::Flex::Center)
         .areas(area);
     let rows = HELP.map(|(keys, meaning)| Row::new([keys.bold(), meaning.into()]));
-    let widths = [Constraint::Length(14), Constraint::Fill(1)];
+    let widths = [Constraint::Length(17), Constraint::Fill(1)];
     let table = Table::new(rows, widths).block(pane(" Keys ".to_string(), true));
     frame.render_widget(Clear, area);
     frame.render_widget(table, area);
@@ -422,7 +422,7 @@ mod tests {
             "Playing track 2 - The Artist - The Album                                        ",
             "1:02 ━━━━━━━━━━━━━━━━━━─────────────────────────────────────────  3:20  volume 24",
             "source: FLAC 24-bit / 192 kHz, 5204 kbps                            next: no gap",
-            "[a] add  [A] play now  [Tab] queue  [Space] pause  [?] help  [q] quit           ",
+            "[a] add  [A] play now  [tab] queue  [space] pause  [?] help  [q] quit           ",
         ];
         assert_eq!(rows[20], status[0]);
         assert!(rows[21].starts_with("1:02 ━") && rows[21].ends_with(" 3:20  volume 24"));
@@ -440,9 +440,9 @@ mod tests {
         };
         assert_eq!(
             last_row(&snapshot(1)),
-            "[d] remove  [D] clear  [Tab] library  [Space] play  [?] help  [q] quit"
+            "[d] remove  [D] clear  [tab] library  [space] play  [?] help  [q] quit"
         );
-        assert!(last_row(&playing(Instant::now())).contains("[Space] pause"));
+        assert!(last_row(&playing(Instant::now())).contains("[space] pause"));
     }
 
     #[test]
