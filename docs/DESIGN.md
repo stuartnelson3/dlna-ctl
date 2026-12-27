@@ -293,7 +293,7 @@ A zero position is a real value at the start of a stream. Only a zero duration b
 - **Stop after a `Stop` that failed:** send it again, also if we show `Stopped`. The amp can still play a direct track. The same is true for a quit.
 - **Next on the last track:** stop. The queue is then over.
 - **A seek in a joined stream** waits 300 ms for the next press, so that a held key starts one stream and not ten.
-- **A seek in a direct track that did not start yet** does nothing.
+- **A seek in a direct track that did not start yet** does nothing, also after a pause. The amp always starts it at the beginning.
 - **Pause while `Starting`:** go to `Paused` at the place where the stream was to start.
 - **Play while `Paused`:** start a new stream at that place. A change to the queue in the meantime is free. The paused track goes on also if it is no longer in the queue.
 - **Play while `Stopped`:** start the current track again from its beginning.

@@ -755,7 +755,7 @@ impl PlayerState {
                     starting.not_before = now + SEEK_PAUSE;
                 }
             }
-            Phase::Paused(paused) => *paused = place,
+            Phase::Paused(paused) if paused.entry.track.is_flac() => *paused = place,
             _ => {}
         }
     }

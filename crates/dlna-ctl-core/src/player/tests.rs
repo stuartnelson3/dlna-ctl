@@ -1640,3 +1640,17 @@ fn a_second_press_counts_while_the_first_is_on_its_way() {
     assert_eq!(changes(&sim.accept()), [""; 0]);
     assert!(sim.following().is_paused);
 }
+
+#[test]
+fn a_seek_before_a_direct_track_starts_does_nothing() {
+    let mut sim = Sim::new(vec![mp3("a")]);
+    sim.command(Command::Play);
+    sim.command(Command::Pause);
+    sim.accept();
+    sim.command(Command::SeekForward(seconds(30)));
+    let Phase::Paused(place) = &sim.state.phase else {
+        panic!("{:?}", sim.state.phase);
+    };
+    // The amp would play the file from its beginning.
+    assert_eq!(place.position, Duration::ZERO);
+}
