@@ -148,9 +148,9 @@ cargo run --release -p dlna-ctl-core --example stream_probe -- SERVER RENDERER C
 - [x] **A whole album** at 16-bit/44.1 kHz, without a gap or a dropout. Done with ten tracks, 19:28
 - [ ] **A very short frame between two tracks.** The last frame of a track can have fewer than 16 samples. FLAC allows that only at the end of a stream. Two decoders accept it in the middle. Does the amp?
 - [x] **Two 24-bit/192 kHz tracks** in one stream. This has about six times the data
-- [ ] **Pause and resume.** The pause of the amp does not work with a joined stream, see `docs/SA2.md`. So a pause sends `Stop`, and a resume starts a new stream at the same place. Does the music go on at the same place?
+- [x] **Pause and resume.** The pause of the amp does not work with a joined stream, see `docs/SA2.md`. So a pause sends `Stop`, and a resume starts a new stream at the same place
 - [ ] **Pause of a direct track** for 30 seconds, with `Pause` and `Play` of the amp
-- [ ] **Skip:** time from the key press to the sound. `Stop` before `SetAVTransportURI` is not needed. Is it safer? Once, the UPnP service of the amp stopped after a `Stop` in `TRANSITIONING`
+- [x] **Skip:** 4 to 6 s from the command to the sound, with or without `Stop` before `SetAVTransportURI`
 - [ ] **Seek** in a 24-bit/192 kHz track: is it fast enough to read from the start of the file?
 - [ ] **A lost program:** kill the probe by force. How long does the amp play on?
 
@@ -228,6 +228,10 @@ Write the results to `docs/SA2.md`.
 Not part of any milestone. Decide on each one before work starts.
 
 - **MP3 and AAC without a gap.** This needs a decoder, to remove the silence at the ends of each track.
+- **A shorter silence at resume and skip.** Both start a new stream, and the SA2 takes 4 to 8 s for that. Most of the wait is in the amp. Ideas to measure, with the time from `Play` to `PLAYING`:
+  - Send more audio at once at the start of a stream. Does the amp wait for a fixed amount?
+  - Use the pause of the amp, and send about 15 s of new audio at once on resume. The amp went on after 4 s when it got audio at the speed of the sound, and then it stopped again. The try with more audio gave no result.
+  - Measure how long Play-Fi takes to resume on the same amp. If it is much faster, look at what it does differently.
 - **MPRIS: desktop media controls on Linux.** MPRIS is a D-Bus interface through which a player tells the desktop what plays, and gets commands back. Media widgets, media keys and `playerctl` use it. Review the options before work on a frontend starts. Points to decide:
   - **Where it goes.** It is one more frontend of the controller: it reads the snapshot and sends commands. So it needs nothing in the core, and each frontend can use it. Only Linux has it.
   - **Dependency.** It needs a D-Bus crate, such as `zbus`. That is not in section 7 of the brief.

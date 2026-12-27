@@ -108,8 +108,8 @@ Three tries to go on after a pause of 30 s, at 0:20 of a stream. The amp had abo
 
 - **The amp needs new audio after a pause.** It does not go on with only the audio that it has. Nobody knows yet whether it drops that audio.
 - **In try 3, the UPnP service of the amp stopped.** The probe sent `Stop` while the amp was in `TRANSITIONING`, 20 s before. In run 7 the same did no harm. The amp accepted the new URI and `Play`, and opened the stream. Then it refused connections. It came back by itself within a minute, with an empty transport and another port. The cause is not known.
-- **So the player does not use the pause of the amp for a joined stream.** It sends `Stop`, and later starts a new stream at the same place. This is not tested on the amp yet.
-- **A skip works without `Stop`.** The probe sent `SetAVTransportURI` and `Play` while the amp played. `PLAYING` came 6 s later. A skip with `Stop` before it is not tested.
+- **So the player does not use the pause of the amp for a joined stream.** It sends `Stop`, and later starts a new stream at the same place. In a run with a pause of 5 s, `PLAYING` came 4.9 s after `Play`. A person heard the music go on at the right place, without interruptions.
+- **A skip works with and without `Stop` before `SetAVTransportURI`.** `PLAYING` came 4.2 s after `Play` with it, and 6.0 s without it. This is one run each, and a normal start takes 4 to 8 s. A person heard about the same silence.
 
 ### QPlay
 
