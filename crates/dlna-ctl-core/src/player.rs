@@ -295,6 +295,8 @@ enum Stage {
         since: Duration,
         /// Whether the amp left the state that it had before.
         has_changed: bool,
+        /// Whether it plays the music of another app now.
+        is_taken: bool,
     },
 }
 
@@ -904,6 +906,7 @@ impl PlayerState {
                     Stage::Sound {
                         since: now,
                         has_changed: false,
+                        is_taken: false,
                     }
                 } else {
                     Stage::Play
@@ -985,9 +988,17 @@ impl PlayerState {
 
     fn check_start_limit(&mut self) {
         if let Phase::Starting(starting) = &self.phase
-            && let Stage::Sound { since, .. } = starting.stage
+            && let Stage::Sound {
+                since, is_taken, ..
+            } = starting.stage
             && self.now.saturating_sub(since) >= START_LIMIT
         {
+            // Just after our `Play`, this can be the music before ours. After
+            // so long, it is not. A `Stop` would end it.
+            if is_taken {
+                self.phase = Phase::Detached;
+                return;
+            }
             let is_unopened = starting.stream.source == Source::Joined && !starting.is_opened;
             self.give_up(if is_unopened {
                 PlayerError::NeverOpened
@@ -1017,9 +1028,15 @@ impl PlayerState {
         }
         match &mut self.phase {
             Phase::Starting(starting) => {
-                let Stage::Sound { since, has_changed } = &mut starting.stage else {
+                let Stage::Sound {
+                    since,
+                    has_changed,
+                    is_taken,
+                } = &mut starting.stage
+                else {
                     return;
                 };
+                *is_taken = is_foreign && is_playing;
                 *has_changed |= !is_playing;
                 // Before that, this can still be the music before ours.
                 let is_new = *has_changed || now.saturating_sub(*since) >= SETTLE;

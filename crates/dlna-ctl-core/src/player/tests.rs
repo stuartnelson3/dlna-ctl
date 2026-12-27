@@ -1654,3 +1654,26 @@ fn a_seek_before_a_direct_track_starts_does_nothing() {
     // The amp would play the file from its beginning.
     assert_eq!(place.position, Duration::ZERO);
 }
+
+#[test]
+fn an_app_that_takes_the_amp_during_our_start_keeps_it() {
+    let mut sim = Sim::new(tracks(1));
+    sim.command(Command::Play);
+    sim.news(News::Ready(sim.port()));
+    sim.accept();
+    sim.accept();
+    sim.news(News::Opened);
+    let mut effects = Vec::new();
+    while matches!(sim.state.phase, Phase::Starting(_)) {
+        effects.extend(sim.wait_for_poll());
+        if sim.in_flight() == Some(AmpRequest::Poll) {
+            effects.extend(sim.poll(Playing, Some("http://192.168.1.9/other"), Some(5)));
+        }
+        sim.now += seconds(1);
+        effects.extend(sim.send(Input::Tick));
+        assert!(sim.now < seconds(60));
+    }
+    assert_eq!(sim.state.phase, Phase::Detached);
+    assert_eq!(changes(&effects), [""; 0]);
+    assert_eq!(sim.state.error, None);
+}

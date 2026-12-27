@@ -231,7 +231,7 @@ In `Following`, use the first rule that applies:
 
 In the other phases:
 
-- **`Starting`:** ignore the poll until the state is `PLAYING` and `TrackURI` is ours or missing. After 20 s without that, report an error and go to `Stopped`. If the amp never opened the stream, the error says so and names the firewall, because that is the likely cause.
+- **`Starting`:** ignore the poll until the state is `PLAYING` and `TrackURI` is ours or missing. After 20 s without that, report an error and go to `Stopped`. But if another app plays then, go to `Detached` and send nothing. If the amp never opened the stream, the error says so and names the firewall, because that is the likely cause.
 - **`Stopping`:** if another app took over, go to `Detached` and send nothing.
 - **`Stopped`:** if the amp plays the URL of our direct track, go to `Following`. If it plays an unknown URL, go to `Detached`.
 - **`Paused`:** change nothing, also if another app plays. Our place in the track is worth more than that news, and nothing goes to the amp until the user wants it.
