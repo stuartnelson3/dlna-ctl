@@ -112,7 +112,7 @@ impl HttpUrl {
         Self::split(&absolute)?.require_host(self.host)
     }
 
-    /// The URL as it was given, byte for byte.
+    /// The URL as it was given, byte for byte, but without a fragment.
     pub fn as_str(&self) -> &str {
         &self.text
     }
@@ -144,13 +144,14 @@ impl HttpUrl {
     /// Reads the parts of a URL. It does not apply the policy, so it is private.
     fn split(text: &str) -> Result<Self, UrlError> {
         check_text(text)?;
+        // A fragment is for the client only. Programs disagree on where the
+        // host ends if there is one, so the amp must not get it either.
+        let text = text.split('#').next().unwrap_or(text);
         let (scheme, rest) = text.split_once("://").ok_or(UrlError::NotHttp)?;
         if !scheme.eq_ignore_ascii_case("http") {
             return Err(UrlError::NotHttp);
         }
 
-        // A fragment is for the client only. It never goes into a request.
-        let rest = rest.split('#').next().unwrap_or(rest);
         let authority_len = rest.find(['/', '?']).unwrap_or(rest.len());
         let (authority, target) = rest.split_at(authority_len);
 
@@ -216,6 +217,14 @@ mod tests {
     }
 
     #[test]
+    fn the_amp_never_gets_a_fragment() {
+        // Some old programs take the host after the `@`.
+        let url = HttpUrl::parse("http://10.0.0.1#@evil.example/", PrivateLan).unwrap();
+        assert_eq!(url.as_str(), "http://10.0.0.1");
+        assert_eq!(url.target(), "/");
+    }
+
+    #[test]
     fn a_private_address_is_split_into_its_parts() {
         let url = HttpUrl::parse("http://192.168.1.20:49152/a/b.xml?x=1", PrivateLan).unwrap();
         assert_eq!(url.host(), DEVICE);
@@ -242,7 +251,7 @@ mod tests {
         // `TrackURI` that the amp reports.
         for text in [
             "http://192.168.1.10:8200/item/albums$3ec0387b62228d00",
-            "HTTP://192.168.1.10:80/%7Ea/../b?c=%20#d",
+            "HTTP://192.168.1.10:80/%7Ea/../b?c=%20",
         ] {
             assert_eq!(HttpUrl::parse(text, PrivateLan).unwrap().as_str(), text);
         }
