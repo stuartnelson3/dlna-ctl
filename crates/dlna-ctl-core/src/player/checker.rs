@@ -219,6 +219,9 @@ impl Checker {
             Phase::Idle | Phase::Stopped(_) | Phase::Paused(_) | Phase::Detached
         );
         assert!(!(self.has_stream && is_quiet), "{:?}", state.phase);
+        // The list and the sound agree.
+        let has_music = matches!(state.phase, Phase::Starting(_) | Phase::Following(_));
+        assert!(!has_music || !state.queue.entries().is_empty());
         let can_be_open = matches!(state.phase, Phase::Starting(_) | Phase::Stopping(_));
         assert!(!self.is_port_open || can_be_open, "{:?}", state.phase);
     }

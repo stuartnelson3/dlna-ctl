@@ -88,7 +88,8 @@ port = 8202          # the port for the amplifier, to allow in a firewall
 | `A` | Replace the queue, and play |
 | `r` | Read the list again |
 | `Tab` | Go to the other side |
-| `d` / `D` | Remove from the queue / clear the queue |
+| `d` | Remove from the queue. If this track plays, the next one starts |
+| `D` | Clear the queue, and stop |
 | `Space` | Play or pause |
 | `n` / `p` | Next / previous track |
 | `[` / `]` | Go back / forward 10 seconds |

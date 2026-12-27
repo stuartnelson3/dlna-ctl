@@ -331,13 +331,13 @@ mod tests {
     }
 
     #[test]
-    fn a_removed_track_still_plays() {
-        let mut sim = Sim::joined(tracks(1));
-        let playing = sim.entry(0).id;
+    fn nothing_is_left_after_a_clear() {
+        let mut sim = Sim::joined(tracks(2));
         sim.command(Command::Clear);
+        sim.accept();
         let now = of(&sim);
         assert_eq!((now.queue.len(), now.queue_index), (0, None));
-        assert_eq!(now.current.unwrap().entry.id, playing);
+        assert_eq!((now.playback, now.current), (Playback::Idle, None));
         assert_eq!(now.next, NextTrack::Nothing);
     }
 

@@ -445,11 +445,14 @@ impl PlayerState {
 
     fn command(&mut self, command: Command) {
         self.error = None;
-        // Changes to the queue need no amp.
+        // Most changes to the queue need no amp.
         match command {
             Command::Add(tracks) => return self.add(tracks),
-            Command::Remove(id) => return self.queue.remove(id),
-            Command::Clear => return self.queue.clear(),
+            Command::Remove(id) if !self.has_music_of(id) => return self.queue.remove(id),
+            Command::Clear if !self.has_music() => {
+                self.queue.clear();
+                return self.end_queue();
+            }
             _ if self.is_offline() => {
                 self.error = Some(PlayerError::Offline);
                 return;
@@ -487,8 +490,42 @@ impl PlayerState {
                 self.play_index(0);
             }
             Command::Replace(_) => {}
+            Command::Remove(id) => self.remove_current(id),
+            Command::Clear => {
+                self.queue.clear();
+                self.end_queue();
+            }
             // Done above.
-            Command::Add(_) | Command::Remove(_) | Command::Clear => {}
+            Command::Add(_) => {}
+        }
+    }
+
+    /// Whether the amp has music from us, which must end before a silence.
+    fn has_music(&self) -> bool {
+        matches!(
+            self.phase,
+            Phase::Starting(_) | Phase::Following(_) | Phase::Stopping(_)
+        )
+    }
+
+    /// Whether this is the current track, and not only the place to go on.
+    fn has_music_of(&self, id: EntryId) -> bool {
+        let is_current = self
+            .queue
+            .current()
+            .is_some_and(|index| self.queue.index_of(id) == Some(index));
+        is_current && (self.has_music() || matches!(self.phase, Phase::Paused(_)))
+    }
+
+    /// The next track takes the place of the current one. It plays only if the
+    /// current one did.
+    fn remove_current(&mut self, id: EntryId) {
+        let was_playing = self.is_playing();
+        self.queue.remove(id);
+        match self.queue.next() {
+            Some(index) if was_playing => self.play_index(index),
+            Some(_) => self.stop(),
+            None => self.end_queue(),
         }
     }
 

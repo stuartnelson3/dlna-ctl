@@ -437,25 +437,100 @@ fn a_wrong_track_stops_if_there_is_no_other() {
 }
 
 #[test]
-fn the_current_track_plays_to_its_end_after_a_clear() {
+fn the_next_track_plays_when_the_current_one_is_removed() {
     let mut sim = Sim::joined(tracks(3));
-    assert_eq!(sim.command(Command::Clear), []);
-    assert_eq!(sim.hears(Playing, 100), []);
-    assert_eq!(sim.cursor(), Cursor::Before(0));
-    // A track that comes in the meantime plays next, without a gap.
-    sim.command(Command::Add(vec![flac("new")]));
-    assert_eq!(sim.append(200), sim.entry(0).id);
-    sim.hears(Playing, 201);
+    let (first, second) = (sim.entry(0).id, sim.entry(1).id);
+    assert_eq!(names(&sim.command(Command::Remove(first))), ["Stop"]);
+    let effects = sim.accept();
+    assert_eq!(sim.opened_at(&effects), (second, Duration::ZERO));
     assert_eq!(sim.cursor(), Cursor::At(0));
+
+    // The same during a start.
+    let third = sim.entry(1).id;
+    sim.command(Command::Remove(second));
+    assert!(matches!(sim.state.phase, Phase::Starting(_)));
+    assert_eq!((sim.cursor(), sim.entry(0).id), (Cursor::At(0), third));
+    // There is no other one, and the amp is silent already.
+    sim.command(Command::Remove(third));
+    assert_eq!(sim.state.phase, Phase::Idle);
 }
 
 #[test]
-fn the_removed_last_track_of_a_long_stream_has_a_next_one() {
-    let mut sim = Sim::joined(tracks(3));
+fn the_music_stops_when_the_last_track_is_removed() {
+    let mut sim = Sim::joined(tracks(2));
     let second = sim.append(200);
     sim.hears(Playing, 201);
+    assert_eq!(names(&sim.command(Command::Remove(second))), ["Stop"]);
+    assert_eq!(sim.accept(), [Effect::CloseStream]);
+    assert_eq!(sim.state.phase, Phase::Idle);
+}
+
+#[test]
+fn a_clear_stops_the_music() {
+    let mut sims = [
+        Sim::joined(tracks(3)),
+        Sim::direct(vec![mp3("a"), mp3("b")]),
+    ];
+    for sim in &mut sims {
+        assert_eq!(names(&sim.command(Command::Clear)), ["Stop"]);
+        sim.accept();
+        assert_eq!(sim.state.phase, Phase::Idle);
+        // The new tracks play, and not the old one.
+        sim.command(Command::Add(vec![flac("new")]));
+        let effects = sim.command(Command::Play);
+        assert_eq!(sim.opened_at(&effects), (sim.entry(0).id, Duration::ZERO));
+    }
+}
+
+#[test]
+fn a_remove_during_a_pause_makes_no_sound() {
+    let mut joined = Sim::joined(tracks(2));
+    joined.hears(Playing, 60);
+    joined.command(Command::Pause);
+    joined.accept();
+    let mut direct = Sim::direct(vec![mp3("a"), flac("b")]);
+    direct.command(Command::Pause);
+    direct.accept();
+    for sim in [&mut joined, &mut direct] {
+        let (first, second) = (sim.entry(0).id, sim.entry(1).id);
+        let effects = sim.command(Command::Remove(first));
+        if changes(&effects) == ["Stop"] {
+            sim.accept();
+        }
+        assert_eq!(sim.state.phase, Phase::Stopped(None));
+        let effects = sim.command(Command::Play);
+        assert_eq!(sim.opened_at(&effects), (second, Duration::ZERO));
+    }
+}
+
+#[test]
+fn an_amp_that_does_not_answer_keeps_the_current_track_in_the_queue() {
+    let mut sim = Sim::joined(tracks(3));
+    let (first, second) = (sim.entry(0).id, sim.entry(1).id);
+    sim.wait_for_poll();
+    sim.reply(Err(AmpError::NoReply));
+    assert!(sim.state.is_offline());
+    for command in [Command::Remove(first), Command::Clear] {
+        assert_eq!(changes(&sim.command(command)), [""; 0]);
+        assert_eq!(sim.state.error, Some(PlayerError::Offline));
+        assert_eq!(sim.state.queue.entries().len(), 3);
+    }
+    // The others need no amp.
     sim.command(Command::Remove(second));
-    assert_eq!(sim.append(400), sim.entry(1).id);
+    assert_eq!(sim.state.error, None);
+    assert_eq!(sim.state.queue.entries().len(), 2);
+}
+
+#[test]
+fn a_remove_does_not_touch_the_music_of_another_app() {
+    let mut sim = Sim::joined(tracks(3));
+    sim.wait_for_poll();
+    sim.poll(Playing, Some("http://10.0.0.9/other"), Some(5));
+    assert_eq!(sim.state.phase, Phase::Detached);
+    let current = sim.entry(0).id;
+    assert_eq!(changes(&sim.command(Command::Remove(current))), [""; 0]);
+    assert_eq!(changes(&sim.command(Command::Clear)), [""; 0]);
+    assert_eq!(sim.state.phase, Phase::Detached);
 }
 
 #[test]
@@ -742,8 +817,9 @@ fn a_pause_of_a_joined_stream_is_a_stop_and_a_new_stream() {
     assert_eq!(names(&sim.command(Command::Pause)), ["Stop"]);
     assert_eq!(sim.accept(), [Effect::CloseStream]);
     assert!(matches!(sim.state.phase, Phase::Paused(_)));
-    // The queue can change in the meantime, also without the current track.
-    sim.command(Command::Remove(second));
+    // The queue can change in the meantime.
+    let first = sim.entry(0).id;
+    sim.command(Command::Remove(first));
     let effects = sim.command(Command::Play);
     assert_eq!(sim.opened_at(&effects), (second, seconds(30)));
     sim.start_joined();

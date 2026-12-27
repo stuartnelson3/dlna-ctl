@@ -32,7 +32,7 @@ const HELP: [(&str, &str); 17] = [
     ("r", "Read this list again"),
     ("Tab", "Go to the other side"),
     ("d", "Remove from the queue"),
-    ("D", "Clear the queue"),
+    ("D", "Clear the queue, and stop"),
     ("", ""),
     ("Space", "Play or pause"),
     ("n p", "Next or previous track"),
