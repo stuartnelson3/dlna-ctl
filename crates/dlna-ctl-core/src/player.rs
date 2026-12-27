@@ -1282,7 +1282,7 @@ impl PlayerState {
     }
 
     /// Whether the amp plays, or could.
-    fn has_sound(&self) -> bool {
+    pub(crate) fn has_sound(&self) -> bool {
         !matches!(
             self.transport,
             None | Some(TransportState::Stopped | TransportState::NoMedia)

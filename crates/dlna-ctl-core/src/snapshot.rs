@@ -113,7 +113,8 @@ fn playback(state: &PlayerState) -> Playback {
             Playback::Paused
         }
         Phase::Stopped(_) | Phase::Stopping(Halt::Stopped) => Playback::Stopped,
-        Phase::Detached => Playback::OtherApp,
+        Phase::Detached if state.has_sound() => Playback::OtherApp,
+        Phase::Detached => Playback::Stopped,
     }
 }
 
@@ -453,6 +454,9 @@ mod tests {
         sim.wait_for_poll();
         sim.poll(Playing, Some("http://192.168.1.9/other"), Some(5));
         assert_eq!(of(&sim).playback, Playback::OtherApp);
+        sim.wait_for_poll();
+        sim.poll(Stopped, None, None);
+        assert_eq!(of(&sim).playback, Playback::Stopped, "the app is gone");
 
         let mut sim = Sim::joined(tracks(1));
         sim.hears(Stopped, 0);
