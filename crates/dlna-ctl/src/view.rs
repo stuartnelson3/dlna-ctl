@@ -40,7 +40,7 @@ const HELP: [(&str, &str); 18] = [
     ("", ""),
     ("[space]", "Play or pause"),
     ("n p", "Next or previous track"),
-    ("[ ]", "Go back or forward 10 seconds"),
+    ("[ and ]", "Go back or forward 10 seconds"),
     ("- +", "Volume"),
     ("s", "Stop"),
     ("?", "This help"),
@@ -91,8 +91,14 @@ fn draw_library(frame: &mut Frame, area: Rect, app: &App) {
         }
         _ => format!(" {} ", level.title),
     };
-    let block = pane(title, has_focus);
+    let mut block = pane(title, has_focus);
     let inner = block.inner(area);
+    let count = level.objects.len();
+    if count > inner.height.into() {
+        let total = level.total.map_or(count, |total| count.max(total as usize));
+        let place = format!(" {} of {total} ", level.selected + 1);
+        block = block.title_bottom(Line::from(place).right_aligned());
+    }
     frame.render_widget(block, area);
 
     let [list, message] = match library_message(level) {
@@ -129,7 +135,7 @@ fn library_message(level: &Level) -> Option<String> {
         Load::Loading if level.objects.is_empty() => Some("Loading...".to_string()),
         Load::Complete if level.objects.is_empty() => Some("Nothing is here.".to_string()),
         Load::Failed(error) => Some(format!(
-            "{} Press r to try again.",
+            "{} Press [r] to try again.",
             text::library_error(error)
         )),
         Load::Partial | Load::Loading | Load::Complete => None,
@@ -171,7 +177,7 @@ fn draw_queue(frame: &mut Frame, area: Rect, app: &App, now: &Snapshot) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if count == 0 {
-        let text = "Press a on an album to add it.";
+        let text = "Press [a] on an album to add it.";
         frame.render_widget(Paragraph::new(text).dim(), inner);
         return;
     }
@@ -238,7 +244,7 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App, now: &Snapshot, time: I
         frame.render_widget(Clear, right);
         frame.render_widget(Line::from(next).right_aligned(), right);
     }
-    frame.render_widget(message_line(app, now), message);
+    frame.render_widget(message_line(app, now, message.width), message);
 }
 
 fn track_line(now: &Snapshot) -> Line<'_> {
@@ -284,7 +290,7 @@ fn progress_line(current: &CurrentTrack, time: Instant, width: u16) -> Line<'sta
 }
 
 /// The most important thing to say now, or a reminder of some keys.
-fn message_line(app: &App, now: &Snapshot) -> Line<'static> {
+fn message_line(app: &App, now: &Snapshot, width: u16) -> Line<'static> {
     if let Some(note) = app.note {
         return note.yellow().into();
     }
@@ -297,34 +303,38 @@ fn message_line(app: &App, now: &Snapshot) -> Line<'static> {
     if now.adding > 0 {
         return "Adding tracks...".yellow().into();
     }
-    key_line(app.focus, now)
+    key_line(app.focus, now, width)
 }
 
-/// The keys that are useful on this side. The help has all of them.
-fn key_line(focus: Pane, now: &Snapshot) -> Line<'static> {
+/// The keys that are useful on this side. The help has all of them, so it
+/// stays when there is not enough room.
+fn key_line(focus: Pane, now: &Snapshot, width: u16) -> Line<'static> {
     let space = match now.playback {
         Playback::Starting | Playback::Playing => "pause",
         _ => "play",
     };
-    let (first, second, other_side) = match focus {
-        Pane::Library => (("a", "add"), ("A", "play now"), "queue"),
-        Pane::Queue => (("d", "remove"), ("D", "clear"), "library"),
+    let (own, other_side): (&[_], _) = match focus {
+        Pane::Library => (&[("a", "add"), ("A", "play now")], "queue"),
+        Pane::Queue if now.queue.is_empty() => (&[], "library"),
+        Pane::Queue => (&[("d", "remove"), ("D", "clear")], "library"),
     };
-    let keys = [
-        first,
-        second,
-        ("tab", other_side),
-        ("space", space),
-        ("?", "help"),
-        ("q", "quit"),
-    ];
-    let spans = keys.into_iter().flat_map(|(key, meaning)| {
-        [
-            Span::from(format!("[{key}]")),
-            format!(" {meaning}  ").dim(),
-        ]
-    });
-    Line::from_iter(spans)
+    let mut keys = own.to_vec();
+    keys.extend([("tab", other_side), ("space", space)]);
+    let last = [("?", "help"), ("q", "quit")];
+    loop {
+        let shown = keys.iter().chain(&last);
+        let texts: Vec<_> = shown
+            .map(|(key, meaning)| (format!("[{key}]"), format!(" {meaning}")))
+            .collect();
+        let length: usize = texts.iter().map(|(a, b)| a.len() + b.len() + 2).sum();
+        // There is no space after the last one.
+        if length <= usize::from(width) + 2 || keys.pop().is_none() {
+            let spans = texts
+                .into_iter()
+                .flat_map(|(key, meaning)| [key.into(), meaning.dim(), "  ".into()]);
+            return Line::from_iter(spans);
+        }
+    }
 }
 
 fn draw_help(frame: &mut Frame) {
@@ -443,6 +453,39 @@ mod tests {
             "[d] remove  [D] clear  [tab] library  [space] play  [?] help  [q] quit"
         );
         assert!(last_row(&playing(Instant::now())).contains("[space] pause"));
+        // There is nothing to remove.
+        assert_eq!(
+            last_row(&snapshot(0)),
+            "[tab] library  [space] play  [?] help  [q] quit"
+        );
+    }
+
+    #[test]
+    fn a_small_window_still_shows_the_way_to_the_help() {
+        let now = playing(Instant::now());
+        for (width, expected) in [
+            (
+                69,
+                "[a] add  [A] play now  [tab] queue  [space] pause  [?] help  [q] quit",
+            ),
+            (68, "[a] add  [A] play now  [tab] queue  [?] help  [q] quit"),
+            (30, "[a] add  [?] help  [q] quit"),
+            (20, "[?] help  [q] quit"),
+        ] {
+            let rows = screen(&app(vec![]), &now, Instant::now(), (width, 24));
+            assert_eq!(rows[23].trim_end(), expected);
+        }
+    }
+
+    #[test]
+    fn a_long_list_shows_where_you_are() {
+        let mut app = app((0..100).map(|_| container("x")).collect());
+        app.key(KeyEvent::from(KeyCode::PageDown), &snapshot(0));
+        assert!(text_of(&app, &snapshot(0)).contains("─ 11 of 100 ╯"));
+        app.level.total = Some(1028);
+        assert!(text_of(&app, &snapshot(0)).contains("─ 11 of 1028 ╯"));
+        let short = super::tests::app(vec![container("x")]);
+        assert!(!text_of(&short, &snapshot(0)).contains(" of "));
     }
 
     #[test]
@@ -538,7 +581,7 @@ mod tests {
         };
         assert!(text_of(&app, &snapshot(0)).contains("Loading..."));
         app.page(level, Err(LibraryError::Closed));
-        assert!(text_of(&app, &snapshot(0)).contains("Press r"));
+        assert!(text_of(&app, &snapshot(0)).contains("Press [r]"));
     }
 
     #[test]

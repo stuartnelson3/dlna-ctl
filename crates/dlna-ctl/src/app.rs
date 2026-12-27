@@ -65,6 +65,10 @@ pub struct Level {
     pub objects: Vec<Object>,
     pub selected: usize,
     pub load: Load,
+    /// How many objects the server says there are.
+    pub total: Option<u32>,
+    /// The user pressed End, and more pages are on their way.
+    goes_to_end: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,6 +89,8 @@ impl Level {
             objects: Vec::new(),
             selected: 0,
             load: Load::Partial,
+            total: None,
+            goes_to_end: false,
         }
     }
 
@@ -138,7 +144,11 @@ impl App {
             Ok(page) => {
                 let is_empty = page.objects.is_empty();
                 level.objects.extend(page.objects);
+                level.total = page.total;
                 let count = level.objects.len();
+                if level.goes_to_end {
+                    level.selected = count.saturating_sub(1);
+                }
                 let has_all = page.total.is_some_and(|total| count >= total as usize);
                 if is_empty || has_all || count >= MAX_OBJECTS {
                     Load::Complete
@@ -202,6 +212,7 @@ impl App {
 
     fn library_key(&mut self, code: KeyCode) -> Option<Action> {
         let level = &mut self.level;
+        level.goes_to_end = code == KeyCode::End;
         if let Some(row) = moved(code, level.selected, level.objects.len()) {
             level.selected = row;
             return None;
@@ -232,7 +243,7 @@ impl App {
             KeyCode::Char('a') => self.add(AddMode::Append),
             KeyCode::Char('A') => self.add(AddMode::Replace),
             KeyCode::Char('d' | 'D') => {
-                self.note = Some("Press Tab first, to go to the queue.");
+                self.note = Some("Press [tab] first, to go to the queue.");
                 None
             }
             _ => None,
@@ -445,6 +456,32 @@ mod tests {
             }
         }
         assert_eq!(app.level.objects.len(), MAX_OBJECTS);
+    }
+
+    #[test]
+    fn end_goes_to_the_last_row_of_a_long_list() {
+        let many = |count| (0..count).map(|_| container("x")).collect::<Vec<_>>();
+        let press_end = || {
+            let mut app = App::new();
+            app.wanted_page();
+            app.page(0, page(many(200), Some(450)));
+            app.key(KeyEvent::from(KeyCode::End), &snapshot(0));
+            app
+        };
+        let mut app = press_end();
+        for (count, row) in [(200, 399), (50, 449)] {
+            assert!(app.wanted_page().is_some());
+            app.page(0, page(many(count), Some(450)));
+            assert_eq!(app.level.selected, row);
+        }
+        assert_eq!(app.wanted_page(), None);
+
+        // Another key means that the user wants to be somewhere else.
+        let mut app = press_end();
+        app.wanted_page();
+        press(&mut app, "k");
+        app.page(0, page(many(200), Some(450)));
+        assert_eq!(app.level.selected, 198);
     }
 
     #[test]
