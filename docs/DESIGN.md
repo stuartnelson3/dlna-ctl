@@ -198,7 +198,7 @@ The amp drives speakers directly, so a wrong value is loud.
 
 ## Source format
 
-`SourceFormat` holds the sample rate and the bit depth from the DIDL `<res>` element. Both are optional. It travels with the track into the snapshot, and `step` never reads it.
+`SourceFormat` holds the file type, the bitrate, the sample rate and the bit depth from the DIDL `<res>` element. Each is optional. The bitrate is in bits per second. UPnP sends bytes per second, and the protocol crate converts it. It travels with the track into the snapshot, and `step` never reads it.
 
 It describes the file on the server. The amp may resample, so no name and no text may call it the output format.
 

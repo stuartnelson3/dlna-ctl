@@ -5,6 +5,7 @@ use std::time::Duration;
 use quick_xml::events::{BytesStart, Event};
 
 use crate::address::{HttpUrl, UrlError};
+use crate::source_format::SourceFormat;
 use crate::text::DisplayText;
 use crate::time;
 use crate::xml::{XmlError, XmlReader, attribute, local_name};
@@ -62,16 +63,6 @@ pub struct Resource {
     pub protocol_info: String,
     pub duration: Option<Duration>,
     pub source_format: SourceFormat,
-}
-
-/// The format of the file on the server.
-///
-/// This is not the format that the amp plays, because the amp can convert it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct SourceFormat {
-    pub sample_frequency_hz: Option<u32>,
-    /// Usually missing for a lossy format, such as MP3.
-    pub bits_per_sample: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -193,23 +184,14 @@ fn read_resource(
         Ok(url) => url,
         Err(error) => return Ok(Some(Err(Unplayable::Url(error)))),
     };
-    // A zero means that the server does not know the value.
-    let number = |name| -> Result<Option<u32>, XmlError> {
-        let value = attribute(element, name)?;
-        Ok(value
-            .and_then(|value| time::number(&value))
-            .filter(|number| *number > 0))
-    };
     Ok(Some(Ok(Resource {
         url,
+        source_format: SourceFormat::read(element, &protocol_info)?,
         protocol_info,
         duration: attribute(element, "duration")?
             .and_then(|duration| time::parse(&duration))
+            // A zero means that the server does not know it.
             .filter(|duration| !duration.is_zero()),
-        source_format: SourceFormat {
-            sample_frequency_hz: number("sampleFrequency")?,
-            bits_per_sample: number("bitsPerSample")?,
-        },
     })))
 }
 
@@ -227,6 +209,7 @@ fn keep_first(slot: &mut Option<DisplayText>, value: String) {
 mod tests {
     use super::*;
     use crate::address::AddressPolicy;
+    use crate::source_format::FileType;
     use std::net::Ipv4Addr;
 
     const FLAC: &str =
@@ -288,6 +271,8 @@ mod tests {
         assert_eq!(
             resource.source_format,
             SourceFormat {
+                file_type: Some(FileType::Flac),
+                bits_per_second: Some(794_000),
                 sample_frequency_hz: Some(192_000),
                 bits_per_sample: Some(24),
             }
@@ -295,26 +280,16 @@ mod tests {
     }
 
     #[test]
-    fn each_part_of_the_source_format_is_optional() {
-        // An MP3 has a sample rate and no bit depth.
-        let mp3 = resource(r#"sampleFrequency="44100""#).source_format;
-        assert_eq!(mp3.sample_frequency_hz, Some(44_100));
-        assert_eq!(mp3.bits_per_sample, None);
-
-        let nothing = resource("");
-        assert_eq!(nothing.source_format, SourceFormat::default());
-        assert_eq!(nothing.duration, None);
-    }
-
-    #[test]
-    fn a_value_that_makes_no_sense_is_missing_and_the_track_still_plays() {
-        for value in ["0", "", "-1", "+24", "24.0", "abc", "4294967296", " 24"] {
+    fn a_track_with_no_usable_attributes_still_plays() {
+        for value in ["0", "", "abc", "4294967296"] {
             let resource = resource(&format!(
-                r#"sampleFrequency="{value}" bitsPerSample="{value}" duration="{value}""#
+                r#"bitrate="{value}" bitsPerSample="{value}" duration="{value}""#
             ));
-            assert_eq!(resource.source_format, SourceFormat::default(), "{value}");
+            assert_eq!(resource.source_format.bits_per_second, None, "{value}");
+            assert_eq!(resource.source_format.bits_per_sample, None, "{value}");
             assert_eq!(resource.duration, None, "{value}");
         }
+        assert_eq!(resource("").duration, None);
         assert_eq!(resource(r#"duration="0:00:00.000""#).duration, None);
     }
 

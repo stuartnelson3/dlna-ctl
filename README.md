@@ -32,9 +32,10 @@ See [`docs/PLAN.md`](docs/PLAN.md) for the milestones.
 - Play, pause, stop, next, previous, seek and volume.
 - Play without gaps, and say so in words when the amplifier does not
   cooperate.
-- Show the sample rate and bit depth of the source file, when the server
-  gives them. The amplifier can still convert the audio, so this is not a
-  claim about its output.
+- Show the current track with its length and a progress bar.
+- Show the format, bitrate, sample rate and bit depth of the source file,
+  when the server gives them. The amplifier can still convert the audio,
+  so this is not a claim about its output.
 
 ## What it will not do
 

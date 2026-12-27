@@ -49,6 +49,7 @@ Each step is at least one commit with its tests.
 - [x] **Discovery.** `M-SEARCH`, reply parser, 64-device limit, choice of interface
 - [x] **ContentDirectory `Browse`.** One page. DIDL containers and items, with IDs kept byte for byte. Tests: DIDL escaped twice, a title with `&`, `<` and quotes, an unplayable URL
 - [x] **Resource attributes.** `duration`, `sampleFrequency` and `bitsPerSample` as optional values. Tests: 24-bit/192 kHz, MP3 without a bit depth, no attributes, zero, text, a number too large for the type
+- [x] **File type and bitrate.** The type comes from the MIME type in `protocolInfo`, as a fixed list. `bitrate` is in bytes per second in UPnP, so convert it to bits. A server that sends bits by mistake shows a value eight times too high
 - [ ] **DIDL builder** for the metadata that goes to the amp. `protocolInfo` stays unchanged
 - [ ] **AVTransport.** `SetAVTransportURI`, `SetNextAVTransportURI`, `Play`, `Stop`, `Seek`, `GetTransportInfo`, `GetPositionInfo`, `GetMediaInfo` (the source of `NextURI`)
 - [ ] **ConnectionManager.** `GetProtocolInfo` only
@@ -139,7 +140,9 @@ No addresses, device IDs or titles. The design of `step` depends on these answer
 
 - [ ] Config file, arguments, log file
 - [ ] Library, queue and status line, usable at 80x24. Test the layout with `TestBackend`
-- [ ] Source format as `source: 24-bit / 192 kHz`, with only the known parts. No text calls it the output format
+- [ ] The current track: title, artist, album and length, with a progress bar. If the length is not known, show the position and no bar
+- [ ] Source format as `source: FLAC 24-bit / 192 kHz, 5204 kbps`, with only the known parts. No text calls it the output format
+- [ ] Decide the visual design before the code
 - [ ] Gapless state in words
 - [ ] Key bindings
 - [ ] Restore the terminal on exit, error and panic
@@ -158,3 +161,11 @@ No addresses, device IDs or titles. The design of `step` depends on these answer
 - [ ] `ss -ltnp` shows no listening socket while the program runs
 
 **Exit criterion:** section 12 of the brief is true. No tag, push or release without a go-ahead.
+
+---
+
+## Later
+
+Not part of any milestone. Decide on each one before work starts.
+
+- **Add a whole artist to the queue.** An artist contains albums and no tracks, so "add container" finds nothing there. This needs a walk through the levels below, with a limit on depth and size, and a question before a very large add. Until then, the program says that the container has no tracks of its own.

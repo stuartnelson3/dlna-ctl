@@ -15,6 +15,7 @@ pub mod discovery;
 pub mod http;
 pub mod service;
 pub mod soap;
+pub mod source_format;
 #[cfg(test)]
 mod test_support;
 pub mod text;
