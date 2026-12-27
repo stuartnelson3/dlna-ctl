@@ -1178,6 +1178,7 @@ impl PlayerState {
     // What the feeder says
 
     fn news(&mut self, news: News, effects: &mut Vec<Effect>) {
+        let is_starting = matches!(self.phase, Phase::Starting(_));
         let (stream, playing) = match &mut self.phase {
             Phase::Starting(starting) => (&mut starting.stream, 0),
             Phase::Following(following) => (&mut following.stream, following.segment),
@@ -1206,6 +1207,11 @@ impl PlayerState {
             News::TrackStarted(segment) => stream.track_started(segment),
             News::TrackSent(end) => {
                 let next = next_to_send(stream, playing, &self.queue);
+                if next.is_none() && is_starting && end.is_zero() {
+                    // A seek went past the end, and nothing can follow in
+                    // this stream. The amp must not wait for its audio.
+                    return self.next_track();
+                }
                 if next.is_none() {
                     stream.end = Some(end);
                 }
@@ -1220,6 +1226,8 @@ impl PlayerState {
                 {
                     let position = Duration::ZERO;
                     self.start_from(Source::Direct, Place { position, ..place });
+                } else if is_starting && end.is_zero() {
+                    self.next_track();
                 }
             }
             News::TrackFailed { entry, error, end } => {

@@ -1677,3 +1677,31 @@ fn an_app_that_takes_the_amp_during_our_start_keeps_it() {
     assert_eq!(changes(&effects), [""; 0]);
     assert_eq!(sim.state.error, None);
 }
+
+#[test]
+fn a_start_after_the_end_of_a_track_goes_to_the_next_one() {
+    // The feeder found no audio after the place where it had to start.
+    let start = |tracks| {
+        let mut sim = Sim::new(tracks);
+        sim.command(Command::Play);
+        sim
+    };
+    let mut sim = start(vec![flac("a"), mp3("b")]);
+    let effects = sim.news(News::TrackSent(Duration::ZERO));
+    assert_eq!(changes(&effects), ["SetUri"]);
+    assert_eq!(sim.cursor(), Cursor::At(1));
+
+    let mut sim = start(vec![flac("a"), flac("b")]);
+    let second = sim.sent(0).unwrap().id;
+    let effects = sim.news(News::DoesNotFit {
+        entry: second,
+        reason: Unfit::NotFlac,
+        end: Duration::ZERO,
+    });
+    assert_eq!(sim.opened_at(&effects), (second, Duration::ZERO));
+
+    let mut sim = start(vec![flac("a")]);
+    sim.news(News::TrackSent(Duration::ZERO));
+    assert_eq!(sim.state.phase, Phase::Idle);
+    assert_eq!(sim.state.error, None);
+}
