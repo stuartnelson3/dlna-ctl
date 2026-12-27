@@ -80,6 +80,9 @@ pub fn player_error(error: &PlayerError) -> String {
         PlayerError::TrackFailed(entry, error) => {
             format!("{}: {}", entry.track.item.title, track_error(error))
         }
+        PlayerError::StoppedEarly => {
+            "The amplifier stopped before the end of the track.".to_string()
+        }
         PlayerError::LengthUnknown => {
             "The track stopped. Its length is not known, so the queue stops too.".to_string()
         }

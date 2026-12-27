@@ -625,6 +625,20 @@ fn another_app_takes_over_at_the_end_of_a_stream() {
 }
 
 #[test]
+fn a_stop_in_the_middle_is_told_to_the_user() {
+    // Another remote, or a lost connection. The amp does not say which.
+    let mut joined = Sim::joined(tracks(2));
+    let mut direct = Sim::direct(vec![mp3("a")]);
+    for sim in [&mut joined, &mut direct] {
+        sim.hears(Playing, 50);
+        sim.hears(Stopped, 0);
+        assert_eq!(sim.state.error, Some(PlayerError::StoppedEarly));
+        sim.command(Command::Play);
+        assert_eq!(sim.state.error, None);
+    }
+}
+
+#[test]
 fn a_stop_in_the_middle_is_a_stop_of_the_user() {
     let mut sim = Sim::joined(tracks(2));
     sim.append(200);

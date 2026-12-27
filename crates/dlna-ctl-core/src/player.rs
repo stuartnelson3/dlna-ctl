@@ -212,6 +212,9 @@ pub enum PlayerError {
     Refused(Option<u32>),
     StopNotConfirmed,
     TrackFailed(Entry, FlacTrackError),
+    /// The amp stopped before the end of the track, and not because of us. It
+    /// lost the connection, or someone used another remote.
+    StoppedEarly,
     /// The track stopped, and nobody knows whether that was its end.
     LengthUnknown,
     /// The amp gives no volume or no range, so a change is not safe.
@@ -941,9 +944,12 @@ impl PlayerState {
                     // The last sound can still play.
                     return;
                 }
-                if following.stream.end.is_none() && !is_joined {
-                    self.error = Some(PlayerError::LengthUnknown);
-                }
+                let is_unknown = following.stream.end.is_none() && !is_joined;
+                self.error = Some(if is_unknown {
+                    PlayerError::LengthUnknown
+                } else {
+                    PlayerError::StoppedEarly
+                });
                 self.phase = Phase::Stopped((!is_joined).then(|| following.stream.clone()));
             }
             // The amp cannot go on with a joined stream after its own pause.
