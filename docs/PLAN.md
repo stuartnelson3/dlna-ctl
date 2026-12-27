@@ -169,7 +169,7 @@ Write the results to `docs/SA2.md`.
 
 ### Part B: the rest
 
-- [ ] Pages of 200, with the stop at an empty page
+- [x] Pages of 200, with the stop at an empty page
 - [ ] RenderingControl: volume, and its range from the service description
 - [ ] A pinned device that changed its port
 - [ ] The remaining controls in the threat model

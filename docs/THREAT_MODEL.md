@@ -28,7 +28,7 @@ The config file and the command line are trusted. The person who runs the progra
 | A device sends us to another host | See "Address policy" | M1 | done: tests in `address.rs`, `description.rs` and `discovery.rs`, redirect test in `http.rs`. No code reads names or proxy settings |
 | Hostile track URL, used by the amp or by this program | The URL must be `http` and on the media server's host. Otherwise the item is shown as unplayable | M1 | done: tests in `didl.rs` |
 | Oversized or slow replies | See "Limits" | M1 | done: tests in `http.rs`, `track_reader.rs` and `discovery.rs` |
-| Endless container | See "Limits". Stop at an empty page, whatever `TotalMatches` says | M2 | planned |
+| Endless container | See "Limits". Stop at an empty page, whatever `TotalMatches` says | M2 | done: tests in `content_directory.rs`. The queue sets its limit in M3 |
 | XML attacks | Reject any `DOCTYPE`. Resolve only the five predefined entities and character references. No recursion on nesting depth. No comparison of each attribute with all others | M1 | done: tests in `xml.rs` |
 | Terminal escape codes | See "Display text" | M1 | done: tests in `text.rs`, `soap.rs`, `description.rs`, `didl.rs` and `connection_manager.rs` |
 | SOAP or DIDL injection | One function builds all SOAP and one builds all DIDL. Each escapes every text value. No other code writes XML. Never forward the server's DIDL to the amp | M1 | done: tests in `soap.rs`, `metadata.rs` and `av_transport.rs` |
@@ -95,6 +95,7 @@ Count the bytes that arrive. Do not trust `Content-Length`.
 | URL | 2 KB |
 | Status line and headers of a reply | 16 KB |
 | Browse page | 4 MB |
+| All pages of one container | 64 MB, and as many objects as the caller asks for |
 | Any other SOAP reply | 64 KB |
 | Connect timeout | 3 s |
 | Total time for a request, except for audio | 10 s |

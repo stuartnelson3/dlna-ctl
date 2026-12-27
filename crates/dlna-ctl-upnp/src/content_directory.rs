@@ -13,6 +13,10 @@ use crate::xml::XmlError;
 /// everything in the container.
 pub const PAGE_SIZE: u32 = 200;
 
+/// The most text that all pages of one container may have together, in bytes.
+/// A real page of 200 albums has about 60 KB.
+const MAX_LISTING: usize = 64 * 1024 * 1024;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContentDirectory(ServiceClient);
 
@@ -24,6 +28,15 @@ pub struct Page {
     /// How many objects the container has. `None` if the server does not know.
     /// This is a claim, so do not reserve memory for it.
     pub total: Option<u32>,
+}
+
+/// Everything in a container, up to a limit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listing {
+    /// In the order of the server. Do not sort them.
+    pub objects: Vec<Object>,
+    /// False if a limit left out some of the objects.
+    pub is_complete: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,8 +56,52 @@ impl ContentDirectory {
     /// Gets up to [`PAGE_SIZE`] objects that are directly inside a container.
     /// `start` is how many objects to pass over.
     pub async fn browse(&self, container: &ObjectId, start: u32) -> Result<Page, BrowseError> {
-        let reply = self
-            .0
+        let reply = self.request_page(container, start).await?;
+        read_page(&reply, self.0.control_url())
+    }
+
+    /// Gets the objects that are directly inside a container, page by page.
+    /// It stops after `max_objects`, whatever the server says.
+    pub async fn browse_all(
+        &self,
+        container: &ObjectId,
+        max_objects: usize,
+    ) -> Result<Listing, BrowseError> {
+        let mut objects = Vec::new();
+        let mut size = 0_usize;
+        while let Ok(start) = u32::try_from(objects.len()) {
+            let reply = self.request_page(container, start).await?;
+            size = size.saturating_add(reply.get("Result").map_or(0, str::len));
+            let page = read_page(&reply, self.0.control_url())?;
+            // An empty page is the end, also if the total is larger.
+            let is_empty = page.objects.is_empty();
+            objects.extend(page.objects);
+            let has_all = page
+                .total
+                .is_some_and(|total| usize::try_from(total).is_ok_and(|n| objects.len() >= n));
+            if objects.len() <= max_objects && (is_empty || has_all) {
+                return Ok(Listing {
+                    objects,
+                    is_complete: true,
+                });
+            }
+            if objects.len() >= max_objects || size >= MAX_LISTING {
+                break;
+            }
+        }
+        objects.truncate(max_objects);
+        Ok(Listing {
+            objects,
+            is_complete: false,
+        })
+    }
+
+    async fn request_page(
+        &self,
+        container: &ObjectId,
+        start: u32,
+    ) -> Result<Arguments, BrowseError> {
+        self.0
             .call(
                 "Browse",
                 &[
@@ -59,8 +116,7 @@ impl ContentDirectory {
                 Limits::BROWSE_PAGE,
             )
             .await
-            .map_err(BrowseError::Soap)?;
-        read_page(&reply, self.0.control_url())
+            .map_err(BrowseError::Soap)
     }
 }
 
@@ -79,7 +135,7 @@ fn read_page(reply: &Arguments, server: &HttpUrl) -> Result<Page, BrowseError> {
 mod tests {
     use super::*;
     use crate::soap::Fault;
-    use crate::test_support::{device_with, reply_once};
+    use crate::test_support::{device_with, reply_in_turn, reply_once};
     use crate::text::DisplayText;
 
     fn response(result: &str, total: &str) -> String {
@@ -167,5 +223,81 @@ mod tests {
             browse("0", 0, 200, &response("not a list", "1")).await.1,
             Err(BrowseError::List(XmlError::Missing))
         );
+    }
+
+    /// Browses all of a container on a server that sends these pages. Each page
+    /// has a number of objects and a total. Returns the start index of each
+    /// request.
+    async fn browse_all(
+        pages: &[(usize, &str)],
+        max_objects: usize,
+    ) -> (Vec<String>, Result<Listing, BrowseError>) {
+        let replies = pages
+            .iter()
+            .map(|(count, total)| {
+                let list = r#"<container id="1"/>"#.repeat(*count);
+                let body = response(&format!("<DIDL-Lite>{list}</DIDL-Lite>"), total);
+                let body = format!("<Envelope><Body>{body}</Body></Envelope>");
+                let length = body.len();
+                format!("HTTP/1.1 200 X\r\nContent-Length: {length}\r\n\r\n{body}").into_bytes()
+            })
+            .collect();
+        let (url, server) = reply_in_turn(replies).await;
+        let client = ContentDirectory::new(&device_with("ContentDirectory", url)).unwrap();
+        let container = ObjectId::new("0");
+        let (requests, listing) = tokio::join!(server, client.browse_all(&container, max_objects));
+        let starts = requests
+            .iter()
+            .map(|request| {
+                let (_, rest) = request.split_once("<StartingIndex>").unwrap();
+                rest.split_once('<').unwrap().0.to_string()
+            })
+            .collect();
+        (starts, listing)
+    }
+
+    #[tokio::test]
+    async fn all_pages_of_a_container_are_read() {
+        for (pages, starts, count) in [
+            (
+                vec![(200, "450"), (200, "450"), (50, "450")],
+                vec!["0", "200", "400"],
+                450,
+            ),
+            // The server sends fewer than we ask for.
+            (vec![(2, "3"), (1, "3")], vec!["0", "2"], 3),
+            // Without a total, only an empty page is the end.
+            (vec![(2, ""), (0, "")], vec!["0", "2"], 2),
+            // The total is too large.
+            (
+                vec![(2, "4000000000"), (0, "4000000000")],
+                vec!["0", "2"],
+                2,
+            ),
+            (vec![(0, "0")], vec!["0"], 0),
+            // Exactly as many as the limit below.
+            (vec![(500, "1000"), (500, "1000")], vec!["0", "500"], 1000),
+        ] {
+            let (requests, listing) = browse_all(&pages, 1000).await;
+            let listing = listing.unwrap();
+            assert_eq!(requests, starts, "{pages:?}");
+            assert_eq!(listing.objects.len(), count, "{pages:?}");
+            assert!(listing.is_complete, "{pages:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_endless_container_ends_at_the_limit() {
+        for pages in [
+            vec![(4, "4000000000"), (4, "4000000000")],
+            vec![(4, ""), (4, "")],
+            // The server sends more than we ask for.
+            vec![(300, "300")],
+        ] {
+            let (_, listing) = browse_all(&pages, 7).await;
+            let listing = listing.unwrap();
+            assert_eq!(listing.objects.len(), 7, "{pages:?}");
+            assert!(!listing.is_complete, "{pages:?}");
+        }
     }
 }

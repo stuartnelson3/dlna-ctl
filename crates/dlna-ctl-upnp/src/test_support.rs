@@ -69,6 +69,11 @@ pub(crate) async fn reply_in_turn(
             while !request.ends_with(b"\r\n\r\n") {
                 request.push(stream.read_u8().await.unwrap());
             }
+            if request.starts_with(b"POST") {
+                while !request.ends_with(b"</s:Envelope>") {
+                    request.push(stream.read_u8().await.unwrap());
+                }
+            }
             requests.push(String::from_utf8(request).unwrap());
             // The client may close first.
             let _ = stream.write_all(&reply).await;
