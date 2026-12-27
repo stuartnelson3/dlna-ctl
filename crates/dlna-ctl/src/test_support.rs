@@ -64,6 +64,7 @@ pub fn snapshot(tracks: usize) -> Snapshot {
         queue_index: None,
         next: NextTrack::Nothing,
         volume: Some(24),
+        amp_max_volume: Some(100),
         error: None,
         adding: 0,
     }

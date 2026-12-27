@@ -118,7 +118,8 @@ Titles, artists, albums, device names, fault descriptions and the amp's `Sink` v
 
 The amp drives speakers directly. A wrong value can hurt ears and damage speakers.
 
-- Three things cause a volume write: a key press in the program, the start, and an outage. A track change never does. The media controls of the desktop have no volume.
+- Three things cause a volume write: a request of the user, the start, and an outage. A track change never does.
+- The media controls of the desktop ask for a volume, and not for a step. The volume goes down at once, but up by at most 5 for each request, and never above `max_volume`. A program that sends many requests can still reach `max_volume`, so set it.
 - The start sets `start_volume`, 20 by default. After an outage, the volume can only go down, to the value from before. Nothing plays before this is done.
 - One press is one step of 2. Presses made while a change is in flight are ignored.
 - The program reads the volume first. If the read fails, it does not write.
@@ -131,8 +132,8 @@ A hostile device that claims to be the amp can lie about the current volume. It 
 
 On Linux, the program puts itself on the session D-Bus, with the MPRIS interface.
 
-- Every program of the same user can read the title, artist, album and position, and can send play, pause, stop, next, previous and seek. Some desktops show the title on the lock screen.
-- There is no volume, no way to play a URL, and no way to quit the program. No property can be written.
+- Every program of the same user can read the title, artist, album and position, and can send play, pause, stop, next, previous, seek and a volume. Some desktops show the title on the lock screen.
+- They can change the volume, with the limits above. There is no way to play a URL or to quit the program. No other property can be written.
 - A request for a position must name the current track, and be inside its length.
 - When another app controls the amp, only a stop is accepted, and that does nothing. The program does not show what the other app plays.
 - Text goes to D-Bus after the control characters are removed.

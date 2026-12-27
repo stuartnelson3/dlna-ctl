@@ -34,6 +34,9 @@ const SEEK_PAUSE: Duration = Duration::from_millis(300);
 /// A seek stops this long before the end of a track.
 const SEEK_END: Duration = Duration::from_secs(1);
 const VOLUME_STEP: u16 = 2;
+/// A desktop asks for a volume and not for a step. One wrong request must
+/// not be loud.
+const MAX_RISE: u16 = 5;
 
 /// What the user wants.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +55,8 @@ pub enum Command {
     SeekBack(Duration),
     VolumeUp,
     VolumeDown,
+    /// Goes towards this volume. Down at once, and up by one small step.
+    VolumeTowards(u16),
     /// Adds to the end of the queue. This does not start the music.
     Add(Vec<Track>),
     /// Puts these in the place of the queue, and plays them.
@@ -356,6 +361,7 @@ enum VolumeCheck {
 enum VolumeChange {
     Up,
     Down,
+    Towards(u16),
     /// The new value is known.
     To(u16),
 }
@@ -386,6 +392,8 @@ pub struct PlayerState {
     requests: u64,
     poll_at: Duration,
     pub(crate) volume: Option<u16>,
+    /// The loudest that the amp can be.
+    pub(crate) amp_max_volume: Option<u16>,
     volume_rules: VolumeRules,
     volume_wanted: Option<VolumeChange>,
     /// It waits until the amp has the right volume.
@@ -423,6 +431,7 @@ impl PlayerState {
             requests: 0,
             poll_at: Duration::ZERO,
             volume: None,
+            amp_max_volume: None,
             volume_rules,
             volume_wanted: None,
             volume_check: volume_rules.start.map(VolumeCheck::Exactly),
@@ -505,6 +514,10 @@ impl PlayerState {
             Command::SeekBack(time) => self.seek(|position| position.saturating_sub(time)),
             Command::VolumeUp => self.change_volume(VolumeChange::Up),
             Command::VolumeDown => self.change_volume(VolumeChange::Down),
+            // The last wish of a slider counts, and not the first.
+            Command::VolumeTowards(volume) => {
+                self.volume_wanted = Some(VolumeChange::Towards(volume));
+            }
             Command::Replace(tracks) if !tracks.is_empty() => {
                 self.queue.clear();
                 self.add(tracks);
@@ -753,7 +766,9 @@ impl PlayerState {
         match flight.request {
             AmpRequest::GetVolume => self.volume_read(result),
             AmpRequest::SetVolume(volume) => {
-                self.volume_wanted = None;
+                // A newer wish stays.
+                self.volume_wanted
+                    .take_if(|wanted| matches!(wanted, VolumeChange::To(_)));
                 self.volume_check = None;
                 match result {
                     Err(AmpError::Fault(code)) => self.error = Some(PlayerError::Refused(code)),
@@ -881,6 +896,7 @@ impl PlayerState {
             _ => (None, None),
         };
         self.volume = volume;
+        self.amp_max_volume = range.map(|range| range.max).or(self.amp_max_volume);
         let max = self.volume_rules.max;
         if let Some(check) = self.volume_check {
             self.volume_wanted = volume
@@ -1229,8 +1245,10 @@ impl PlayerState {
             }
         }
         match self.volume_wanted? {
-            VolumeChange::Up | VolumeChange::Down => Some(self.request(AmpRequest::GetVolume)),
             VolumeChange::To(volume) => Some(self.request(AmpRequest::SetVolume(volume))),
+            VolumeChange::Up | VolumeChange::Down | VolumeChange::Towards(_) => {
+                Some(self.request(AmpRequest::GetVolume))
+            }
         }
     }
 
@@ -1333,6 +1351,11 @@ fn changed_volume(
     let new = match change {
         // A volume above the limit stays, because `+` must not make it lower.
         VolumeChange::Up if volume >= limit => volume,
+        VolumeChange::Towards(wanted) if wanted > volume => wanted
+            .min(volume.saturating_add(MAX_RISE))
+            .min(limit)
+            .max(volume),
+        VolumeChange::Towards(wanted) => wanted.max(range.min).min(volume),
         VolumeChange::Up => volume
             .saturating_add(VOLUME_STEP)
             .clamp(range.min, limit.max(range.min)),

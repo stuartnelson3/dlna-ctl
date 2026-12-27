@@ -1369,6 +1369,39 @@ fn a_volume_that_did_not_arrive_is_set_later() {
 }
 
 #[test]
+fn a_wanted_volume_is_low_at_once_and_high_in_steps() {
+    for (start, wanted, max, expected) in [
+        (24, 100, None, Some(29)),
+        (24, 27, None, Some(27)),
+        (24, 24, None, None),
+        (24, 0, None, Some(0)),
+        (24, u16::MAX, Some(26), Some(26)),
+        // From above the limit, only down.
+        (80, 90, Some(60), None),
+        (80, 70, Some(60), Some(70)),
+        (98, 200, None, Some(100)),
+    ] {
+        let command = Command::VolumeTowards(wanted);
+        let new = volume_after(Some(start), command, max);
+        assert_eq!(new, expected, "{start} {wanted}");
+    }
+}
+
+#[test]
+fn the_last_wish_of_a_slider_counts() {
+    let mut sim = Sim::new(vec![]);
+    sim.command(Command::VolumeTowards(20));
+    sim.command(Command::VolumeTowards(18));
+    sim.volume(Some(24));
+    assert_eq!(sim.in_flight(), Some(AmpRequest::SetVolume(18)));
+    sim.command(Command::VolumeTowards(10));
+    assert_eq!(names(&sim.accept()), ["GetVolume"]);
+    sim.volume(Some(18));
+    assert_eq!(sim.in_flight(), Some(AmpRequest::SetVolume(10)));
+    assert_eq!(sim.accept(), []);
+}
+
+#[test]
 fn an_unknown_volume_does_not_change() {
     assert_eq!(volume_after(None, Command::VolumeUp, None), None);
     let mut sim = Sim::new(vec![]);

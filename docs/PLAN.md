@@ -204,7 +204,7 @@ Write the results to `docs/SA2.md`.
 - [x] Source format as `source: FLAC 24-bit / 192 kHz, 5204 kbps`, with only the known parts. No text calls it the output format
 - [x] Decide the visual design: the layout of the brief, with the colours of the terminal. No colour is the only sign of something. The two extra keys are Page Up/Down with Home/End, and `r` to read a list again
 - [x] Review desktop media controls
-- [x] MPRIS on Linux, in a module of its own. It uses `zbus`, which adds 13 crates to 94. `mpris-server` adds 25, and its license is not on the list in `deny.toml`. It has no volume, because MPRIS lets a program set any volume at once
+- [x] MPRIS on Linux, in a module of its own. It uses `zbus`, which adds 13 crates to 94. `mpris-server` adds 25, and its license is not on the list in `deny.toml`. The volume goes up only in small steps, because MPRIS lets a program set any volume at once
 - [x] In words: whether the next track follows without a gap, and if not, why
 - [x] Key bindings
 - [x] Restore the terminal on exit, error and panic

@@ -324,6 +324,7 @@ The amp drives speakers directly, so a wrong value is loud.
 
 - One key press sends one read, then one write. Presses made during that pair are ignored. A held key cannot build up a jump.
 - `+` never lowers the volume. It does nothing at or above the limit.
+- The media controls of a desktop ask for a volume and not for a step. The player goes down at once, and up by at most 5 for each request. If several come during a change, the last one counts, because that is where a slider stopped.
 - The amp's own range comes from its service description. If there is none, there is no write.
 - The player also reads the volume every ten seconds, because someone can change it at the amp.
 - If the read fails, there is no write. A failed write is not sent again.

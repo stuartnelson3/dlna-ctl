@@ -4,8 +4,9 @@
 //! This is a frontend of its own, with its own [`Handle`]. The screen does not
 //! know about it, and the program also works without D-Bus.
 //!
-//! There is no volume here. MPRIS lets a program set any volume at once, and
-//! the amp drives speakers directly.
+//! MPRIS lets a program set any volume at once, and the amp drives speakers
+//! directly. So the player goes down at once, but up only by a small step for
+//! each request.
 
 use std::collections::HashMap;
 use std::io;
@@ -114,6 +115,9 @@ async fn tell(
     if old.can_seek != new.can_seek {
         values.can_seek_changed(emitter).await?;
     }
+    if old.volume != new.volume {
+        values.volume_changed(emitter).await?;
+    }
     if let Some(position) = jump(old, new, now) {
         Player::seeked(emitter, microseconds(position)).await?;
     }
@@ -129,6 +133,8 @@ struct State {
     status: &'static str,
     track: Option<Track>,
     position: Position,
+    /// The volume, and the loudest one.
+    volume: Option<(u16, u16)>,
     can_go_next: bool,
     can_go_previous: bool,
     can_play: bool,
@@ -195,6 +201,7 @@ impl State {
                 at: now,
                 is_moving: position.is_some_and(|position| position.is_moving),
             },
+            volume: snapshot.volume.zip(snapshot.amp_max_volume),
             can_go_next: is_ours && (follows || snapshot.next != NextTrack::Nothing),
             can_go_previous: current.is_some() && snapshot.queue_index.is_some(),
             can_play: is_ours && (current.is_some() || !snapshot.queue.is_empty()),
@@ -304,6 +311,29 @@ fn command(request: Request, state: &State) -> Option<Command> {
         _ => return None,
     };
     Some(command)
+}
+
+/// The volume from 0 to 1.
+fn volume(state: &State) -> f64 {
+    match state.volume {
+        Some((volume, max)) if max > 0 => f64::from(volume) / f64::from(max),
+        _ => 0.0,
+    }
+}
+
+fn volume_command(wanted: f64, state: &State) -> Option<Command> {
+    let (_, max) = state.volume?;
+    if wanted.is_nan() {
+        return None;
+    }
+    let volume = (wanted.clamp(0.0, 1.0) * f64::from(max)).round();
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "it is from 0 to max"
+    )]
+    let volume = volume as u16;
+    Some(Command::VolumeTowards(volume))
 }
 
 // The two D-Bus interfaces
@@ -420,6 +450,18 @@ impl Player {
     #[zbus(property(emits_changed_signal = "false"))]
     fn position(&self) -> i64 {
         microseconds(self.state().position.time)
+    }
+
+    #[zbus(property)]
+    fn volume(&self) -> f64 {
+        volume(&self.state())
+    }
+
+    #[zbus(property)]
+    fn set_volume(&self, wanted: f64) {
+        if let Some(command) = volume_command(wanted, &self.state()) {
+            self.0.send(command);
+        }
     }
 
     #[zbus(property)]
@@ -720,13 +762,36 @@ mod tests {
     }
 
     #[test]
-    fn there_is_no_volume() {
-        let controller = controller();
+    fn a_volume_is_a_part_of_the_loudest() {
+        let mut state = with(Playback::Playing);
+        assert!((volume(&state) - 0.24).abs() < 1e-9);
+        for (wanted, expected) in [
+            (0.3, 30),
+            (0.249, 25),
+            (0.0, 0),
+            (-1.0, 0),
+            (7.0, 100),
+            (f64::INFINITY, 100),
+        ] {
+            let command = volume_command(wanted, &state);
+            assert_eq!(command, Some(Command::VolumeTowards(expected)), "{wanted}");
+        }
+        assert_eq!(volume_command(f64::NAN, &state), None);
+        state.volume = Some((10, 40));
+        assert!((volume(&state) - 0.25).abs() < 1e-9);
+        state.volume = None;
+        assert!(volume(&state).abs() < 1e-9);
+        assert_eq!(volume_command(0.1, &state), None);
+    }
+
+    #[test]
+    fn only_the_volume_can_be_written() {
         let mut text = String::new();
-        Player(controller.handle()).introspect_to_writer(&mut text, 0);
-        assert!(text.contains("PlaybackStatus"));
-        assert!(!text.contains("Volume"));
-        // Nothing can be written.
-        assert!(!text.contains("write"));
+        Player(controller().handle()).introspect_to_writer(&mut text, 0);
+        let writable: Vec<&str> = text.lines().filter(|l| l.contains("write")).collect();
+        assert!(
+            writable.len() == 1 && writable[0].contains("Volume"),
+            "{text}"
+        );
     }
 }

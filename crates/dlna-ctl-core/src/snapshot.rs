@@ -21,6 +21,8 @@ pub struct Snapshot {
     pub queue_index: Option<usize>,
     pub next: NextTrack,
     pub volume: Option<u16>,
+    /// The loudest that the amp can be.
+    pub amp_max_volume: Option<u16>,
     /// The last problem. The next command removes it.
     pub error: Option<PlayerError>,
     /// How many containers are on their way into the queue.
@@ -96,6 +98,7 @@ pub(crate) fn snapshot(state: &PlayerState, start: Instant, adding: usize) -> Sn
         queue_index: state.queue.current(),
         next: next_track(state),
         volume: state.volume,
+        amp_max_volume: state.amp_max_volume,
         error: state.error.clone(),
         adding,
     }

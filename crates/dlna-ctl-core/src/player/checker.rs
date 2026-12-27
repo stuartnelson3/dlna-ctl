@@ -94,9 +94,13 @@ impl Checker {
             (11, _) => Command::VolumeDown,
             (12, _) => Command::Clear,
             (13, _) => Command::Replace(tracks(2)),
+            (14, _) => Command::VolumeTowards(u16::from(key)),
             _ => Command::Add(vec![flac("a"), mp3("b"), flac("c")]),
         };
-        if matches!(command, Command::VolumeUp | Command::VolumeDown) {
+        if matches!(
+            command,
+            Command::VolumeUp | Command::VolumeDown | Command::VolumeTowards(_)
+        ) {
             self.volume_reasons += 1;
         }
         self.send(Input::Command(command), true);
