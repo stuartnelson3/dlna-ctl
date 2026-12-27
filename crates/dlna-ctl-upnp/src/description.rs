@@ -55,13 +55,19 @@ impl Description {
 
 /// Gets and reads the description at `location`.
 pub async fn fetch(location: &HttpUrl) -> Result<Description, DescriptionError> {
+    let document = fetch_document(location).await?;
+    parse(&document, location).map_err(DescriptionError::Xml)
+}
+
+/// Gets the description of a device or of a service.
+pub(crate) async fn fetch_document(location: &HttpUrl) -> Result<Vec<u8>, DescriptionError> {
     let reply = http::get(location, Limits::DESCRIPTION)
         .await
         .map_err(DescriptionError::Http)?;
     if reply.status != 200 {
         return Err(DescriptionError::Status(reply.status));
     }
-    parse(&reply.body, location).map_err(DescriptionError::Xml)
+    Ok(reply.body)
 }
 
 /// Reads a description that came from `location`.

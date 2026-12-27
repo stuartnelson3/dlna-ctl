@@ -19,6 +19,7 @@ pub mod flac_joiner;
 pub mod flac_track;
 pub mod http;
 pub mod metadata;
+pub mod rendering_control;
 pub mod service;
 pub mod soap;
 pub mod source_format;

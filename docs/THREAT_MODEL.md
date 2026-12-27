@@ -32,8 +32,8 @@ The config file and the command line are trusted. The person who runs the progra
 | XML attacks | Reject any `DOCTYPE`. Resolve only the five predefined entities and character references. No recursion on nesting depth. No comparison of each attribute with all others | M1 | done: tests in `xml.rs` |
 | Terminal escape codes | See "Display text" | M1 | done: tests in `text.rs`, `soap.rs`, `description.rs`, `didl.rs` and `connection_manager.rs` |
 | SOAP or DIDL injection | One function builds all SOAP and one builds all DIDL. Each escapes every text value. No other code writes XML. Never forward the server's DIDL to the amp | M1 | done: tests in `soap.rs`, `metadata.rs` and `av_transport.rs` |
-| Panic on bad input | Parsers return `Result`. No `unwrap`, `expect` or unchecked indexing on network data. Clippy enforces this in `dlna-ctl-upnp` | M1 | done for each parser so far: the lint, and tests of bad input in each module. `SCPD` and FLAC: planned |
-| Bad numbers | Checked parsing for position, duration, volume, counts and source format. No arithmetic that can overflow | M1 | done for DIDL, times and position: tests in `didl.rs`, `time.rs` and `av_transport.rs`. Volume: planned |
+| Panic on bad input | Parsers return `Result`. No `unwrap`, `expect` or unchecked indexing on network data. Clippy enforces this in `dlna-ctl-upnp` | M1 | done for each parser so far: the lint, and tests of bad input in each module |
+| Bad numbers | Checked parsing for position, duration, volume, counts and source format. No arithmetic that can overflow | M1 | done: tests in `didl.rs`, `time.rs`, `av_transport.rs` and `rendering_control.rs` |
 | Volume change that nobody asked for | See "Volume" | M3 | planned |
 | Another device takes the place of a pinned one | If a pinned device does not answer, search for it, and accept only a reply from the same address. The port can differ, because the SA2 changes it after a restart. Never use another device | M3 | planned |
 | Private data in logs | Log only to `--log-file`. Log titles and addresses only at debug level. Remove control characters from logged text | M4 | planned |

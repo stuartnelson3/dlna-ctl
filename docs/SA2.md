@@ -9,6 +9,7 @@ Facts from the real amplifier, and how each one was found. No addresses, device 
 - It has `AVTransport:1`, `RenderingControl:1`, `ConnectionManager:1` and a QPlay service that this project does not use.
 - It accepts a SOAP header with the name `Soapaction`, in that case.
 - When nothing plays, the state is `STOPPED`, `TrackURI` is empty and each time is `00:00:00`.
+- The volume goes from 0 to 100, in steps of 1.
 - `GetMediaInfo` has a `NextURI`, which is empty when nothing plays.
 
 ### `Sink`

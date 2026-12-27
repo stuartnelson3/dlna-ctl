@@ -9,6 +9,7 @@ use crate::soap::{self, Arguments, SoapError};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ServiceClient {
     control_url: HttpUrl,
+    scpd_url: Result<HttpUrl, UrlError>,
     service_type: String,
 }
 
@@ -30,8 +31,14 @@ impl ServiceClient {
                 .control_url
                 .clone()
                 .map_err(ServiceError::ControlUrl)?,
+            scpd_url: service.scpd_url.clone(),
             service_type: service.service_type.clone(),
         })
+    }
+
+    /// The URL of the service description.
+    pub(crate) fn scpd_url(&self) -> Result<&HttpUrl, UrlError> {
+        self.scpd_url.as_ref().map_err(|error| *error)
     }
 
     pub(crate) fn control_url(&self) -> &HttpUrl {
