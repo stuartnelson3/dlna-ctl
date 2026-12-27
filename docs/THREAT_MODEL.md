@@ -35,7 +35,7 @@ The config file and the command line are trusted. The person who runs the progra
 | Panic on bad input | Parsers return `Result`. No `unwrap`, `expect` or unchecked indexing on network data. Clippy enforces this in `dlna-ctl-upnp` | M1 | done for each parser so far: the lint, and tests of bad input in each module |
 | Bad numbers | Checked parsing for position, duration, volume, counts and source format. No arithmetic that can overflow | M1 | done: tests in `didl.rs`, `time.rs`, `av_transport.rs` and `rendering_control.rs` |
 | Volume change that nobody asked for | See "Volume" | M3 | planned |
-| Another device takes the place of a pinned one | If a pinned device does not answer, search for it, and accept only a reply from the same address. The port can differ, because the SA2 changes it after a restart. Never use another device | M3 | planned |
+| Another device takes the place of a pinned one | If a pinned device does not answer, search for it, and accept only a reply from the same address. The port can differ, because the SA2 changes it after a restart. Never use another device | M2 | done: tests in `pinned.rs` |
 | Private data in logs | Log only to `--log-file`. Log titles and addresses only at debug level. Remove control characters from logged text | M4 | planned |
 | Supply chain | Short dependency list, committed lockfile, `cargo-deny` and `cargo-audit` in CI, and a weekly `cargo-audit` | M0 | done: `ci.yml`, `scheduled.yml` |
 

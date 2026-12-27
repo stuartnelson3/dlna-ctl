@@ -171,7 +171,7 @@ Write the results to `docs/SA2.md`.
 
 - [x] Pages of 200, with the stop at an empty page
 - [x] RenderingControl: volume, and its range from the service description
-- [ ] A pinned device that changed its port
+- [x] A pinned device that changed its port
 - [ ] The remaining controls in the threat model
 - [ ] Fuzz targets `ssdp_response`, `description`, `soap_response`, `didl`, `flac` and `stream_request`, and a CI job for them
 - [ ] A fake server, and a fake renderer that gets the stream. Modes: normal, opens the URL twice, never opens it, stops in the middle, reports no position
