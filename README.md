@@ -148,7 +148,7 @@ program for Linux on x86-64 and on ARM64. It is one static file, so it
 needs nothing else. Unpack it, and put `dlna-ctl` in a directory of your
 `PATH`. `SHA256SUMS` has the checksums.
 
-On macOS, build it from source.
+On macOS, build it from source. Nobody tests it there.
 
 ## Building from source
 
@@ -156,8 +156,8 @@ On macOS, build it from source.
 cargo build --release
 ```
 
-Development happens on Linux. CI also builds and tests on macOS, but
-nobody has tried it there with a real amplifier. Windows is untested.
+Development and tests happen on Linux. It should also build on macOS, but
+CI does not check that. Windows is untested.
 
 This needs Rust 1.90 or later. The program is then
 `target/release/dlna-ctl`.
