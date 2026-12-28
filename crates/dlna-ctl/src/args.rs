@@ -7,6 +7,7 @@ pub const HELP: &str = "\
 A controller for UPnP/DLNA media servers and amplifiers.
 
 Usage: dlna-ctl [options]
+       dlna-ctl COMMAND [values]
 
 Options:
   --config PATH    Read this file, not ~/.config/dlna-ctl/config.toml
@@ -24,13 +25,15 @@ pub struct Arguments {
     pub log_file: Option<PathBuf>,
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub enum Task {
     #[default]
     Play,
     Discover,
     Version,
     Help,
+    /// A command for a program that already runs, with its values.
+    Control(Vec<String>),
 }
 
 /// Reads the arguments, without the name of the program.
@@ -46,6 +49,13 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Arguments,
             Long("discover") => result.task = Task::Discover,
             Short('V') | Long("version") => result.task = Task::Version,
             Short('h') | Long("help") => result.task = Task::Help,
+            Value(command) => {
+                // A value such as `-10` is not an option.
+                let words = std::iter::once(command).chain(parser.raw_args()?);
+                let words = words.map(ValueExt::string).collect::<Result<_, _>>()?;
+                result.task = Task::Control(words);
+                return Ok(result);
+            }
             other => return Err(other.unexpected()),
         }
     }
@@ -79,8 +89,20 @@ mod tests {
     }
 
     #[test]
+    fn everything_after_a_command_belongs_to_it() {
+        for arguments in [&["status"][..], &["seek", "-10"], &["add", "--help", "-x"]] {
+            let words = arguments.iter().map(ToString::to_string).collect();
+            assert_eq!(read(arguments).unwrap().task, Task::Control(words));
+        }
+        let arguments = read(&["--log-file", "log", "volume", "-"]).unwrap();
+        assert_eq!(arguments.log_file, Some("log".into()));
+        let words = vec!["volume".to_string(), "-".to_string()];
+        assert_eq!(arguments.task, Task::Control(words));
+    }
+
+    #[test]
     fn a_wrong_argument_is_an_error() {
-        for arguments in [["--volume"], ["file"], ["--config"], ["-x"]] {
+        for arguments in [["--volume"], ["--config"], ["-x"]] {
             assert!(read(&arguments).is_err(), "{arguments:?}");
         }
     }

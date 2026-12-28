@@ -6,6 +6,7 @@
 #   scripts/tui.sh start CONFIG       start with the devices of a config file
 #   scripts/tui.sh keys j l Space     press keys, with the names of tmux
 #   scripts/tui.sh show               print the screen
+#   scripts/tui.sh do status          send a command to it, as a script would
 #   scripts/tui.sh log                print the path of the log
 #   scripts/tui.sh end                quit, which also stops the music
 #
@@ -15,13 +16,16 @@ cd "$(dirname "$0")/.."
 
 name=${DLNA_CTL_TUI:-dlna-ctl-tui}
 directory=${TMPDIR:-/tmp}/$name-$UID
+# Its own socket for commands. It never talks to a dlna-ctl of the user.
+runtime=$directory/run
 terminal() { tmux -L "$name" -f /dev/null "$@"; }
 
 start() {
     cargo build --quiet --bin dlna-ctl
     rm -f "$directory/log"
+    mkdir -p -m 700 "$runtime"
     terminal new-session -d -x 80 -y 24 -s main \
-        "RUST_LOG=\${RUST_LOG:-debug,zbus=warn} target/debug/dlna-ctl --config '$1' --log-file '$directory/log' 2>'$directory/errors'"
+        "XDG_RUNTIME_DIR='$runtime' RUST_LOG=\${RUST_LOG:-debug,zbus=warn} target/debug/dlna-ctl --config '$1' --log-file '$directory/log' 2>'$directory/errors'"
     terminal set-option -g status off
 }
 
@@ -48,6 +52,10 @@ keys)
         terminal send-keys -t main "$key"
         sleep 0.1
     done
+    ;;
+do)
+    shift
+    XDG_RUNTIME_DIR=$runtime target/debug/dlna-ctl "$@"
     ;;
 show) terminal capture-pane -t main -p ;;
 log) echo "$directory/log" ;;

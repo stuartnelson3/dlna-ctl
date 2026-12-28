@@ -35,6 +35,7 @@ The config file and the command line are trusted. The person who runs the progra
 | Panic on bad input | Parsers return `Result`. No `unwrap`, `expect` or unchecked indexing on network data. Clippy enforces this in `dlna-ctl-upnp` | M1 | done for each parser so far: the lint, and tests of bad input in each module |
 | Bad numbers | Checked parsing for position, duration, volume, counts and source format. No arithmetic that can overflow | M1 | done: tests in `didl.rs`, `time.rs`, `av_transport.rs` and `rendering_control.rs` |
 | Volume change that nobody asked for | See "Volume" | M3 | done: tests in `player/tests.rs` and `playback.rs`. The random tests check that each write follows one key press |
+| Another user, or a broken client, uses the socket for scripts | See "Socket for scripts" | After M5 | done: tests in `socket.rs` and `control.rs` |
 | Another device takes the place of a pinned one | If a pinned device does not answer, search for it, and accept only a reply from the same address. The port can differ, because the SA2 changes it after a restart. Never use another device | M2 | done: tests in `pinned.rs` |
 | Private data in logs | Log only to `--log-file`. Log titles and addresses only at debug level. Remove control characters from logged text. Only the user can read the file, also if it was there before | M4 | done: tests in `logfile.rs` |
 | Music that plays on after the program ends | A signal stops the music. The main thread waits for it, and not the thread of the screen, because `crossterm` can hang when the terminal closes | M4 | done: tests in `main.rs` and `signals.rs`. Tried with a real terminal |
@@ -119,7 +120,7 @@ Titles, artists, albums, device names, fault descriptions and the amp's `Sink` v
 The amp drives speakers directly. A wrong value can hurt ears and damage speakers.
 
 - Three things cause a volume write: a request of the user, the start, and an outage. A track change never does.
-- The media controls of the desktop ask for a volume, and not for a step. The volume goes down at once, but up by at most 5 for each request, and never above `max_volume`. A program that sends many requests can still reach `max_volume`, so set it.
+- The media controls of the desktop and a script ask for a volume, and not for a step. The volume goes down at once, but up by at most 5 for each request, and never above `max_volume`. A program that sends many requests can still reach `max_volume`, so set it.
 - The start sets `start_volume`, 20 by default. After an outage, the volume can only go down, to the value from before. Nothing plays before this is done.
 - One press is one step of 2. Presses made while a change is in flight are ignored.
 - The program reads the volume first. If the read fails, it does not write.
@@ -139,6 +140,18 @@ On Linux, the program puts itself on the session D-Bus, with the MPRIS interface
 - Text goes to D-Bus after the control characters are removed.
 - The program passes on the address of the cover, and never loads the picture. The address must be on the media server, by the rule for the music files. The widget of the desktop then loads it. So a hostile server can give that widget a bad picture, or a redirect to another host. This program cannot prevent that.
 - Without a D-Bus, the program works as before.
+
+### Socket for scripts
+
+The program opens a Unix socket in `XDG_RUNTIME_DIR`. The same program, started with a command, talks to it.
+
+- Only the user can open it. Its mode is 0600, and the program refuses a directory that other users can enter. Nothing is on the network.
+- Every program of the same user can do what the keys do, which includes the queue. It cannot quit the program, change the config or play a URL. The volume has the limits above.
+- A request has at most 64 KB, and must arrive within 5 s. A reply must leave within 5 s. At most 8 clients talk to the program at the same time, and the others wait.
+- The program replaces an old file only if it is a socket and nobody answers there. At the end, it removes only its own file.
+- The text of a reply has no control characters except the tab and the line break that separate the fields. A title cannot contain them, so it cannot add a field.
+- **An agent that reads titles reads text from the media server.** A hostile title can contain words that look like orders. The program cannot prevent that. The README says to treat titles as data.
+- Without `XDG_RUNTIME_DIR`, and on Windows, there is no socket, and the program works as before.
 
 ## Process hardening
 

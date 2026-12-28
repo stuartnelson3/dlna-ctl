@@ -29,6 +29,11 @@ pub fn time(time: Duration) -> String {
 /// This is the file on the server. The amp can convert it, so never call it
 /// the output.
 pub fn source(format: &SourceFormat) -> Option<String> {
+    source_format(format).map(|format| format!("source: {format}"))
+}
+
+/// The same, without the first word.
+pub fn source_format(format: &SourceFormat) -> Option<String> {
     let bits = format.bits_per_sample.map(|bits| format!("{bits}-bit"));
     let rate = format
         .sample_frequency_hz
@@ -47,17 +52,22 @@ pub fn source(format: &SourceFormat) -> Option<String> {
         .into_iter()
         .chain(bitrate)
         .collect();
-    (!parts.is_empty()).then(|| format!("source: {}", parts.join(", ")))
+    (!parts.is_empty()).then(|| parts.join(", "))
 }
 
 /// How the next track follows. Nothing if there is no next track.
-pub fn next(next: NextTrack) -> Option<&'static str> {
+pub fn next(next: NextTrack) -> Option<String> {
+    follows(next).map(|follows| format!("next: {follows}"))
+}
+
+/// The same, without the first word.
+pub fn follows(next: NextTrack) -> Option<&'static str> {
     match next {
         NextTrack::Nothing => None,
-        NextTrack::NoGap => Some("next: no gap"),
-        NextTrack::Gap(GapReason::OtherFormat) => Some("next: gap, other format"),
-        NextTrack::Gap(GapReason::NotFlac) => Some("next: gap, not FLAC"),
-        NextTrack::Gap(GapReason::ChangedTooLate) => Some("next: gap, changed too late"),
+        NextTrack::NoGap => Some("no gap"),
+        NextTrack::Gap(GapReason::OtherFormat) => Some("gap, other format"),
+        NextTrack::Gap(GapReason::NotFlac) => Some("gap, not FLAC"),
+        NextTrack::Gap(GapReason::ChangedTooLate) => Some("gap, changed too late"),
     }
 }
 

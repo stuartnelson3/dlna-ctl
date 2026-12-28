@@ -6,10 +6,14 @@ mod app;
 mod args;
 mod choice;
 mod config;
+#[cfg(unix)]
+mod control;
 mod logfile;
 #[cfg(target_os = "linux")]
 mod mpris;
 mod signals;
+#[cfg(unix)]
+mod socket;
 #[cfg(test)]
 mod test_support;
 mod text;
@@ -43,15 +47,18 @@ fn main() -> ExitCode {
 }
 
 fn run(arguments: &Arguments) -> Result<(), String> {
-    match arguments.task {
+    match &arguments.task {
         Task::Help => {
             print!("{}", args::HELP);
+            #[cfg(unix)]
+            print!("\n{}", control::HELP);
             return Ok(());
         }
         Task::Version => {
             println!("dlna-ctl {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
+        Task::Control(words) => return control(words),
         Task::Play | Task::Discover => {}
     }
     if let Some(path) = &arguments.log_file {
@@ -77,11 +84,22 @@ fn run(arguments: &Arguments) -> Result<(), String> {
     })
     .map_err(|error| format!("signals: {error}"))?;
 
+    // A script can use it as soon as the player runs.
+    #[cfg(unix)]
+    let mut socket = None;
     let mut terminal = ratatui::try_init().map_err(|error| format!("terminal: {error}"))?;
     let started = Controller::spawn(server, renderer, &settings).and_then(|controller| {
         #[cfg(target_os = "linux")]
         if let Err(error) = mpris::start(controller.handle()) {
             log::warn!("no media controls for the desktop: {error}");
+        }
+        #[cfg(unix)]
+        match socket::directory() {
+            Some(directory) => match socket::start(&directory, controller.handle()) {
+                Ok(new) => socket = Some(new),
+                Err(error) => log::warn!("no socket for commands: {error}"),
+            },
+            None => log::info!("no socket for commands: XDG_RUNTIME_DIR is not set"),
         }
         let handle = controller.handle();
         // The screen has its own thread, because it can hang. See `wait`.
@@ -98,6 +116,9 @@ fn run(arguments: &Arguments) -> Result<(), String> {
         Ok(controller)
     });
     let result = started.map(|controller| (wait(&first_end), controller));
+    // The program quits, so it takes no more commands.
+    #[cfg(unix)]
+    drop(socket);
     // After a hangup there is no terminal to restore.
     let _ = ratatui::try_restore();
     let (screen, controller) = result.map_err(|error| format!("player: {error}"))?;
@@ -114,6 +135,25 @@ fn run(arguments: &Arguments) -> Result<(), String> {
         Some(Err(_)) => Err("this is a fault in the program".to_string()),
         None => Ok(()),
     }
+}
+
+/// Sends a command to the program that runs, and prints the reply.
+#[cfg(unix)]
+fn control(words: &[String]) -> Result<(), String> {
+    // A mistake is one also without a program that runs.
+    control::parse(words).map_err(|error| format!("{error}\nTry dlna-ctl --help."))?;
+    let directory = socket::directory().ok_or("XDG_RUNTIME_DIR is not set")?;
+    let reply = socket::ask(&directory, words)?;
+    match io::stdout().write_all(reply.as_bytes()) {
+        // The reader has enough, for example `head`.
+        Err(error) if error.kind() != io::ErrorKind::BrokenPipe => Err(error.to_string()),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(not(unix))]
+fn control(_words: &[String]) -> Result<(), String> {
+    Err("commands do not work on this system".to_string())
 }
 
 /// Why the program ends.
