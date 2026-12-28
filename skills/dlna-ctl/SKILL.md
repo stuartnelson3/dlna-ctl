@@ -73,6 +73,9 @@ to stderr, with the exit code 1.
    live album and a box set. Take the studio one, unless the user wants something else.
 4. **Send all IDs in one command**, in the order to play, at most 1,000. They go in together, or
    not at all if one ID is wrong. Copy each ID exactly as it was printed.
+5. **Build the list of IDs before you clear the queue.** Write the IDs to a file, one on each line,
+   and check the count. Then run `dlna-ctl clear` and `xargs dlna-ctl add < ids.txt`. This works in
+   bash, zsh and fish.
 
 An album ID adds the whole album. An artist or a folder has no tracks of its own: list it, and add
 its albums.
