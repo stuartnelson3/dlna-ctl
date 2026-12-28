@@ -12,8 +12,19 @@ pub fn file(name: &'static str, track: u8, frames: u16) -> File {
     file_at(name, track, frames, 44_100)
 }
 
+/// Like [`file`], but the frames are as large as those of loud music.
+pub fn loud(name: &'static str, track: u8, frames: u16) -> File {
+    build(name, track, frames, 44_100, BLOCK as usize)
+}
+
 /// `rate` is 44,100 or 96,000.
 pub fn file_at(name: &'static str, track: u8, frames: u16, rate: u32) -> File {
+    build(name, track, frames, rate, 1)
+}
+
+/// `values` is how often a frame has its number: once for all samples, or once
+/// for each.
+fn build(name: &'static str, track: u8, frames: u16, rate: u32, values: usize) -> File {
     let samples = u64::from(frames) * u64::from(BLOCK);
     let mut bytes = b"fLaC".to_vec();
     bytes.extend([0x80, 0, 0, 34]);
@@ -24,7 +35,8 @@ pub fn file_at(name: &'static str, track: u8, frames: u16, rate: u32) -> File {
     bytes.extend(format.to_be_bytes());
     bytes.extend([0; 16]);
     for number in 0..frames {
-        bytes.extend(frame(number, u16::from(track) << 8 | number & 0xff, rate));
+        let value = u16::from(track) << 8 | number & 0xff;
+        bytes.extend(frame(number, value, rate, values));
     }
     File {
         name,
@@ -53,14 +65,13 @@ pub fn numbers(track: u8, frames: u8) -> impl Iterator<Item = u16> {
 
 /// The number in a frame, also if the frame has another header now.
 pub fn number_in(frame: &[u8]) -> u16 {
-    // Both channels have one byte of type and two of value. A checksum of two
-    // bytes follows.
+    // The last sample has two bytes, and a checksum of two bytes follows.
     let value = frame[frame.len() - 4..frame.len() - 2].try_into().unwrap();
     u16::from_be_bytes(value)
 }
 
 /// A frame of stereo with 16 bits, where each sample has the same value.
-fn frame(number: u16, value: u16, rate: u32) -> Vec<u8> {
+fn frame(number: u16, value: u16, rate: u32, values: usize) -> Vec<u8> {
     let rate = if rate == 96_000 { 0x0b } else { 0x09 };
     let mut bytes = vec![0xff, 0xf8, 0xc0 | rate, 0x18];
     // FLAC writes the number like a character in UTF-8. No frame of a test
@@ -68,8 +79,11 @@ fn frame(number: u16, value: u16, rate: u32) -> Vec<u8> {
     let number = char::from_u32(number.into()).unwrap();
     bytes.extend(number.to_string().bytes());
     bytes.push(crc(8, 0x07, &bytes) as u8);
-    let [high, low] = value.to_be_bytes();
-    bytes.extend([0, high, low, 0, high, low]);
+    for _channel in 0..2 {
+        // The type is "constant" or "verbatim".
+        bytes.push(if values == 1 { 0 } else { 2 });
+        bytes.extend(value.to_be_bytes().repeat(values));
+    }
     bytes.extend(crc(16, 0x8005, &bytes).to_be_bytes());
     bytes
 }

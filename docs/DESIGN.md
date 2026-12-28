@@ -67,13 +67,19 @@ So a track change needs no signal from the amp, and the same track twice in a ro
 
 ### How far ahead to send
 
-The SA2 takes audio as fast as it can: 53 seconds of it in 7 seconds. All of that would play before a change to the queue. So the player sends only what the amp needs soon:
+The SA2 takes audio as fast as it can: 53 seconds of it in 7 seconds. All of that would play before a change to the queue. So the player sends only what the amp needs soon. This is the reserve, and `pacing.rs` decides on it:
 
-```
-limit = last reported position + time since that report + 15 s
-```
+| When | Reserve |
+|---|---|
+| The amp plays | 4 s, and 8 bytes for each hertz of the sample rate |
+| The stream starts | 6 s, and the same number of bytes |
+| The amp does not play after 10 s | 15 s, because it can be waiting for more |
+| An amp ran dry in the middle of a stream | 15 s, until the program ends |
 
-This is `send_limit` in `dlna-ctl-core`. The estimate controls only the amount of audio. It never moves the queue, and the snapshot does not show it. It also moves while the amp fills its buffer, because the SA2 then waits for new audio.
+- **The reserve has a size in bytes**, because the SA2 seems to count compressed data. In loud music, 4 to 5 s are enough. A quiet passage needs more, and silence gets the limit of 15 s.
+- **The amp reports whole seconds.** So the player keeps the report that puts the sound furthest ahead, and moves on from there with the time. A report that is more than 1.5 s behind means that the sound stood still, and replaces it.
+- **The estimate controls only the amount of audio.** It never moves the queue, and the snapshot does not show it. It also moves while the amp fills its buffer, because the SA2 then waits for new audio.
+- **The price is less protection from a bad network.** A break of some seconds now interrupts the music, and the SA2 then needs about 4 s to go on.
 
 ### Pause and resume
 
@@ -88,7 +94,7 @@ A direct track uses `Pause` and `Play` of the amp. The amp reads it from the med
 
 ### When to choose the next track
 
-The feeder is the part that gets a track from the media server, joins it and sends it. When it has sent the last frame of a track, it asks `step` for the next one. That is about 15 seconds before the change. Until then, every change to the queue is free.
+The feeder is the part that gets a track from the media server, joins it and sends it. When it has sent the last frame of a track, it asks `step` for the next one. That is one reserve before the change, often 4 to 5 seconds. Until then, every change to the queue is free.
 
 `step` answers with the next track, or with the end of the stream. If the feeder finds that a track does not match, it says so, and the stream ends there.
 
@@ -243,7 +249,7 @@ In the other phases:
 
 | Constant | Value | Reason |
 |---|---|---|
-| Send ahead | 15 s | The SA2 played well with about 14 s |
+| Reserve | See "How far ahead to send" | The SA2 ran dry with 2.6 s at 44.1 kHz, and with 4 s at 192 kHz |
 | Near the end | 7 s | The SA2 leaves `PLAYING` up to 3.6 s before the end. The rest is for a position in whole seconds, and for two slow polls |
 | Settle time | 3 s | How long the amp may report an old state |
 | Start limit | 20 s | Longest wait for the first `PLAYING`. The SA2 needed 3.8 to 9.5 s |
@@ -275,7 +281,7 @@ Each of these is a way for a simpler design to fail. Each one needs a test.
 | Jump, next, previous, or seek in a joined stream | A new stream, after some seconds of silence |
 | The amp opens the stream twice | Each request gets the stream from its start. The newest one wins |
 | The amp never opens the stream | An error that names the firewall. It also says to try again in two minutes, because the SA2 can refuse a stream after a lost connection |
-| This computer loses the network | The amp plays about 15 seconds more. Then rule 3 or 5 applies, and a resume starts a new stream |
+| This computer loses the network | The amp plays the reserve, often 4 to 5 seconds. Then rule 3 or 5 applies, and a resume starts a new stream |
 | The media server closes the connection | Ask for the rest. After three retries in a row without new data, an error |
 | Unknown `TrackURI` | Rule 1. Close the stream. Slow polls continue |
 | Stop in the middle of a track | Rule 3. Close the stream |
@@ -319,7 +325,7 @@ Quit stops the music.
 - **The driver allows 2 seconds in total.** It drops a poll that is in flight, because a poll changes nothing. It lets any other request finish first, so that a late `Play` cannot follow the `Stop`.
 - **The result is a typed value:** stopped, nothing to stop, or not confirmed. The frontend shows the last one after it restores the terminal.
 
-A crash or a forced kill sends nothing, but it also ends the stream. The amp then plays the audio that it already has, about 15 seconds. A direct track plays to its end.
+A crash or a forced kill sends nothing, but it also ends the stream. The amp then plays the audio that it already has, at most 15 seconds and often 4 to 5. A direct track plays to its end.
 
 The frontend calls this for the quit key, and for `SIGTERM`, `SIGINT` and `SIGHUP`. A closed terminal sends `SIGHUP`.
 

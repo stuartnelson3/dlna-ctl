@@ -877,11 +877,53 @@ fn an_amp_that_does_not_answer_gets_fewer_polls() {
     }
     assert_eq!(waits, [1, 2, 4, 8, 16, 30, 30]);
     // The music went on, and so does the stream.
-    assert!(sim.state.progress().is_some());
+    assert!(sim.state.pace().sound.is_some());
     assert_eq!(sim.append(200), sim.entry(1).id);
     sim.hears(Playing, 90);
     assert!(!sim.state.is_offline());
     assert_eq!(sim.following().place().unwrap().position, seconds(90));
+}
+
+#[test]
+fn a_report_in_whole_seconds_does_not_hold_the_audio_back() {
+    let mut sim = Sim::joined(tracks(1));
+    sim.hears(Playing, 1);
+    let sound = sim.state.pace().sound.unwrap();
+    // The polls come a little later in each second.
+    for position in 2..20 {
+        sim.now += Duration::from_millis(30);
+        sim.hears(Playing, position);
+        let estimate = sim.state.pace().sound.unwrap().estimate(sim.now);
+        assert_eq!(estimate, sound.estimate(sim.now), "{position}");
+    }
+}
+
+#[test]
+fn an_amp_that_ran_dry_gets_more_audio_from_then_on() {
+    let mut sim = Sim::joined(tracks(2));
+    sim.hears(Playing, 30);
+    assert!(!sim.state.pace().has_run_dry);
+    sim.hears(Transitioning, 30);
+    assert!(sim.state.pace().has_run_dry);
+    // The sound stood still, and the estimate starts again.
+    sim.now += seconds(4);
+    sim.hears(Playing, 31);
+    let sound = sim.state.pace().sound.unwrap();
+    assert_eq!(sound.estimate(sim.now), seconds(31));
+    // Also in the next stream.
+    sim.command(Command::Stop);
+    sim.accept();
+    sim.command(Command::Play);
+    assert!(sim.state.pace().has_run_dry);
+}
+
+#[test]
+fn the_end_of_the_music_is_not_a_lack_of_audio() {
+    let mut sim = Sim::joined(tracks(1));
+    assert_eq!(sim.sent(200), None);
+    sim.hears(Playing, 198);
+    sim.hears(Transitioning, 198);
+    assert!(!sim.state.pace().has_run_dry);
 }
 
 #[test]
@@ -896,7 +938,7 @@ fn an_amp_without_a_position_still_reaches_the_next_track() {
     }
     assert_eq!(sim.following().place(), None);
     // The feeder needs an estimate, or the amp gets no more audio.
-    assert!(sim.state.progress().is_some());
+    assert!(sim.state.pace().sound.is_some());
     sim.now += seconds(52);
     sim.wait_for_poll();
     assert_eq!(changes(&sim.poll(Transitioning, None, None)), ["Stop"]);

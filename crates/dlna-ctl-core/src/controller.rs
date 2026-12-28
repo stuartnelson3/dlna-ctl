@@ -27,7 +27,7 @@ const SHUTDOWN_LIMIT: Duration = Duration::from_secs(2);
 /// Owns the player. Only the frontend that started it needs this.
 ///
 /// To drop it ends the thread and sends nothing. The amp then plays on for
-/// about 15 seconds. Call [`shutdown`](Self::shutdown) to stop the music.
+/// some seconds, at most 15. Call [`shutdown`](Self::shutdown) to stop the music.
 #[derive(Debug)]
 pub struct Controller {
     handle: Handle,

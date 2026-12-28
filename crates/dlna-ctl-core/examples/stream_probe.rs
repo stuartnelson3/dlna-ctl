@@ -10,7 +10,7 @@ use std::fmt;
 use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use dlna_ctl_core::pacing::{Progress, send_limit};
+use dlna_ctl_core::pacing::{MOST_AHEAD, Progress};
 use dlna_ctl_upnp::address::{AddressPolicy, HttpUrl};
 use dlna_ctl_upnp::av_transport::{AvTransport, PositionInfo, TransportState};
 use dlna_ctl_upnp::content_directory::ContentDirectory;
@@ -314,7 +314,10 @@ impl Stream {
         let now = self.clock.elapsed();
         let limit = match self.reserve.get() {
             Some(reserve) => self.sound.get().position(now).unwrap_or_default() + reserve,
-            None => send_limit(self.progress.get(), now),
+            None => {
+                let sound = self.progress.get();
+                sound.map_or(Duration::ZERO, |sound| sound.estimate(now)) + MOST_AHEAD
+            }
         };
         !self.is_held.get() && position < limit.saturating_add(self.extra.get())
     }

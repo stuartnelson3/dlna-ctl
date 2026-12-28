@@ -1,7 +1,7 @@
 //! Gets tracks from the media server, joins them, and sends them to the amp.
 //!
-//! One feeder serves one stream. It sends only as far ahead as
-//! [`send_limit`] allows, and asks for the next track when it sent one.
+//! One feeder serves one stream. It sends only what the amp [needs](needs_more)
+//! soon, and asks for the next track when it sent one.
 
 use std::net::Ipv4Addr;
 use std::sync::Arc;
@@ -16,7 +16,7 @@ use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep};
 
-use crate::pacing::{Progress, send_limit};
+use crate::pacing::{Pace, Progress, Sent, needs_more};
 use crate::player::News;
 use crate::queue::Entry;
 use crate::stream::{Place, Segment, Unfit};
@@ -41,9 +41,9 @@ pub(crate) struct Surroundings {
     pub(crate) amp: Ipv4Addr,
     pub(crate) port: Option<u16>,
     pub(crate) policy: AddressPolicy,
-    /// The start of the time in `progress`.
+    /// The start of the time in `pace`.
     pub(crate) start: Instant,
-    pub(crate) progress: watch::Receiver<Option<Progress>>,
+    pub(crate) pace: watch::Receiver<Pace>,
 }
 
 impl Feeder {
@@ -138,6 +138,8 @@ async fn feed(
         server,
         surroundings,
         joiner: None,
+        sent: Sent::default(),
+        opened_at: Instant::now(),
     };
     let mut place = place;
     let reason = loop {
@@ -173,6 +175,8 @@ struct Joined<'a> {
     surroundings: &'a Surroundings,
     /// Missing until the first frame gives the format.
     joiner: Option<Joiner>,
+    sent: Sent,
+    opened_at: Instant,
 }
 
 impl Joined<'_> {
@@ -223,17 +227,19 @@ impl Joined<'_> {
                     offset: format.duration(position),
                 }));
             }
-            self.wait_until_needed().await;
+            self.wait_until_needed(format.sample_rate).await;
+            self.sent.add(self.length(), audio.len());
             self.server.send(audio);
         }
     }
 
-    /// Waits until the last frame is close enough to the sound.
-    async fn wait_until_needed(&self) {
-        let length = self.length();
+    async fn wait_until_needed(&mut self, sample_rate: u32) {
         loop {
-            let progress = *self.surroundings.progress.borrow();
-            if length <= send_limit(progress, self.surroundings.start.elapsed()) {
+            let pace = *self.surroundings.pace.borrow();
+            let now = self.surroundings.start.elapsed();
+            let estimate = |sound: Progress| sound.estimate(now);
+            let ahead = self.sent.ahead(pace.sound.map_or(Duration::ZERO, estimate));
+            if needs_more(ahead, sample_rate, pace, self.opened_at.elapsed()) {
                 return;
             }
             sleep(LOOK_AGAIN).await;

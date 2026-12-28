@@ -105,7 +105,7 @@ fn run(arguments: &Arguments) -> Result<(), String> {
     if controller.shutdown() == StopResult::NotConfirmed {
         let _ = writeln!(
             io::stderr(),
-            "The amplifier did not confirm the stop. It can play on for 15 seconds, \
+            "The amplifier did not confirm the stop. It can play on for up to 15 seconds, \
              or to the end of a file that is not FLAC."
         );
     }

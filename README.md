@@ -138,8 +138,8 @@ terminal window. If another app controls the amplifier at that moment,
 window, run `dlna-ctl` inside tmux and detach.
 
 The music goes through your computer, so the computer must stay awake. If
-the program crashes or is killed by force, a joined stream ends after
-about 15 seconds. Other files play to the end of the current track.
+the program crashes or is killed by force, a joined stream ends after some
+seconds, at most 15. Other files play to the end of the current track.
 
 ## Security
 

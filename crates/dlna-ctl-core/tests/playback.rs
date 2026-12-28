@@ -12,7 +12,7 @@ use dlna_ctl_core::queue::Track;
 use dlna_ctl_core::snapshot::{GapReason, NextTrack, Playback, Snapshot};
 use dlna_ctl_upnp::address::AddressPolicy;
 use dlna_ctl_upnp::didl::{Object, ObjectId};
-use support::flac::{BLOCK, file, file_at, numbers, other};
+use support::flac::{BLOCK, file, file_at, loud, numbers, other};
 use support::{Fakes, File, Mode};
 
 struct Player {
@@ -126,6 +126,22 @@ fn an_album_plays_on_an_amp_like_the_sa2() {
 #[test]
 fn an_album_plays_on_an_amp_without_a_position() {
     plays_an_album(Mode::NoPosition);
+}
+
+#[test]
+fn the_amp_gets_only_some_seconds_of_loud_music() {
+    let mut player = Player::playing(vec![loud("one", 1, 200)], Mode::LikeSa2);
+    std::thread::sleep(Duration::from_secs(4));
+    {
+        let amp = player.fakes.amp.lock();
+        assert!(!amp.has_waited);
+        assert!(
+            amp.most_ahead < Duration::from_secs(7),
+            "{amp:?}",
+            amp = amp.most_ahead
+        );
+    }
+    assert_eq!(player.quit(), StopResult::Stopped);
 }
 
 #[test]

@@ -13,7 +13,7 @@ use dlna_ctl_upnp::rendering_control::VolumeRange;
 use dlna_ctl_upnp::stream_server::OpenError;
 
 use crate::library::LibraryError;
-use crate::pacing::Progress;
+use crate::pacing::{Pace, Progress};
 use crate::queue::{Entry, EntryId, Queue, Track};
 use crate::stream::{LastPosition, Place, Segment, Source, Stream, Unfit};
 
@@ -312,6 +312,8 @@ pub(crate) struct Following {
     /// The number of the segment that the cursor of the queue stands for.
     segment: usize,
     pub(crate) last: LastPosition,
+    /// The base to estimate where the sound is. Only the feeder uses it.
+    sound: Progress,
     /// Only a direct track can be on pause.
     pub(crate) is_paused: bool,
     /// Until then, the amp can still report the state before our command.
@@ -406,6 +408,8 @@ pub struct PlayerState {
     stop_not_before: Duration,
     /// Whether the driver has a stream.
     has_stream: bool,
+    /// The amp ran out of audio in the middle of a stream.
+    has_run_dry: bool,
     in_flight: Option<InFlight>,
     requests: u64,
     poll_at: Duration,
@@ -449,6 +453,7 @@ impl PlayerState {
             has_failed_stop: false,
             stop_not_before: Duration::ZERO,
             has_stream: false,
+            has_run_dry: false,
             in_flight: None,
             requests: 0,
             poll_at: Duration::ZERO,
@@ -469,11 +474,14 @@ impl PlayerState {
         matches!(self.link, Link::Offline { .. })
     }
 
-    /// The base for the limit of the feeder. Missing until the amp plays.
-    pub fn progress(&self) -> Option<Progress> {
-        match &self.phase {
-            Phase::Following(following) => Some(following.last.progress()),
-            _ => None,
+    /// What the feeder needs to know.
+    pub fn pace(&self) -> Pace {
+        Pace {
+            sound: match &self.phase {
+                Phase::Following(following) => Some(following.sound),
+                _ => None,
+            },
+            has_run_dry: self.has_run_dry,
         }
     }
 
@@ -1106,6 +1114,10 @@ impl PlayerState {
                 reported: None,
                 playing_since: self.now,
             },
+            sound: Progress {
+                position: Duration::ZERO,
+                at: self.now,
+            },
             is_paused: false,
             settles_at: self.now,
             pause_wanted: None,
@@ -1157,9 +1169,20 @@ impl PlayerState {
                     following.stream.end = poll.duration.or(following.stream.end);
                 }
                 if let Some(position) = poll.position {
-                    following.last.reported = Some(Progress { position, at: now });
+                    let report = Progress { position, at: now };
+                    let is_first = following.last.reported.is_none();
+                    following.sound = if is_first {
+                        report
+                    } else {
+                        following.sound.corrected(report)
+                    };
+                    following.last.reported = Some(report);
                     self.moved_to(position);
                 }
+            }
+            // It waits for audio. From now on, it gets more.
+            TransportState::Transitioning if is_joined && following.stream.end.is_none() => {
+                self.has_run_dry = true;
             }
             TransportState::Transitioning | TransportState::Other => {}
         }

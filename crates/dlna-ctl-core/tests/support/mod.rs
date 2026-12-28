@@ -349,6 +349,8 @@ pub struct AmpState {
     pub frames: Vec<u16>,
     /// The sound had to wait for audio.
     pub has_waited: bool,
+    /// The most audio that the renderer had and did not play yet.
+    pub most_ahead: Duration,
     /// How many times a stream or a file was asked for.
     pub requests: HashMap<String, usize>,
     player: Option<JoinHandle<()>>,
@@ -370,6 +372,7 @@ impl AmpState {
             commands: Vec::new(),
             frames: Vec::new(),
             has_waited: false,
+            most_ahead: Duration::ZERO,
             requests: HashMap::new(),
             player: None,
         }
@@ -429,6 +432,8 @@ impl AmpState {
             self.has_waited = true;
         }
         self.received += audio;
+        let ahead = self.received.saturating_sub(self.position());
+        self.most_ahead = self.most_ahead.max(ahead);
         if self.playing_since.is_none() && self.received >= BUFFER {
             self.start();
         }

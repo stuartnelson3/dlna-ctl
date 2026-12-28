@@ -19,7 +19,7 @@ use crate::config::Settings;
 use crate::controller::AddMode;
 use crate::feeder::{Feeder, Surroundings};
 use crate::library::{Library, LibraryError};
-use crate::pacing::Progress;
+use crate::pacing::Pace;
 use crate::player::{Command, Effect, Input, PlayerError, PlayerState, StopResult, step};
 use crate::queue::Track;
 use crate::snapshot::{Snapshot, snapshot};
@@ -73,7 +73,7 @@ pub(crate) struct Driver {
     line_number: u64,
     /// How many jobs are in the line.
     adding: usize,
-    progress: watch::Sender<Option<Progress>>,
+    pace: watch::Sender<Pace>,
     snapshots: watch::Sender<Arc<Snapshot>>,
     result: Option<StopResult>,
 }
@@ -105,7 +105,7 @@ impl Driver {
             jobs: Some(jobs),
             line_number: 0,
             adding: 0,
-            progress: watch::Sender::new(None),
+            pace: watch::Sender::new(Pace::default()),
             snapshots,
             result: None,
         };
@@ -213,7 +213,7 @@ impl Driver {
         for effect in effects {
             self.run_effect(effect);
         }
-        self.progress.send_replace(self.state.progress());
+        self.pace.send_replace(self.state.pace());
         self.publish();
     }
 
@@ -248,13 +248,13 @@ impl Driver {
                 log::debug!("open stream {generation}");
                 // The old port must close first.
                 self.feeder = None;
-                self.progress.send_replace(None);
+                self.pace.send_replace(self.state.pace());
                 let surroundings = Surroundings {
                     amp: self.amp.address(),
                     port: self.stream_port,
                     policy: self.policy,
                     start: self.start,
-                    progress: self.progress.subscribe(),
+                    pace: self.pace.subscribe(),
                 };
                 let events = self.events.clone();
                 self.feeder = Some(Feeder::spawn(place, surroundings, move |news| {
