@@ -72,6 +72,15 @@ impl Library {
         result.map_err(LibraryError::Browse)
     }
 
+    pub(crate) async fn search(&self, words: &[String]) -> Result<Listing, LibraryError> {
+        let mut result = self.directory().await?.search_all(words, MAX_ENTRIES).await;
+        if is_unreachable(&result) {
+            let directory = self.new_directory().await?;
+            result = directory.search_all(words, MAX_ENTRIES).await;
+        }
+        result.map_err(LibraryError::Browse)
+    }
+
     async fn directory(&self) -> Result<ContentDirectory, LibraryError> {
         let known = self.lock().clone();
         if let Some(directory) = known {

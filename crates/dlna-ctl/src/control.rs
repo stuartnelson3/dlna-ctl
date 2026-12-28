@@ -10,8 +10,11 @@ use std::fmt::{Display, Write};
 use std::time::{Duration, Instant};
 
 use dlna_ctl_core::controller::{AddError, AddMode, Added};
+use dlna_ctl_core::library::LibraryError;
 use dlna_ctl_core::player::Command;
-use dlna_ctl_core::protocol::{DisplayText, Listing, Object, ObjectId};
+use dlna_ctl_core::protocol::{
+    BrowseError, DisplayText, Fault, Listing, Object, ObjectId, SoapError,
+};
 use dlna_ctl_core::queue::{Entry, EntryId};
 use dlna_ctl_core::snapshot::{Playback, Snapshot};
 
@@ -21,6 +24,9 @@ pub const HELP: &str = "\
 Commands for a dlna-ctl that already runs:
   list [ID]           Print what is in a container: kind, ID, title, artist,
                       album, and the time or the number of objects
+  search WORD...      Find albums and tracks in the whole library, and print
+                      them like list. Each word must be in the title, the
+                      artist or the album
   add ID...           Add tracks and containers to the queue, in this order
   next ID...          Add them directly after the current track
   replace ID...       Replace the queue with them, and play
@@ -38,12 +44,16 @@ Commands for a dlna-ctl that already runs:
 
 /// The most IDs in one request.
 const MAX_IDS: usize = 1000;
+/// The most words and bytes of a search. A media server also has a limit.
+const MAX_WORDS: usize = 10;
+const MAX_WORDS_LEN: usize = 300;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
     Status,
     Queue,
     List(ObjectId),
+    Search(Vec<String>),
     Add(Vec<ObjectId>, AddMode),
     Player(Action),
 }
@@ -68,6 +78,7 @@ pub fn parse(words: &[String]) -> Result<Request, String> {
         ["list"] => return Ok(Request::List(ObjectId::root())),
         ["list", id] => return Ok(Request::List(read_id(id)?)),
         ["list", ..] => return Err("list takes only one ID".to_string()),
+        ["search", words @ ..] => return search(words),
         ["add", ids @ ..] => return add(ids, AddMode::Append),
         ["next", ids @ ..] => return add(ids, AddMode::Next),
         ["replace", ids @ ..] => return add(ids, AddMode::Replace),
@@ -96,6 +107,18 @@ pub fn parse(words: &[String]) -> Result<Request, String> {
         [] => return Err("there is no command".to_string()),
     };
     Ok(Request::Player(action))
+}
+
+fn search(words: &[&str]) -> Result<Request, String> {
+    let length: usize = words.iter().map(|word| word.len()).sum();
+    if words.iter().all(|word| word.trim().is_empty()) {
+        return Err("there is no word to search for".to_string());
+    }
+    if words.len() > MAX_WORDS || length > MAX_WORDS_LEN {
+        return Err(format!("a search has at most {MAX_WORDS} short words"));
+    }
+    let words = words.iter().map(ToString::to_string).collect();
+    Ok(Request::Search(words))
 }
 
 fn add(ids: &[&str], mode: AddMode) -> Result<Request, String> {
@@ -316,6 +339,17 @@ fn field(text: &Option<DisplayText>) -> &str {
     text.as_ref().map_or("", DisplayText::as_str)
 }
 
+pub fn search_error(error: &LibraryError) -> String {
+    match error {
+        // "Invalid action", or "optional action not implemented".
+        LibraryError::Browse(BrowseError::Soap(SoapError::Fault(Fault {
+            code: Some(401 | 602),
+            ..
+        }))) => "This media server cannot search.".to_string(),
+        error => text::library_error(error),
+    }
+}
+
 pub fn added(added: &Added) -> String {
     let mut lines = format!("added\t{}\n", added.tracks);
     if added.left_out > 0 {
@@ -373,7 +407,6 @@ fn entry_line(entry: &Entry, mark: &str) -> String {
 mod tests {
     use super::*;
     use crate::test_support::{album, container, item, snapshot, unplayable_item};
-    use dlna_ctl_core::library::LibraryError;
     use dlna_ctl_core::player::PlayerError;
     use dlna_ctl_core::queue::{Queue, Track};
     use dlna_ctl_core::snapshot::{CurrentTrack, NextTrack, Position};
@@ -523,6 +556,31 @@ unplayable\tTwo\tTwo\tThe Artist\tThe Album\t
         let last = listing(&list).lines().last().unwrap().to_string();
         assert!(last.starts_with("incomplete\t"));
         assert_eq!(last.matches('\t').count(), 5);
+    }
+
+    #[test]
+    fn a_search_has_some_short_words() {
+        let words = |words: &[&str]| words.iter().map(ToString::to_string).collect();
+        let expected = Request::Search(words(&["low", "tide"]));
+        assert_eq!(read("search low tide"), Ok(expected));
+        let phrase = parse(&words(&["search", "low tide"]));
+        assert_eq!(phrase, Ok(Request::Search(words(&["low tide"]))));
+        for line in ["search", "search ", &format!("search {}", "a".repeat(301))] {
+            assert!(read(line).is_err(), "{line}");
+        }
+        assert!(read(&format!("search{}", " a".repeat(MAX_WORDS + 1))).is_err());
+    }
+
+    #[test]
+    fn a_server_without_a_search_says_so() {
+        let fault = |code| {
+            let description = DisplayText::new("No");
+            let fault = SoapError::Fault(Fault { code, description });
+            search_error(&LibraryError::Browse(BrowseError::Soap(fault)))
+        };
+        assert_eq!(fault(Some(401)), "This media server cannot search.");
+        assert_eq!(fault(Some(602)), "This media server cannot search.");
+        assert_eq!(fault(Some(708)), "The media server says: No");
     }
 
     #[test]

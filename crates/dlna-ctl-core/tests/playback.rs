@@ -515,6 +515,14 @@ fn the_library_can_be_browsed() {
     let list = list.blocking_recv().unwrap().unwrap();
     assert_eq!((list.objects, list.is_complete), (browse("album"), true));
 
+    let search = |words: &[&str]| {
+        let found = player.handle.search(strings(words)).blocking_recv();
+        found.unwrap().unwrap().objects
+    };
+    assert_eq!(search(&["ONE"]).as_slice(), &browse("album")[..1]);
+    assert_eq!(search(&["artist", "album"]).len(), 3);
+    assert!(search(&["one", "two"]).is_empty());
+
     let empty = ObjectId::new("empty");
     player.handle.add_container(empty, AddMode::Append);
     assert_eq!(player.handle.snapshot().queue.len(), 0);

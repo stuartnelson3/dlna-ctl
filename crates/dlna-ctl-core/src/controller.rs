@@ -182,6 +182,15 @@ impl Handle {
         listing
     }
 
+    /// Finds the containers and tracks in the whole library that have every
+    /// word in the title, the artist or the album. Not every server can do
+    /// this.
+    pub fn search(&self, words: Vec<String>) -> oneshot::Receiver<Result<Listing, LibraryError>> {
+        let (reply, found) = oneshot::channel();
+        self.message(Message::Search(words, reply));
+        found
+    }
+
     /// After the end of the thread, a message has no effect.
     fn message(&self, message: Message) {
         let _ = self.messages.send(message);

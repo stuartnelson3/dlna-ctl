@@ -38,6 +38,7 @@ pub(crate) enum Message {
     Settled(oneshot::Sender<Arc<Snapshot>>),
     Browse(ObjectId, u32, oneshot::Sender<Result<Page, LibraryError>>),
     List(ObjectId, oneshot::Sender<Result<Listing, LibraryError>>),
+    Search(Vec<String>, oneshot::Sender<Result<Listing, LibraryError>>),
 }
 
 type AddReply = oneshot::Sender<Result<Added, AddError>>;
@@ -214,6 +215,12 @@ impl Driver {
                 let library = Arc::clone(&self.library);
                 tokio::spawn(async move {
                     let _ = reply.send(library.all(&container).await);
+                });
+            }
+            Message::Search(words, reply) => {
+                let library = Arc::clone(&self.library);
+                tokio::spawn(async move {
+                    let _ = reply.send(library.search(&words).await);
                 });
             }
         }

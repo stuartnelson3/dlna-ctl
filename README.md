@@ -50,8 +50,8 @@ It is tried with one amplifier, an Argon Audio SA2.
 
 ## What it does not do
 
-No search in the whole library, saved playlists, shuffle, repeat or cover
-art in the terminal. No Chromecast, AirPlay or OpenHome. No decoding or
+No search in the whole library from the terminal UI (there is a command for
+it), saved playlists, shuffle, repeat or cover art in the terminal. No Chromecast, AirPlay or OpenHome. No decoding or
 transcoding: to join FLAC files, `dlna-ctl` changes frame headers and
 checksums, and never the audio data. No IPv6.
 
@@ -146,6 +146,7 @@ from another one. Both control the same player:
 ```sh
 dlna-ctl list         # the top level of the library
 dlna-ctl list ID      # what is in this container
+dlna-ctl search WORD  # albums and tracks in the whole library
 dlna-ctl add ID ID    # tracks and containers, in this order
 dlna-ctl next ID      # directly after the current track
 dlna-ctl replace ID   # replace the queue, and play
@@ -168,6 +169,10 @@ To play a random album, open the list of albums and choose a line:
 ```sh
 dlna-ctl list ID | shuf -n 1 | cut -f 2 | xargs dlna-ctl replace
 ```
+
+`search` prints lines in the same form. Each word must be in the title, the
+artist or the album. The media server does the work, and not every server
+can: `dlna-rs` can from `v0.5.0`.
 
 `add`, `next` and `replace` print how many tracks they added. If one ID is
 wrong, they add nothing. A container inside a container does not count, so

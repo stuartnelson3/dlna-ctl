@@ -186,6 +186,11 @@ async fn answer(request: Request, handle: &Handle) -> Result<String, String> {
             Ok(Err(error)) => Err(text::library_error(&error)),
             Err(_) => Err(ENDED.to_string()),
         },
+        Request::Search(words) => match handle.search(words).await {
+            Ok(Ok(found)) => Ok(control::listing(&found)),
+            Ok(Err(error)) => Err(control::search_error(&error)),
+            Err(_) => Err(ENDED.to_string()),
+        },
         Request::Add(objects, mode) => match handle.add_objects(objects, mode).await {
             Ok(Ok(added)) => Ok(control::added(&added)),
             Ok(Err(error)) => Err(control::add_error(&error)),
@@ -302,7 +307,7 @@ mod tests {
         assert!(error.contains("no entry with the number 5"), "{error}");
         assert!(send(directory.path(), "dance").is_err());
         // There is no media server.
-        for line in ["list", "add x"] {
+        for line in ["list", "add x", "search x"] {
             let error = send(directory.path(), line).unwrap_err();
             assert!(error.contains("media server"), "{error}");
         }

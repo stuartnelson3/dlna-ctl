@@ -148,6 +148,7 @@ The program opens a Unix socket in `XDG_RUNTIME_DIR`. The same program, started 
 - Only the user can open it. Its mode is 0600, and the program refuses a directory that other users can enter. Nothing is on the network.
 - Every program of the same user can do what the keys do, which includes the queue. It cannot quit the program, change the config or play a URL. The volume has the limits above.
 - A request has at most 64 KB and 1,000 IDs, and must arrive within 5 s. A reply must leave within 5 s. At most 8 clients talk to the program at the same time, and the others wait.
+- A search has at most 10 words with 300 bytes. Their quotes and backslashes are escaped, so a word cannot change the rest of the criteria for the media server.
 - The program replaces an old file only if it is a socket and nobody answers there. At the end, it removes only its own file.
 - The text of a reply has no control characters except the tab and the line break that separate the fields. A title cannot contain them, so it cannot add a field.
 - **An agent that reads titles reads text from the media server.** A hostile title can contain words that look like orders. The program cannot prevent that. The README says to treat titles as data.

@@ -229,12 +229,17 @@ fn argument(request: &Request, name: &str) -> String {
     value
         .replace("&lt;", "<")
         .replace("&gt;", ">")
+        .replace("&quot;", "\"")
         .replace("&amp;", "&")
 }
 
 fn library_reply(albums: &[Album], request: &Request) -> Reply {
     match request.target.as_str() {
         "/description.xml" => description("Library", &["ContentDirectory"]),
+        "/ContentDirectory" if request.body.contains("<SearchCriteria>") => {
+            let criteria = argument(request, "SearchCriteria");
+            search(albums, &criteria, &request.host)
+        }
         "/ContentDirectory" => {
             let start: usize = argument(request, "StartingIndex").parse().unwrap();
             let id = argument(request, "ObjectID");
@@ -280,6 +285,37 @@ fn library_reply(albums: &[Album], request: &Request) -> Reply {
             }
         }
     }
+}
+
+/// Knows only the criteria that `dlna-ctl` sends: every word must be in the
+/// title, the artist or the album.
+fn search(albums: &[Album], criteria: &str, host: &str) -> Reply {
+    let words = criteria.split("dc:title contains \"").skip(1);
+    let words: Vec<String> = words
+        .map(|rest| rest.split('"').next().unwrap().to_lowercase())
+        .collect();
+    let has_all = |text: String| {
+        let text = text.to_lowercase();
+        words.iter().all(|word| text.contains(word))
+    };
+    let mut found = Vec::new();
+    for album in albums {
+        if has_all(format!("{}\n{}", album.title, album.artist)) {
+            found.push(container(album));
+        }
+    }
+    for album in albums {
+        for file in &album.files {
+            let text = format!("{}\n{}\n{}", file.name, album.artist, album.title);
+            if has_all(text) {
+                found.push(item(album, file, host));
+            }
+        }
+    }
+    let list = escape(&format!("<DIDL-Lite>{}</DIDL-Lite>", found.concat()));
+    let total = found.len();
+    let arguments = format!("<Result>{list}</Result><TotalMatches>{total}</TotalMatches>");
+    soap("Search", &arguments)
 }
 
 /// The album or the track with this ID.
