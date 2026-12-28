@@ -1,0 +1,93 @@
+name: Release
+
+# A tag such as v0.1.0 builds the programs and makes a release. The text of
+# the tag becomes the text of the release. A start by hand builds the same
+# files, and makes no release.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: the tag is the version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - if: github.ref_type == 'tag'
+        run: |
+          version=$(cargo metadata --locked --no-deps --format-version 1 |
+            jq -r '.packages[] | select(.name == "dlna-ctl") | .version')
+          echo "tag $GITHUB_REF_NAME, version $version"
+          test "$GITHUB_REF_NAME" = "v$version"
+
+  # Each program is static, so it runs on any Linux. Each is built on a
+  # machine of its own kind, so that the tests and the program can run there.
+  build:
+    name: build (${{ matrix.target }})
+    needs: version
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - run: cargo test --locked --workspace --target "$TARGET"
+      - run: cargo build --locked --release --bin dlna-ctl --target "$TARGET"
+      - name: the program starts, and is static
+        run: |
+          program=target/$TARGET/release/dlna-ctl
+          "$program" --version
+          file "$program"
+          if readelf --program-headers "$program" | grep INTERP; then exit 1; fi
+      - name: pack
+        run: |
+          name=dlna-ctl-$TARGET
+          mkdir -p "$name" dist
+          cp "target/$TARGET/release/dlna-ctl" README.md LICENSE-MIT LICENSE-APACHE "$name"
+          tar -czf "dist/$name.tar.gz" "$name"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: dlna-ctl-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    name: make the release
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    # Only this job can write, and it runs no code of the project.
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      # The checkout can replace the tag with its commit, which has no text.
+      - run: git fetch --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+      - uses: actions/download-artifact@v7
+        with:
+          path: dist
+          merge-multiple: true
+      - run: |
+          cd dist
+          sha256sum -- *.tar.gz | tee SHA256SUMS
+      - run: >
+          gh release create "$GITHUB_REF_NAME" dist/*
+          --verify-tag --title "$GITHUB_REF_NAME" --notes-from-tag

@@ -19,8 +19,7 @@ a limited feature set.
 
 ## Status
 
-**Early development, but it works.** The first release is `v0.1.0`. It has no
-ready-made program, so [build it from source](#building-from-source).
+**Early development, but it works.** The first release is `v0.1.0`.
 
 The target amplifier is an Argon Audio SA2. It does not play without gaps
 through `SetNextAVTransportURI`: it accepts the next track, and stops at
@@ -141,6 +140,15 @@ window, run `dlna-ctl` inside tmux and detach.
 The music goes through your computer, so the computer must stay awake. If
 the program crashes or is killed by force, a joined stream ends after
 about 15 seconds. Other files play to the end of the current track.
+
+## Installing
+
+The [releases](https://github.com/stuartnelson3/dlna-ctl/releases) have a
+program for Linux on x86-64 and on ARM64. It is one static file, so it
+needs nothing else. Unpack it, and put `dlna-ctl` in a directory of your
+`PATH`. `SHA256SUMS` has the checksums.
+
+On macOS, build it from source.
 
 ## Building from source
 
