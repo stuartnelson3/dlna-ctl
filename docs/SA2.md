@@ -162,6 +162,8 @@ On 2026-12-28, `stream_probe` kept only a small reserve: the audio that was sent
 
 **It works.** The probe went on with the next track in the middle of a song, at a frame boundary, without a request to the amp. The amp stayed in `PLAYING`. In two runs with 16-bit/44.1 kHz and a reserve of 4 s, a person heard no click and no gap. The new track came about 4.1 s after the change. One run with 24-bit/192 kHz and 5 s also held, and nobody listened for a click there.
 
+Later that day, the program did the same with its own reserve: a skip, a seek of three presses, a step back and a skip of two presses at 16-bit/44.1 kHz, and a skip and a seek at 24-bit/192 kHz. The amp stayed in `PLAYING` each time. The screen showed the new place 5.4 to 6.4 s after the key press. That includes the wait of 0.3 s for another press, and up to 1 s until the next poll.
+
 #### Silence inside a stream
 
 **A long silence interrupts the amp, also with the reserve of the program.** The probe sent frames of digital silence in the middle of a song, and then music again:

@@ -125,6 +125,10 @@ fn describe(now: &Snapshot) -> String {
             line += &format!(" at {} s", position.reported.as_secs());
         }
     }
+    if let Some(place) = &now.coming {
+        let title = &place.entry.track.item.title;
+        line += &format!(", soon: \"{title}\" at {} s", place.position.as_secs());
+    }
     line += &format!(", next: {:?}, volume {:?}", now.next, now.volume);
     if now.is_offline {
         line += ", offline";

@@ -140,6 +140,8 @@ struct State {
     can_play: bool,
     can_pause: bool,
     can_seek: bool,
+    /// Another track plays in some seconds.
+    is_leaving: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -208,6 +210,9 @@ impl State {
             can_play: is_ours && (current.is_some() || !snapshot.queue.is_empty()),
             can_pause: is_active,
             can_seek: is_active && position.is_some(),
+            is_leaving: snapshot.coming.as_ref().is_some_and(|coming| {
+                current.is_none_or(|current| current.entry.id != coming.entry.id)
+            }),
         }
     }
 }
@@ -308,7 +313,8 @@ fn command(request: Request, state: &State) -> Option<Command> {
             let position = Duration::from_micros(u64::try_from(position).ok()?);
             let is_current = state.track.as_ref().is_some_and(|track| track.path == path);
             let is_inside = length.is_none_or(|length| position <= length);
-            if !is_current || !is_inside {
+            // After a skip, the player would seek in the track that comes.
+            if !is_current || !is_inside || state.is_leaving {
                 return None;
             }
             Command::SeekTo(position)
@@ -523,6 +529,7 @@ mod tests {
     use dlna_ctl_core::controller::Controller;
     use dlna_ctl_core::protocol::{AddressPolicy, HttpUrl};
     use dlna_ctl_core::snapshot::Position as Reported;
+    use dlna_ctl_core::stream::Place;
     use std::io::{BufRead, BufReader};
     use std::process::{Child, Stdio};
     use zbus::object_server::Interface;
@@ -651,6 +658,21 @@ mod tests {
         assert_eq!(set(&path, -1), None);
         // The track changed before the request arrived.
         assert_eq!(set("/dlna_ctl/track/99", 9_000_000), None);
+    }
+
+    #[test]
+    fn a_position_is_not_for_the_track_that_comes() {
+        let now = Instant::now();
+        for (coming, is_accepted) in [(0, true), (1, false)] {
+            let mut snapshot = playing(0, now);
+            let entry = snapshot.queue[coming].clone();
+            let position = seconds(50);
+            snapshot.coming = Some(Place { entry, position });
+            let state = State::new(&snapshot, now);
+            let path = &state.track.as_ref().unwrap().path;
+            let command = command(Request::SetPosition(path, 9_000_000), &state);
+            assert_eq!(command.is_some(), is_accepted);
+        }
     }
 
     #[test]

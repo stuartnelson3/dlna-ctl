@@ -12,19 +12,24 @@ pub fn file(name: &'static str, track: u8, frames: u16) -> File {
     file_at(name, track, frames, 44_100)
 }
 
-/// Like [`file`], but the frames are as large as those of loud music.
+/// How many frames of a loud file are large. All of them would take a long time
+/// to make.
+const LOUD_FRAMES: u16 = 300;
+
+/// Like [`file`], but the frames of the first 28 seconds are as large as those
+/// of loud music.
 pub fn loud(name: &'static str, track: u8, frames: u16) -> File {
-    build(name, track, frames, 44_100, BLOCK as usize)
+    build(name, track, frames, 44_100, LOUD_FRAMES)
 }
 
 /// `rate` is 44,100 or 96,000.
 pub fn file_at(name: &'static str, track: u8, frames: u16, rate: u32) -> File {
-    build(name, track, frames, rate, 1)
+    build(name, track, frames, rate, 0)
 }
 
-/// `values` is how often a frame has its number: once for all samples, or once
-/// for each.
-fn build(name: &'static str, track: u8, frames: u16, rate: u32, values: usize) -> File {
+/// The first `large` frames have their number once for each sample, and the
+/// others once for all.
+fn build(name: &'static str, track: u8, frames: u16, rate: u32, large: u16) -> File {
     let samples = u64::from(frames) * u64::from(BLOCK);
     let mut bytes = b"fLaC".to_vec();
     bytes.extend([0x80, 0, 0, 34]);
@@ -36,6 +41,7 @@ fn build(name: &'static str, track: u8, frames: u16, rate: u32, values: usize) -
     bytes.extend([0; 16]);
     for number in 0..frames {
         let value = u16::from(track) << 8 | number & 0xff;
+        let values = if number < large { BLOCK as usize } else { 1 };
         bytes.extend(frame(number, value, rate, values));
     }
     File {

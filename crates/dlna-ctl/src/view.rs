@@ -220,15 +220,21 @@ fn draw_queue(frame: &mut Frame, area: Rect, app: &App, now: &Snapshot) {
         now.queue_index.unwrap_or(row)
     };
     let first = first_row(shown, inner.height.into(), count);
+    let coming = now.coming.as_ref().map(|place| place.entry.id);
     let rows = (first..)
         .zip(now.queue.iter().skip(first))
         .take(inner.height.into())
         .map(|(index, entry)| {
             let is_current = now.queue_index == Some(index);
+            let is_coming = !is_current && coming == Some(entry.id);
             let Track { item, resource } = &*entry.track;
             let duration = resource.duration.map(text::time).unwrap_or_default();
             let table_row = Row::new([
-                Cell::from(if is_current { ">" } else { "" }),
+                Cell::from(match () {
+                    () if is_current => ">",
+                    () if is_coming => "»",
+                    () => "",
+                }),
                 Cell::from(item.title.as_str()),
                 Cell::from(Line::from(duration).right_aligned().dim()),
             ]);
@@ -333,6 +339,10 @@ fn message_line(app: &App, now: &Snapshot, width: u16) -> Line<'static> {
     if now.adding > 0 {
         return "Adding tracks...".yellow().into();
     }
+    if let Some(place) = &now.coming {
+        let current = now.current.as_ref().map(|current| current.entry.id);
+        return text::coming(place, current).yellow().into();
+    }
     key_line(app, now, width)
 }
 
@@ -405,6 +415,7 @@ mod tests {
     use dlna_ctl_core::player::PlayerError;
     use dlna_ctl_core::protocol::Page;
     use dlna_ctl_core::snapshot::{GapReason, NextTrack, Position};
+    use dlna_ctl_core::stream::Place;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::crossterm::event::{KeyCode, KeyEvent};
@@ -682,6 +693,28 @@ mod tests {
         let mut now = snapshot(100);
         now.queue_index = Some(70);
         assert!(text_of(&app(vec![]), &now).contains("> track 71 "));
+    }
+
+    #[test]
+    fn a_skip_shows_what_comes() {
+        let mut now = playing(Instant::now());
+        let place = |index: usize, position| Place {
+            entry: now.queue[index].clone(),
+            position: Duration::from_secs(position),
+        };
+        let (skip, seek, again) = (place(0, 0), place(1, 75), place(1, 0));
+        let title = |place: &Place| place.entry.track.item.title.to_string();
+        for (coming, expected, mark) in [
+            (skip.clone(), format!("Soon: {}", title(&skip)), "»"),
+            (seek, "Soon: 1:15".to_string(), ">"),
+            (again.clone(), format!("Soon: {}", title(&again)), ">"),
+        ] {
+            let marked = format!("{mark} {}", title(&coming));
+            now.coming = Some(coming);
+            let text = text_of(&app(vec![]), &now);
+            assert!(text.contains(&expected), "{text}");
+            assert!(text.contains(&marked), "{text}");
+        }
     }
 
     #[test]

@@ -113,6 +113,13 @@ impl Stream {
         }
     }
 
+    /// The stream goes on with this segment, also if it is the same track
+    /// again. Gives its number.
+    pub fn went_on(&mut self, segment: Segment) -> usize {
+        self.segments.push(segment);
+        self.segments.len() - 1
+    }
+
     /// The number of the segment that plays at `position`.
     pub fn segment_at(&self, position: Duration) -> usize {
         // The first one starts at zero, so there always is one.

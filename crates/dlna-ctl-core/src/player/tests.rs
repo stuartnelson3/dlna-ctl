@@ -228,6 +228,31 @@ impl Sim {
         id
     }
 
+    /// Waits for the next key press, and gives the change that the feeder then
+    /// gets.
+    pub(crate) fn ordered(&mut self) -> (u64, Place) {
+        self.now += KEY_PAUSE;
+        let effects = self.send(Input::Tick);
+        assert_eq!(changes(&effects), [""; 0]);
+        let mut orders = effects.into_iter().filter_map(|effect| match effect {
+            Effect::GoOn { number, place } => Some((number, place)),
+            _ => None,
+        });
+        orders.next().expect("a change inside the stream")
+    }
+
+    /// The change is in the stream from `start` on.
+    pub(crate) fn went_on(&mut self, (number, place): (u64, Place), start: u64) -> Vec<Effect> {
+        self.news(News::WentOn {
+            number,
+            segment: Segment {
+                entry: place.entry,
+                start: seconds(start),
+                offset: place.position,
+            },
+        })
+    }
+
     pub(crate) fn cursor(&self) -> Cursor {
         self.state.queue.cursor()
     }
@@ -450,13 +475,15 @@ fn a_wrong_track_stops_if_there_is_no_other() {
 fn the_next_track_plays_when_the_current_one_is_removed() {
     let mut sim = Sim::joined(tracks(3));
     let (first, second) = (sim.entry(0).id, sim.entry(1).id);
-    assert_eq!(names(&sim.command(Command::Remove(first))), ["Stop"]);
-    let effects = sim.accept();
-    assert_eq!(sim.opened_at(&effects), (second, Duration::ZERO));
+    assert_eq!(names(&sim.command(Command::Remove(first))), [""; 0]);
+    let change = sim.ordered();
+    assert_eq!((change.1.entry.id, change.1.position), (second, seconds(0)));
     assert_eq!(sim.cursor(), Cursor::At(0));
 
     // The same during a start.
     let third = sim.entry(1).id;
+    sim.news(News::CannotGoOn(change.0));
+    sim.accept();
     sim.command(Command::Remove(second));
     assert!(matches!(sim.state.phase, Phase::Starting(_)));
     assert_eq!((sim.cursor(), sim.entry(0).id), (Cursor::At(0), third));
@@ -628,53 +655,277 @@ fn a_remove_does_not_touch_the_music_of_another_app() {
     assert_eq!(sim.state.phase, Phase::Detached);
 }
 
-#[test]
-fn a_jump_starts_a_new_stream() {
-    let mut sim = Sim::joined(tracks(4));
-    let third = sim.entry(2).id;
-    sim.wait_for_poll();
-    sim.poll(Playing, None, Some(5));
-    assert_eq!(names(&sim.command(Command::Jump(third))), ["Stop"]);
-    let effects = sim.accept();
-    assert_eq!(sim.opened_at(&effects), (third, Duration::ZERO));
-    sim.start_joined();
-    assert_eq!(sim.cursor(), Cursor::At(2));
+// A change inside a joined stream
 
-    for (command, index) in [(Command::Next, 3), (Command::Previous, 2)] {
-        assert_eq!(names(&sim.command(command)), ["Stop"]);
-        let effects = sim.accept();
-        assert_eq!(sim.opened_at(&effects).0, sim.entry(index).id);
-        sim.start_joined();
-        assert_eq!(sim.cursor(), Cursor::At(index));
-    }
+/// The place that the user hears soon.
+fn coming(sim: &Sim) -> Option<(usize, Duration)> {
+    let (place, _) = sim.following().coming()?;
+    let index = sim.state.queue.index_of(place.entry.id).unwrap();
+    Some((index, place.position))
 }
 
 #[test]
-fn a_seek_in_a_joined_stream_starts_a_new_one() {
-    let mut sim = Sim::joined(tracks(1));
+fn a_skip_stays_in_the_stream() {
+    let mut sim = Sim::joined(tracks(5));
+    let mut start = 5;
+    let jump = Command::Jump(sim.entry(2).id);
+    for (command, index) in [(jump, 2), (Command::Next, 3), (Command::Previous, 2)] {
+        sim.hears(Playing, start);
+        let before = sim.following().place().unwrap().entry;
+        // The amp gets no request, and the old track plays on.
+        assert_eq!(names(&sim.command(command)), [""; 0]);
+        assert_eq!(coming(&sim), Some((index, Duration::ZERO)));
+        let change = sim.ordered();
+        assert_eq!(change.1.entry, sim.entry(index));
+        start += 5;
+        assert_eq!(sim.went_on(change, start), []);
+        sim.hears(Playing, start - 1);
+        assert_eq!(sim.following().place().unwrap().entry, before);
+        assert_eq!(coming(&sim), Some((index, Duration::ZERO)));
+        // The sound arrives.
+        assert_eq!(sim.hears(Playing, start + 1), []);
+        let place = sim.following().place().unwrap();
+        assert_eq!(
+            (place.entry, place.position),
+            (sim.entry(index), seconds(1))
+        );
+        assert_eq!(coming(&sim), None);
+        assert_eq!(sim.cursor(), Cursor::At(index));
+    }
+    // The track after it follows as always.
+    assert_eq!(sim.append(300), sim.entry(3).id);
+    sim.hears(Playing, 301);
+    assert_eq!(sim.cursor(), Cursor::At(3));
+}
+
+#[test]
+fn several_presses_are_one_change() {
+    let mut sim = Sim::joined(tracks(4));
+    for _ in 0..3 {
+        sim.command(Command::Next);
+        sim.now += KEY_PAUSE / 2;
+        assert_eq!(names(&sim.send(Input::Tick)), [""; 0]);
+    }
+    let (number, place) = sim.ordered();
+    assert_eq!(place.entry, sim.entry(3));
+
+    // One more press, while the feeder opens the track.
+    sim.command(Command::Previous);
+    let newer = sim.ordered();
+    assert_eq!(newer.1.entry, sim.entry(2));
+    // The old answers have no effect on the newer wish.
+    sim.news(News::CannotGoOn(number));
+    sim.went_on((number, place), 9);
+    assert_eq!(coming(&sim), Some((2, Duration::ZERO)));
+    sim.hears(Playing, 10);
+    assert_eq!(sim.following().place().unwrap().entry, sim.entry(3));
+    assert_eq!(sim.cursor(), Cursor::At(2));
+    sim.went_on(newer, 11);
+    sim.hears(Playing, 11);
+    assert_eq!((coming(&sim), sim.cursor()), (None, Cursor::At(2)));
+    assert_eq!(sim.following().place().unwrap().entry, sim.entry(2));
+}
+
+#[test]
+fn a_seek_stays_in_the_stream() {
+    let mut sim = Sim::joined(tracks(2));
     sim.hears(Playing, 60);
     let ten = seconds(10);
-    // Several presses are one seek.
-    assert_eq!(names(&sim.command(Command::SeekForward(ten))), ["Stop"]);
-    assert_eq!(sim.command(Command::SeekForward(ten)), []);
-    assert_eq!(sim.accept(), []);
-    assert_eq!(sim.command(Command::SeekBack(seconds(5))), []);
-    sim.now += SEEK_PAUSE;
-    let effects = sim.send(Input::Tick);
-    assert_eq!(sim.opened_at(&effects), (sim.entry(0).id, seconds(75)));
+    // Each press counts from the target of the one before it.
+    sim.command(Command::SeekForward(ten));
+    sim.command(Command::SeekForward(ten));
+    sim.command(Command::SeekBack(seconds(5)));
+    let change = sim.ordered();
+    assert_eq!(
+        (change.1.entry.id, change.1.position),
+        (sim.entry(0).id, seconds(75))
+    );
+    // The sound is not there yet, and the next press counts from 1:15 too.
+    sim.went_on(change, 66);
+    sim.hears(Playing, 63);
+    assert_eq!(sim.following().place().unwrap().position, seconds(63));
+    sim.command(Command::SeekForward(ten));
+    let change = sim.ordered();
+    assert_eq!(change.1.position, seconds(85));
+    sim.went_on(change, 67);
+    sim.hears(Playing, 69);
+    assert_eq!(sim.following().place().unwrap().position, seconds(87));
+    assert_eq!(sim.cursor(), Cursor::At(0));
 }
 
 #[test]
 fn a_seek_stays_inside_the_track() {
     let mut sim = Sim::joined(tracks(2));
     sim.command(Command::SeekTo(seconds(900)));
-    let place = |sim: &Sim| match &sim.state.phase {
-        Phase::Starting(starting) => starting.stream.first_place().unwrap(),
-        other => panic!("{other:?}"),
-    };
-    assert_eq!(place(&sim).position, seconds(199));
+    assert_eq!(coming(&sim), Some((0, seconds(199))));
     sim.command(Command::SeekBack(seconds(900)));
-    assert_eq!(place(&sim).position, Duration::ZERO);
+    assert_eq!(coming(&sim), Some((0, Duration::ZERO)));
+    assert_eq!(sim.cursor(), Cursor::At(0));
+}
+
+/// A skip that needs a new stream.
+fn skips_with_a_new_stream(mut sim: Sim) {
+    assert_eq!(names(&sim.command(Command::Next)), ["Stop"]);
+    let effects = sim.accept();
+    assert_eq!(sim.opened_at(&effects), (sim.entry(1).id, Duration::ZERO));
+    sim.start_joined();
+    assert_eq!(sim.cursor(), Cursor::At(1));
+}
+
+#[test]
+fn a_stream_that_was_sent_to_its_end_cannot_change() {
+    let mut sim = Sim::joined(vec![flac("a"), mp3("b"), flac("c")]);
+    assert_eq!(sim.sent(200), None);
+    let third = sim.entry(2).id;
+    assert_eq!(names(&sim.command(Command::Jump(third))), ["Stop"]);
+    let effects = sim.accept();
+    assert_eq!(sim.opened_at(&effects).0, third);
+}
+
+#[test]
+fn an_amp_without_a_position_gets_a_new_stream() {
+    let mut sim = Sim::new(tracks(2));
+    sim.command(Command::Play);
+    sim.start_joined_at(None);
+    skips_with_a_new_stream(sim);
+}
+
+#[test]
+fn an_amp_that_ran_dry_gets_a_new_stream() {
+    // It has up to 15 s of audio, and a new stream is faster.
+    let mut sim = Sim::joined(tracks(2));
+    sim.hears(Transitioning, 5);
+    sim.hears(Playing, 5);
+    skips_with_a_new_stream(sim);
+}
+
+#[test]
+fn another_file_type_gets_a_new_start() {
+    let mut sim = Sim::joined(vec![flac("a"), mp3("b")]);
+    assert_eq!(names(&sim.command(Command::Next)), ["Stop"]);
+    assert_eq!(names(&sim.accept()), ["SetUri"]);
+}
+
+#[test]
+fn a_change_that_the_feeder_refuses_gets_a_new_stream() {
+    let mut sim = Sim::joined(tracks(2));
+    sim.command(Command::SeekTo(seconds(50)));
+    let (number, place) = sim.ordered();
+    assert_eq!(names(&sim.news(News::CannotGoOn(number))), ["Stop"]);
+    let effects = sim.accept();
+    assert_eq!(sim.opened_at(&effects), (place.entry.id, place.position));
+    assert_eq!(sim.state.error, None);
+}
+
+#[test]
+fn a_stream_that_ends_before_the_change_gets_a_new_one() {
+    let entry = |sim: &Sim| sim.entry(0);
+    let end = seconds(9);
+    let does_not_fit = |sim: &Sim| News::DoesNotFit {
+        entry: entry(sim).id,
+        reason: Unfit::OtherFormat,
+        end,
+    };
+    let failed = |sim: &Sim| News::TrackFailed {
+        entry: entry(sim),
+        error: FlacTrackError::Flac(FlacError::Truncated),
+        end,
+    };
+    let cases: [&dyn Fn(&Sim) -> News; 2] = [&does_not_fit, &failed];
+    for news in cases {
+        let mut sim = Sim::joined(tracks(3));
+        sim.command(Command::Next);
+        sim.ordered();
+        let news = news(&sim);
+        assert_eq!(names(&sim.news(news)), ["Stop"]);
+        let effects = sim.accept();
+        assert_eq!(sim.opened_at(&effects).0, sim.entry(1).id);
+        // The user did not want the track that failed.
+        assert_eq!(sim.state.error, None);
+    }
+}
+
+#[test]
+fn the_next_track_does_not_follow_while_a_change_is_on_its_way() {
+    let mut sim = Sim::joined(tracks(4));
+    sim.command(Command::Jump(sim.entry(3).id));
+    // The feeder sent all of the first track before it got the order.
+    assert_eq!(sim.news(News::TrackSent(seconds(200))), []);
+    let change = sim.ordered();
+    // Then the end of the new one is the end of the queue.
+    sim.went_on(change, 200);
+    assert_eq!(sim.sent(400), None);
+    assert_eq!(sim.following().stream.end, Some(seconds(400)));
+}
+
+#[test]
+fn an_old_track_does_not_move_the_cursor_during_a_change() {
+    let mut sim = Sim::joined(tracks(4));
+    sim.append(200);
+    sim.hears(Playing, 199);
+    sim.command(Command::Jump(sim.entry(3).id));
+    let change = sim.ordered();
+    // The second track begins before the change is ready.
+    assert_eq!(sim.hears(Playing, 201), []);
+    assert_eq!(sim.cursor(), Cursor::At(3));
+    sim.went_on(change, 206);
+    sim.hears(Playing, 207);
+    assert_eq!((coming(&sim), sim.cursor()), (None, Cursor::At(3)));
+}
+
+#[test]
+fn a_pause_during_a_change_goes_on_at_the_new_place() {
+    let mut sim = Sim::joined(tracks(2));
+    sim.command(Command::Next);
+    let change = sim.ordered();
+    sim.went_on(change, 6);
+    sim.hears(Playing, 3);
+    assert_eq!(names(&sim.command(Command::Pause)), ["Stop"]);
+    assert_eq!(sim.accept(), [Effect::CloseStream]);
+    let effects = sim.command(Command::Play);
+    assert_eq!(sim.opened_at(&effects), (sim.entry(1).id, Duration::ZERO));
+}
+
+#[test]
+fn a_stop_or_a_quit_during_a_change_ends_it() {
+    for input in [Input::Command(Command::Stop), Input::Shutdown] {
+        let mut sim = Sim::joined(tracks(2));
+        sim.command(Command::Next);
+        assert_eq!(names(&sim.send(input)), ["Stop"]);
+        sim.now += KEY_PAUSE;
+        assert_eq!(sim.send(Input::Tick), []);
+        assert_eq!(sim.accept().first(), Some(&Effect::CloseStream));
+    }
+}
+
+#[test]
+fn a_change_needs_no_answer_from_the_amp() {
+    let mut sim = Sim::joined(tracks(2));
+    sim.command(Command::Next);
+    sim.wait_for_poll();
+    sim.reply(NO_REPLY);
+    assert!(sim.state.is_offline());
+    // The key press came before that, and the audio still flows.
+    assert!(coming(&sim).is_some());
+    // A new one has no effect.
+    sim.command(Command::Previous);
+    assert_eq!(sim.state.error, Some(PlayerError::Offline));
+    assert_eq!(coming(&sim), Some((1, Duration::ZERO)));
+}
+
+#[test]
+fn a_removed_target_gives_way_to_the_next_track() {
+    let mut sim = Sim::joined(tracks(3));
+    sim.command(Command::Next);
+    let change = sim.ordered();
+    sim.went_on(change, 6);
+    sim.command(Command::Remove(sim.entry(1).id));
+    let change = sim.ordered();
+    assert_eq!(change.1.entry, sim.entry(1));
+    // The track that still plays can go too, and nothing else happens.
+    sim.command(Command::Remove(sim.entry(0).id));
+    sim.went_on(change, 7);
+    assert_eq!(sim.hears(Playing, 8), []);
     assert_eq!(sim.cursor(), Cursor::At(0));
 }
 
@@ -1154,20 +1405,21 @@ fn next_after_the_last_track_stops() {
 
 #[test]
 fn an_old_result_frees_the_way() {
-    let mut sim = Sim::joined(tracks(2));
+    let mut sim = Sim::joined(vec![flac("a"), mp3("b")]);
     sim.wait_for_poll();
     assert_eq!(sim.command(Command::Next), []);
     // The poll belongs to the stream before this one.
     assert_eq!(names(&sim.poll(Stopped, None, Some(0))), ["Stop"]);
-    let effects = sim.accept();
-    assert_eq!(sim.opened_at(&effects).0, sim.entry(1).id);
+    assert_eq!(names(&sim.accept()), ["SetUri"]);
 }
 
 #[test]
 fn news_of_an_old_stream_has_no_effect() {
     let mut sim = Sim::joined(tracks(2));
     let old = sim.state.generation;
-    sim.command(Command::Next);
+    sim.command(Command::Stop);
+    sim.accept();
+    sim.command(Command::Play);
     assert_eq!(
         sim.send(Input::Stream(old, News::TrackSent(seconds(9)))),
         []
@@ -1613,9 +1865,17 @@ fn a_port_that_does_not_open_is_reported() {
 #[test]
 fn replace_plays_the_new_tracks() {
     let mut sim = Sim::joined(tracks(3));
-    assert_eq!(names(&sim.command(Command::Replace(tracks(2)))), ["Stop"]);
+    assert_eq!(sim.command(Command::Replace(tracks(2))), []);
     assert_eq!(sim.state.queue.entries().len(), 2);
-    let effects = sim.accept();
+    let change = sim.ordered();
+    assert_eq!(change.1.entry, sim.entry(0));
+    sim.went_on(change, 6);
+    sim.hears(Playing, 7);
+    assert_eq!(sim.cursor(), Cursor::At(0));
+    // Without a stream that runs, it starts one.
+    sim.command(Command::Stop);
+    sim.accept();
+    let effects = sim.command(Command::Replace(tracks(1)));
     assert_eq!(sim.opened_at(&effects).0, sim.entry(0).id);
 }
 

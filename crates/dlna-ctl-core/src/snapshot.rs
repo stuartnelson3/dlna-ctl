@@ -19,6 +19,9 @@ pub struct Snapshot {
     /// The place of the current track in the queue. The track can play also
     /// when it is no longer there.
     pub queue_index: Option<usize>,
+    /// Where the music goes on in some seconds, after a skip or a seek. Until
+    /// then, `current` plays on.
+    pub coming: Option<Place>,
     pub next: NextTrack,
     pub volume: Option<u16>,
     /// The loudest that the amp can be.
@@ -95,12 +98,32 @@ pub(crate) fn snapshot(state: &PlayerState, start: Instant, adding: usize) -> Sn
         is_offline: state.is_offline(),
         current: current_track(state, start),
         queue: Arc::clone(state.queue.entries()),
-        queue_index: state.queue.current(),
+        queue_index: queue_index(state),
+        coming: coming(state).map(|(place, _)| place.clone()),
         next: next_track(state),
         volume: state.volume,
         amp_max_volume: state.amp_max_volume,
         error: state.error.clone(),
         adding,
+    }
+}
+
+fn coming(state: &PlayerState) -> Option<(&Place, bool)> {
+    match &state.phase {
+        Phase::Following(following) => following.coming(),
+        _ => None,
+    }
+}
+
+fn queue_index(state: &PlayerState) -> Option<usize> {
+    let heard = match &state.phase {
+        // The cursor of the queue is already at the track that comes.
+        Phase::Following(following) if following.coming().is_some() => following.place(),
+        _ => None,
+    };
+    match heard {
+        Some(place) => state.queue.index_of(place.entry.id),
+        None => state.queue.current(),
     }
 }
 
@@ -171,8 +194,18 @@ fn next_track(state: &PlayerState) -> NextTrack {
         }
         Phase::Following(following) => {
             let stream = &following.stream;
-            let sent = sent_reason(stream, following.segment(), next);
-            (following.place().or(stream.first_place()), sent)
+            match following.coming() {
+                // The feeder did not decide anything about it yet.
+                Some((place, false)) => (Some(place.clone()), None),
+                Some((place, true)) => {
+                    let sent = sent_reason(stream, following.segment(), next);
+                    (Some(place.clone()), sent)
+                }
+                None => {
+                    let sent = sent_reason(stream, following.segment(), next);
+                    (following.place().or(stream.first_place()), sent)
+                }
+            }
         }
         Phase::Paused(place) | Phase::Stopping(Halt::Paused(place)) => (Some(place.clone()), None),
         _ => (None, None),
@@ -281,6 +314,31 @@ mod tests {
         assert_eq!(position.estimate(position.at + seconds(2)), seconds(32));
         // A clock that is behind does no harm.
         assert_eq!(position.estimate(start), seconds(30));
+    }
+
+    #[test]
+    fn a_skip_shows_what_plays_and_what_comes() {
+        let mut sim = Sim::joined(vec![flac("a"), flac("b"), flac("c"), mp3("d")]);
+        sim.append(200);
+        sim.hears(Playing, 30);
+        sim.command(Command::Jump(sim.entry(2).id));
+        let change = sim.ordered();
+        for is_sent in [false, true] {
+            if is_sent {
+                sim.went_on(change.clone(), 35);
+            }
+            let now = of(&sim);
+            assert_eq!(now.playback, Playback::Playing);
+            assert_eq!(now.queue_index, Some(0));
+            assert_eq!(now.current.unwrap().entry, sim.entry(0));
+            assert_eq!(now.coming.unwrap().entry, sim.entry(2));
+            // This is about the track after the one that comes.
+            assert_eq!(now.next, NextTrack::Gap(GapReason::NotFlac));
+        }
+        sim.hears(Playing, 36);
+        let now = of(&sim);
+        assert_eq!((now.coming, now.queue_index), (None, Some(2)));
+        assert_eq!(now.current.unwrap().entry, sim.entry(2));
     }
 
     #[test]

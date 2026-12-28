@@ -9,7 +9,9 @@ use dlna_ctl_core::protocol::{
     BrowseError, DescriptionError, FlacError, FlacTrackError, HttpError, NotUsable, OpenError,
     PinnedError, SoapError, SourceFormat, TrackError, Unplayable, UrlError,
 };
+use dlna_ctl_core::queue::EntryId;
 use dlna_ctl_core::snapshot::{GapReason, NextTrack};
+use dlna_ctl_core::stream::Place;
 
 /// `4:05`, or `1:04:05` from an hour on.
 pub fn time(time: Duration) -> String {
@@ -56,6 +58,15 @@ pub fn next(next: NextTrack) -> Option<&'static str> {
         NextTrack::Gap(GapReason::OtherFormat) => Some("next: gap, other format"),
         NextTrack::Gap(GapReason::NotFlac) => Some("next: gap, not FLAC"),
         NextTrack::Gap(GapReason::ChangedTooLate) => Some("next: gap, changed too late"),
+    }
+}
+
+/// Where the music goes on soon. `current` is the track that plays until then.
+pub fn coming(place: &Place, current: Option<EntryId>) -> String {
+    if current == Some(place.entry.id) && !place.position.is_zero() {
+        format!("Soon: {}", time(place.position))
+    } else {
+        format!("Soon: {}", place.entry.track.item.title)
     }
 }
 

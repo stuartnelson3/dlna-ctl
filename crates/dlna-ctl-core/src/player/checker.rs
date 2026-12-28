@@ -51,6 +51,8 @@ struct Checker {
     knows_volume: bool,
     is_port_open: bool,
     has_stream: bool,
+    /// The number of the last change inside a stream.
+    change: u64,
     stops_after_shutdown: usize,
     is_shutdown: bool,
     is_finished: bool,
@@ -70,6 +72,7 @@ impl Checker {
             knows_volume: false,
             is_port_open: false,
             has_stream: false,
+            change: 0,
             stops_after_shutdown: 0,
             is_shutdown: false,
             is_finished: false,
@@ -148,7 +151,11 @@ impl Checker {
         let entries = self.state.queue.entries();
         let entry = entries.get(usize::from(kind / 16)).cloned();
         let end = seconds(value.into());
-        let news = match (kind % 8, entry) {
+        // Sometimes it answers an old change.
+        let number = self
+            .change
+            .saturating_sub(u64::from(value.is_multiple_of(3)));
+        let news = match (kind % 10, entry) {
             (0, _) => News::Ready(url(&format!("{}.flac", self.state.generation))),
             (1 | 2, _) => News::Opened,
             (3 | 4, Some(entry)) => News::TrackStarted(Segment {
@@ -166,6 +173,15 @@ impl Checker {
                 error: FlacTrackError::Flac(FlacError::Truncated),
                 end,
             },
+            (7, Some(entry)) => News::WentOn {
+                number,
+                segment: Segment {
+                    entry,
+                    start: end,
+                    offset: Duration::ZERO,
+                },
+            },
+            (8, _) => News::CannotGoOn(number),
             _ => News::TrackSent(end),
         };
         // Sometimes it comes from an old stream.
@@ -225,7 +241,22 @@ impl Checker {
                     self.is_port_open = false;
                     self.has_stream = false;
                 }
-                Effect::Append(_) => {}
+                Effect::Append(_) => {
+                    // The feeder must not send a track that nobody wants.
+                    let is_wanted = match &self.state.phase {
+                        Phase::Following(following) => {
+                            following.coming().is_none_or(|(_, is_sent)| is_sent)
+                        }
+                        _ => true,
+                    };
+                    assert!(is_wanted);
+                }
+                Effect::GoOn { number, .. } => {
+                    assert!(self.has_stream && !self.is_port_open);
+                    assert!(matches!(self.state.phase, Phase::Following(_)));
+                    assert!(number > self.change);
+                    self.change = number;
+                }
                 Effect::Finished(_) => self.is_finished = true,
             }
         }

@@ -17,7 +17,7 @@ This needs a listening port, because the amp gets its audio over HTTP. `docs/THR
 | For | FLAC | Everything else |
 | The amp gets the audio from | `dlna-ctl` | The media server |
 | At the end | The next track follows without a gap, if its format matches | The amp stops. The next track starts after a gap |
-| Seek | A new stream that starts at the new position | The amp's own `Seek` |
+| Skip and seek | The stream goes on at the new place, without silence | The amp's own `Seek`. A skip needs a new start |
 
 A single FLAC track is also a joined stream, because a second track can follow later.
 
@@ -81,9 +81,30 @@ The SA2 takes audio as fast as it can: 53 seconds of it in 7 seconds. All of tha
 - **The estimate controls only the amount of audio.** It never moves the queue, and the snapshot does not show it. It also moves while the amp fills its buffer, because the SA2 then waits for new audio.
 - **The price is less protection from a bad network.** A break of some seconds now interrupts the music, and the SA2 then needs about 4 s to go on.
 
+### A change inside the stream
+
+A new stream costs 4 to 7 seconds of silence on the SA2. So a jump, next, previous or seek stays in the running stream if it can. The old track plays on until the new one arrives. That takes as long as the reserve, and some tenths of a second to open the track.
+
+1. `step` moves the cursor of the queue at once, and waits 300 ms for the next key press. The last one counts.
+2. It gives the feeder a `GoOn` order with a number. No request goes to the amp.
+3. The feeder opens the new track and reads its first frame. Meanwhile, the old track flows.
+4. If the format matches, the new track follows at the next frame. The feeder answers `WentOn` with the segment. Without a match, it answers `CannotGoOn`.
+5. The sound reaches the segment, and `place_at` finds the new track.
+
+Until then, the snapshot shows the old track as the current one, and the new one as `coming`.
+
+These cases need a new stream, as at a start:
+
+- The new track is not FLAC, or has another format.
+- The feeder cannot open the new track. The new stream then reports the reason.
+- The stream was already sent to its end.
+- More than 7 s of audio are on the amp. This happens in very quiet music, and after the amp ran dry once.
+- The amp gives no position.
+- The stream did not start to play yet.
+
 ### Pause and resume
 
-A pause of a joined stream sends `Stop` and closes the stream. The player keeps the track and the last reported position in it. A resume starts a new stream at that place, in the same way as a seek.
+A pause of a joined stream sends `Stop` and closes the stream. The player keeps the track and the last reported position in it. A resume starts a new stream at that place. A pause inside the stream is not possible, because the SA2 stops at a long silence.
 
 The SA2 drops the audio that it has when it pauses. A joined stream would then go on 14 s later in the music. See `docs/SA2.md`. A new stream also makes a long pause the same as a short one, because no connection stays open.
 
@@ -137,7 +158,7 @@ fn step(state: PlayerState, now: Duration, input: Input) -> (PlayerState, Vec<Ef
 | `Tick` | Only the time changed. The driver sends one every 250 ms |
 | `Command` | One user action |
 | `Done` | The result of one request to the amp: what it said, a UPnP fault with its code, or no usable reply. A poll gives the transport state, `TrackURI`, position and duration, each optional |
-| `Stream` | News from the feeder: the amp opened the stream, a track is sent, a track does not match, or the media server failed |
+| `Stream` | News from the feeder: the amp opened the stream, a track is sent, a track does not match, a change is in the stream or is not possible, or the media server failed |
 
 ### One request to the amp at a time
 
@@ -179,7 +200,7 @@ Each field holds one fact. No field can be worked out from the others.
 | `in_flight` | The current request |
 | `generation` | The count of streams |
 
-The current track is not a field. `place_at` finds it from `stream` and `last_position`.
+The current track is not a field. `place_at` finds it from `stream` and `last_position`. A change inside the stream belongs to the phase `Following`. The number of a change plays the same part as the generation of a stream: an old answer has no effect on a newer wish.
 
 | Phase | Meaning |
 |---|---|
@@ -278,7 +299,9 @@ Each of these is a way for a simpler design to fail. Each one needs a test.
 | The queue changes before the next track is sent | The change is free |
 | The queue changes after the next track is sent | The current track plays to its end, then a new stream starts |
 | A track is added after the last one is sent | The stream already ended, so there is a gap |
-| Jump, next, previous, or seek in a joined stream | A new stream, after some seconds of silence |
+| Jump, next, previous, or seek in a joined stream | The stream goes on there. See "A change inside the stream" for the cases that need a new one |
+| The stream ends, or a track fails, while a change is on its way | A new stream at the place that the user wants |
+| The next track of the stream begins while a change is on its way | It plays until the change arrives. The cursor does not move |
 | The amp opens the stream twice | Each request gets the stream from its start. The newest one wins |
 | The amp never opens the stream | An error that names the firewall. It also says to try again in two minutes, because the SA2 can refuse a stream after a lost connection |
 | This computer loses the network | The amp plays the reserve, often 4 to 5 seconds. Then rule 3 or 5 applies, and a resume starts a new stream |
@@ -301,7 +324,9 @@ A zero position is a real value at the start of a stream. Only a zero duration b
 - **Stop after a `Stop` that failed:** send it again, also if we show `Stopped`. The amp can still play a direct track. The same is true for a quit.
 - **Add a track while an album is on its way:** the track waits for the album, so that the order is that of the key presses. A clear also drops what is still on its way.
 - **Next on the last track:** stop. The queue is then over.
-- **A seek in a joined stream** waits 300 ms for the next press, so that a held key starts one stream and not ten.
+- **A skip or a seek in a joined stream** waits 300 ms for the next press, so that a held key is one change and not ten. If the presses are further apart, a short piece of each track can play.
+- **Remove the current track, or replace the queue:** the same as a skip. So the old track plays on for some seconds.
+- **Pause before a change arrives:** the resume starts at the new place.
 - **A seek past the end of a joined track** goes to the next track. This can happen only if the media server gives no duration.
 - **A seek in a direct track that did not start yet** does nothing, also after a pause. The amp always starts it at the beginning.
 - **Pause while `Starting`:** go to `Paused` at the place where the stream was to start.
@@ -309,7 +334,7 @@ A zero position is a real value at the start of a stream. Only a zero duration b
 - **Play while `Stopped`:** start the current track again from its beginning.
 - **While `Detached`:** play, jump, next, previous and replace take the amp back. Volume works. Stop, pause and seek do nothing, because they would act on another app's music.
 - **While offline:** changes to the queue work. Everything else is refused, with a reason in the snapshot.
-- **Several seeks before a reply:** each adds to the last target, and one new stream starts.
+- **Several seeks before the sound arrives:** each adds to the last target.
 
 ### Quit
 

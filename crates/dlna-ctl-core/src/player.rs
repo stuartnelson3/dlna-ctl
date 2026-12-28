@@ -29,8 +29,9 @@ const RETRY_AFTER: Duration = Duration::from_millis(500);
 const MAX_RETRIES: u32 = 3;
 const FIRST_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
-/// How long to wait for the next key press before a seek starts a new stream.
-const SEEK_PAUSE: Duration = Duration::from_millis(300);
+/// How long to wait for the next key press before a seek starts a new stream,
+/// and before a seek or a skip changes a stream.
+const KEY_PAUSE: Duration = Duration::from_millis(300);
 /// A seek stops this long before the end of a track.
 const SEEK_END: Duration = Duration::from_secs(1);
 const VOLUME_STEP: u16 = 2;
@@ -130,6 +131,13 @@ pub enum News {
     Opened,
     /// The audio of this track begins here.
     TrackStarted(Segment),
+    /// The stream goes on as [`Effect::GoOn`] with this number asked for.
+    WentOn {
+        number: u64,
+        segment: Segment,
+    },
+    /// This change needs a new stream.
+    CannotGoOn(u64),
     /// All of the last track is sent, up to this place in the stream. The
     /// feeder waits for [`Effect::Append`].
     TrackSent(Duration),
@@ -160,6 +168,12 @@ pub enum Effect {
     },
     /// The answer to [`News::TrackSent`]. `None` ends the stream.
     Append(Option<Entry>),
+    /// Goes on at this place in the same stream. The old track flows until the
+    /// new one is open. A newer number takes the place of an older one.
+    GoOn {
+        number: u64,
+        place: Place,
+    },
     /// The amp plays, so nobody else needs the port.
     ClosePort,
     CloseStream,
@@ -324,6 +338,33 @@ pub(crate) struct Following {
     pause_not_before: Duration,
     pause_retries: u32,
     seek_wanted: Option<Duration>,
+    /// Another place in the music that the sound did not reach yet.
+    change: Option<Change>,
+}
+
+/// A skip or a seek inside a joined stream. The old track plays on until the
+/// new one arrives, but the cursor of the queue is already at the new one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Change {
+    number: u64,
+    place: Place,
+    stage: ChangeStage,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChangeStage {
+    /// Another key press can still follow until then.
+    Waiting(Duration),
+    /// The feeder opens the track.
+    Opening,
+    /// It is in the stream, as the segment with this number.
+    Sent(usize),
+}
+
+impl Change {
+    fn is_sent(&self) -> bool {
+        matches!(self.stage, ChangeStage::Sent(_))
+    }
 }
 
 impl Following {
@@ -336,6 +377,26 @@ impl Following {
     pub(crate) fn place(&self) -> Option<Place> {
         let position = self.last.reported?.position;
         self.stream.place_at(position)
+    }
+
+    /// Where the sound will be soon, and whether that is in the stream.
+    pub(crate) fn coming(&self) -> Option<(&Place, bool)> {
+        let change = self.change.as_ref()?;
+        Some((&change.place, change.is_sent()))
+    }
+
+    /// The place that the user wants to hear.
+    fn wanted_place(&self) -> Option<Place> {
+        let coming = self.change.as_ref().map(|change| change.place.clone());
+        coming.or_else(|| self.place())
+    }
+
+    /// Whether the stream can go on at this place, as far as we know now.
+    fn can_go_on_at(&self, place: &Place) -> bool {
+        self.stream.source == Source::Joined
+            && self.stream.end.is_none()
+            && self.last.reported.is_some()
+            && place.entry.track.is_flac()
     }
 
     /// Whether this can be our own command that the amp does not show yet.
@@ -396,6 +457,8 @@ pub struct PlayerState {
     pub(crate) phase: Phase,
     /// Counts the streams.
     generation: u64,
+    /// Counts the changes inside streams.
+    changes: u64,
     link: Link,
     /// What the amp does, from its last report or from a command that it
     /// accepted since then.
@@ -447,6 +510,7 @@ impl PlayerState {
             queue: Queue::default(),
             phase: Phase::Idle,
             generation: 0,
+            changes: 0,
             link: Link::Online,
             transport: None,
             loaded: None,
@@ -677,7 +741,7 @@ impl PlayerState {
             Phase::Following(following) => {
                 // Without a position, go on at the start of the track.
                 let first = following.stream.first_place();
-                if let Some(place) = following.place().or(first) {
+                if let Some(place) = following.wanted_place().or(first) {
                     self.phase = Phase::Stopping(Halt::Paused(place));
                 }
             }
@@ -703,14 +767,36 @@ impl PlayerState {
         }
     }
 
-    /// Plays an entry of the queue from its beginning.
+    /// The user wants to hear this entry of the queue from its beginning.
     fn play_index(&mut self, index: usize) {
+        if let Some(place) = self.go_to(index) {
+            self.go_on_at(place);
+        }
+    }
+
+    /// Moves the cursor. Gives the beginning of this entry.
+    fn go_to(&mut self, index: usize) -> Option<Place> {
         self.queue.go_to(index);
-        if let Some(entry) = self.queue.get(index) {
-            self.start(Place {
-                entry: entry.clone(),
-                position: Duration::ZERO,
-            });
+        Some(Place {
+            entry: self.queue.get(index)?.clone(),
+            position: Duration::ZERO,
+        })
+    }
+
+    /// A joined stream goes on at this place if it can. Then there is no
+    /// silence. Everything else needs a new start.
+    fn go_on_at(&mut self, place: Place) {
+        match &mut self.phase {
+            // With so much audio on the amp, a new stream is faster.
+            Phase::Following(following) if following.can_go_on_at(&place) && !self.has_run_dry => {
+                self.changes += 1;
+                following.change = Some(Change {
+                    number: self.changes,
+                    place,
+                    stage: ChangeStage::Waiting(self.now + KEY_PAUSE),
+                });
+            }
+            _ => self.start(place),
         }
     }
 
@@ -740,6 +826,9 @@ impl PlayerState {
         let now = self.now;
         let place = match &self.phase {
             Phase::Starting(starting) => starting.stream.first_place(),
+            Phase::Following(following) if following.stream.source == Source::Joined => {
+                following.wanted_place()
+            }
             Phase::Following(following) => {
                 // Another press counts from the target of the one before it.
                 let on_its_way = match &self.in_flight {
@@ -772,9 +861,9 @@ impl PlayerState {
             // A direct track cannot start in the middle.
             Phase::Starting(starting) if starting.stream.source == Source::Direct => {}
             Phase::Starting(_) | Phase::Following(_) => {
-                self.start(place);
+                self.go_on_at(place);
                 if let Phase::Starting(starting) = &mut self.phase {
-                    starting.not_before = now + SEEK_PAUSE;
+                    starting.not_before = now + KEY_PAUSE;
                 }
             }
             Phase::Paused(paused) if paused.entry.track.is_flac() => *paused = place,
@@ -1124,6 +1213,7 @@ impl PlayerState {
             pause_not_before: self.now,
             pause_retries: 0,
             seek_wanted: None,
+            change: None,
         });
         self.followed(poll);
     }
@@ -1207,6 +1297,12 @@ impl PlayerState {
             return;
         };
         let segment = following.stream.segment_at(position);
+        match &following.change {
+            // The cursor is at another track, so the old ones do not move it.
+            Some(change) if !change.is_sent() => return,
+            Some(_) if segment >= following.segment => following.change = None,
+            _ => {}
+        }
         while following.segment < segment {
             following.segment += 1;
             let played = following.stream.segments().get(following.segment);
@@ -1225,15 +1321,35 @@ impl PlayerState {
     /// The current track is over, and the next one is not in the stream.
     fn next_track(&mut self) {
         match self.queue.next() {
-            Some(index) => self.play_index(index),
+            Some(index) => {
+                if let Some(place) = self.go_to(index) {
+                    self.start(place);
+                }
+            }
             None => self.end_queue(),
         }
+    }
+
+    /// The stream cannot go on at the place that the user wants.
+    fn start_change(&mut self) -> bool {
+        let Phase::Following(following) = &mut self.phase else {
+            return false;
+        };
+        let change = following.change.take_if(|change| !change.is_sent());
+        let is_wanted = change.is_some();
+        if let Some(change) = change {
+            self.start(change.place);
+        }
+        is_wanted
     }
 
     // What the feeder says
 
     fn news(&mut self, news: News, effects: &mut Vec<Effect>) {
         let is_starting = matches!(self.phase, Phase::Starting(_));
+        // The user wants to hear something else than what the feeder has.
+        let is_unwanted = matches!(&self.phase, Phase::Following(following)
+            if following.coming().is_some_and(|(_, is_sent)| !is_sent));
         let (stream, playing) = match &mut self.phase {
             Phase::Starting(starting) => (&mut starting.stream, 0),
             Phase::Following(following) => (&mut following.stream, following.segment),
@@ -1260,6 +1376,29 @@ impl PlayerState {
                 }
             }
             News::TrackStarted(segment) => stream.track_started(segment),
+            News::WentOn { number, segment } => {
+                let segment = stream.went_on(segment);
+                if let Phase::Following(following) = &mut self.phase
+                    && let Some(change) = &mut following.change
+                    && change.number == number
+                {
+                    change.stage = ChangeStage::Sent(segment);
+                    following.segment = segment;
+                }
+            }
+            News::CannotGoOn(number) => {
+                if let Phase::Following(following) = &self.phase
+                    && let Some(change) = &following.change
+                    && change.number == number
+                {
+                    self.start_change();
+                }
+            }
+            // The change follows, and not the next track.
+            News::TrackSent(_) if is_unwanted => {}
+            News::DoesNotFit { .. } | News::TrackFailed { .. } if is_unwanted => {
+                self.start_change();
+            }
             News::TrackSent(end) => {
                 let next = next_to_send(stream, playing, &self.queue);
                 if next.is_none() && is_starting && end.is_zero() {
@@ -1304,6 +1443,9 @@ impl PlayerState {
         if self.is_finished {
             return None;
         }
+        if let Some(effect) = self.next_order() {
+            return Some(effect);
+        }
         if self.in_flight.is_none()
             && let Some(effect) = self.next_change()
         {
@@ -1325,6 +1467,24 @@ impl PlayerState {
             return Some(Effect::Finished(result));
         }
         self.next_read()
+    }
+
+    /// A change inside the stream needs no request, so it waits for none.
+    fn next_order(&mut self) -> Option<Effect> {
+        let Phase::Following(following) = &mut self.phase else {
+            return None;
+        };
+        let change = following.change.as_mut()?;
+        match change.stage {
+            ChangeStage::Waiting(not_before) if self.now >= not_before => {
+                change.stage = ChangeStage::Opening;
+                Some(Effect::GoOn {
+                    number: change.number,
+                    place: change.place.clone(),
+                })
+            }
+            _ => None,
+        }
     }
 
     /// Whether the audio of the driver's stream still has a use.

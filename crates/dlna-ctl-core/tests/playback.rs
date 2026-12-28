@@ -213,7 +213,50 @@ fn a_direct_track_uses_the_commands_of_the_amp() {
 }
 
 #[test]
-fn a_skip_starts_a_new_stream() {
+fn a_skip_and_a_seek_stay_in_the_stream() {
+    let files = vec![loud("one", 1, 250), loud("two", 2, 250)];
+    let mut player = Player::playing(files, Mode::LikeSa2);
+    player.handle.send(Command::Next);
+    let now = player.wait("the change", |now| now.coming.is_some());
+    assert_eq!(Player::title(&now), "one");
+    let now = player.wait("two", |now| Player::title(now) == "two");
+    assert_eq!((now.coming.clone(), now.queue_index), (None, Some(1)));
+
+    let ten = Duration::from_secs(10);
+    player.handle.send(Command::SeekTo(ten));
+    player.wait("the new position", |now| {
+        let position = now.current.as_ref().and_then(|track| track.position);
+        now.coming.is_none() && position.is_some_and(|position| position.reported >= ten)
+    });
+    // One request for the music, and no silence.
+    assert_eq!(player.commands(), ["SetAVTransportURI", "Play"]);
+    assert!(!player.fakes.amp.lock().has_waited);
+    // Every part begins at the right frame, and no frame is missing in it.
+    let frames = player.frames();
+    let jumps = frames.windows(2).filter(|pair| pair[0] + 1 != pair[1]);
+    let starts: Vec<u16> = jumps.map(|pair| pair[1]).collect();
+    let after_ten = u16::try_from((10 * 44_100_u32).div_ceil(BLOCK)).unwrap();
+    assert_eq!(starts, [0x0200, 0x0200 + after_ten]);
+    assert_eq!(player.quit(), StopResult::Stopped);
+}
+
+#[test]
+fn a_skip_to_another_format_starts_a_new_stream() {
+    let files = vec![loud("one", 1, 250), file_at("two", 2, 100, 96_000)];
+    let mut player = Player::playing(files, Mode::LikeSa2);
+    player.handle.send(Command::Next);
+    player.wait("two", |now| {
+        Player::title(now) == "two" && now.playback == Playback::Playing
+    });
+    assert_eq!(player.frames().first(), Some(&0x0200));
+    let mut commands = player.commands();
+    commands.retain(|command| command == "Play");
+    assert_eq!(commands.len(), 2);
+    assert_eq!(player.quit(), StopResult::Stopped);
+}
+
+#[test]
+fn a_skip_in_quiet_music_starts_a_new_stream() {
     let files = vec![file("one", 1, 100), file("two", 2, 100)];
     let mut player = Player::playing(files, Mode::LikeSa2);
     player.handle.send(Command::Next);

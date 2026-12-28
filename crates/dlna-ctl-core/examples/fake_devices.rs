@@ -11,7 +11,7 @@ use std::io;
 use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 use std::process::ExitCode;
 
-use support::flac::{file, file_at, other};
+use support::flac::{file, file_at, loud, other};
 use support::{Album, Fakes, File, Mode};
 
 const USAGE: &str = "\
@@ -68,8 +68,8 @@ fn library() -> Vec<Album> {
             "The Paper Boats",
             CD,
             vec![
-                file("Slack Water", 1, 1900),
-                file("Rope and Tar", 2, 2300),
+                loud("Slack Water", 1, 1900),
+                loud("Rope and Tar", 2, 2300),
                 file("The Ferry Is Late", 3, 2700),
                 file("Lanterns", 4, 130),
                 file("Out Past the Wall", 5, 3400),

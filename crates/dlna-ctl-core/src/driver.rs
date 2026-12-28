@@ -266,6 +266,12 @@ impl Driver {
                     feeder.append(next);
                 }
             }
+            Effect::GoOn { number, place } => {
+                log::debug!("change {number} inside the stream");
+                if let Some(feeder) = &self.feeder {
+                    feeder.go_on(number, place);
+                }
+            }
             Effect::ClosePort => {
                 if let Some(feeder) = &self.feeder {
                     feeder.close_port();

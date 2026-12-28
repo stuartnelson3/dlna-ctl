@@ -74,6 +74,7 @@ pub fn snapshot(tracks: usize) -> Snapshot {
         current: None,
         queue: Arc::clone(queue.entries()),
         queue_index: None,
+        coming: None,
         next: NextTrack::Nothing,
         volume: Some(24),
         amp_max_volume: Some(100),
