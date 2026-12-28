@@ -394,6 +394,17 @@ fn tracks_arrive_in_the_order_of_the_key_presses() {
         player.handle.send(Command::Clear);
         player.wait("the clear", |now| now.queue.is_empty());
     }
+    // Each one goes to the first place, so the last key press plays first.
+    player.handle.add_container(album(), AddMode::Next);
+    player.handle.send(Command::AddNext(vec![track.clone()]));
+    let now = player.wait("all tracks", |now| now.adding == 0 && now.queue.len() == 3);
+    let titles = now
+        .queue
+        .iter()
+        .map(|entry| entry.track.item.title.as_str());
+    assert_eq!(titles.collect::<Vec<_>>(), ["one", "one", "two"]);
+    player.handle.send(Command::Clear);
+    player.wait("the clear", |now| now.queue.is_empty());
     // A clear counts also for what is still on its way.
     player.handle.add_container(album(), AddMode::Append);
     player.handle.send(Command::Clear);

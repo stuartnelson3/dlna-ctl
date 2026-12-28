@@ -50,7 +50,7 @@ enum Event {
 enum Job {
     Container(ObjectId, AddMode),
     /// The user chose these after a container that is still on its way.
-    Tracks(Vec<Track>),
+    Tracks(Command),
 }
 
 pub(crate) struct Driver {
@@ -161,8 +161,10 @@ impl Driver {
 
     fn message(&mut self, message: Message) {
         match message {
-            Message::Command(Command::Add(tracks)) if self.adding > 0 => {
-                self.enqueue(Job::Tracks(tracks));
+            Message::Command(command @ (Command::Add(_) | Command::AddNext(_)))
+                if self.adding > 0 =>
+            {
+                self.enqueue(Job::Tracks(command));
             }
             Message::Command(command) => {
                 if matches!(command, Command::Clear | Command::Replace(_)) {
@@ -294,7 +296,7 @@ async fn run_line(
     while let Some((line, job)) = jobs.recv().await {
         let inputs = match job {
             Job::Container(container, mode) => add_listing(mode, library.all(&container).await),
-            Job::Tracks(tracks) => vec![Input::Command(Command::Add(tracks))],
+            Job::Tracks(command) => vec![Input::Command(command)],
         };
         if events.send(Event::Arrived(line, inputs)).is_err() {
             return;
@@ -323,6 +325,7 @@ fn add_listing(mode: AddMode, listing: Result<Listing, LibraryError>) -> Vec<Inp
     }
     let command = match mode {
         AddMode::Append => Command::Add(tracks),
+        AddMode::Next => Command::AddNext(tracks),
         AddMode::Replace => Command::Replace(tracks),
     };
     let mut inputs = vec![Input::Command(command)];
@@ -337,6 +340,7 @@ fn add_listing(mode: AddMode, listing: Result<Listing, LibraryError>) -> Vec<Inp
 fn describe(input: &Input) -> String {
     match input {
         Input::Command(Command::Add(tracks)) => format!("add {} tracks", tracks.len()),
+        Input::Command(Command::AddNext(tracks)) => format!("add {} as next", tracks.len()),
         Input::Command(Command::Replace(tracks)) => format!("replace with {}", tracks.len()),
         input => format!("{input:?}"),
     }

@@ -332,6 +332,7 @@ impl App {
                 None
             }
             KeyCode::Char('a') => self.add(AddMode::Append),
+            KeyCode::Char('i') => self.add(AddMode::Next),
             KeyCode::Char('A') => self.add(AddMode::Replace),
             KeyCode::Char('d' | 'D') => {
                 self.note = Some("Press [tab] first, to go to the queue.");
@@ -347,6 +348,7 @@ impl App {
             Object::Item(item) => match track(item) {
                 Ok(track) => Some(Action::Send(match mode {
                     AddMode::Append => Command::Add(vec![track]),
+                    AddMode::Next => Command::AddNext(vec![track]),
                     AddMode::Replace => Command::Replace(vec![track]),
                 })),
                 Err(reason) => {
@@ -358,7 +360,7 @@ impl App {
     }
 
     fn queue_key(&mut self, code: KeyCode, now: &Snapshot) -> Option<Command> {
-        if code == KeyCode::Char('/') {
+        if matches!(code, KeyCode::Char('/' | 'i')) {
             self.note = Some("Press [tab] first, to go to the library.");
             return None;
         }
@@ -626,6 +628,11 @@ mod tests {
             action,
             Some(Action::AddContainer(id.clone(), AddMode::Append))
         );
+        let action = press(&mut app(), "i");
+        assert_eq!(
+            action,
+            Some(Action::AddContainer(id.clone(), AddMode::Next))
+        );
         let action = press(&mut app(), "A");
         assert_eq!(action, Some(Action::AddContainer(id, AddMode::Replace)));
 
@@ -633,6 +640,7 @@ mod tests {
         for (keys, command) in [
             ("jja", Command::Add(vec![track.clone()])),
             ("jj\n", Command::Add(vec![track.clone()])),
+            ("jji", Command::AddNext(vec![track.clone()])),
             ("jjA", Command::Replace(vec![track])),
         ] {
             assert_eq!(press(&mut app(), keys), Some(Action::Send(command)));
@@ -847,6 +855,9 @@ mod tests {
         let mut app = app();
         assert_eq!(press(&mut app, "D"), None);
         assert!(app.note.is_some());
+        assert_eq!(press_with(&mut app, "\ti", &now), None);
+        assert!(app.note.is_some());
+        press(&mut app, "\t");
         // An empty queue has nothing to do.
         assert_eq!(press_with(&mut app, "\td\n", &snapshot(0)), None);
     }

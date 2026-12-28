@@ -69,6 +69,8 @@ pub enum Command {
     VolumeTowards(u16),
     /// Adds to the end of the queue. This does not start the music.
     Add(Vec<Track>),
+    /// Adds directly after the current track. This does not start the music.
+    AddNext(Vec<Track>),
     /// Puts these in the place of the queue, and plays them.
     Replace(Vec<Track>),
     /// The sound goes on if it is the current track.
@@ -571,7 +573,14 @@ impl PlayerState {
         self.error = None;
         // Most changes to the queue need no amp.
         match command {
-            Command::Add(tracks) => return self.add(tracks),
+            Command::Add(tracks) => {
+                let fits = self.queue.add(tracks);
+                return self.check_room(fits);
+            }
+            Command::AddNext(tracks) => {
+                let fits = self.queue.add_next(tracks);
+                return self.check_room(fits);
+            }
             Command::Remove(id) if !self.is_current(id) => return self.queue.remove(id),
             Command::Remove(id) if !self.has_music() => return self.remove_current(id),
             Command::Clear if !self.has_music() => {
@@ -615,7 +624,8 @@ impl PlayerState {
             }
             Command::Replace(tracks) if !tracks.is_empty() => {
                 self.queue.clear();
-                self.add(tracks);
+                let fits = self.queue.add(tracks);
+                self.check_room(fits);
                 self.play_index(0);
             }
             Command::Replace(_) => {}
@@ -625,7 +635,7 @@ impl PlayerState {
                 self.end_queue();
             }
             // Done above.
-            Command::Add(_) => {}
+            Command::Add(_) | Command::AddNext(_) => {}
         }
     }
 
@@ -677,8 +687,8 @@ impl PlayerState {
         }
     }
 
-    fn add(&mut self, tracks: Vec<Track>) {
-        if !self.queue.add(tracks) {
+    fn check_room(&mut self, fits: bool) {
+        if !fits {
             self.error = Some(PlayerError::QueueFull);
         }
     }

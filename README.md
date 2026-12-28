@@ -30,7 +30,8 @@ It is tried with one amplifier, an Argon Audio SA2.
 - Find media servers and renderers with SSDP, or use fixed addresses from
   a config file.
 - Browse the library, one page at a time, and filter a list as you type.
-- Keep a queue: add a track or a whole container, remove, clear, jump.
+- Keep a queue: add a track or a whole container at the end or as the
+  next one, remove, clear, jump.
 - Play, pause, stop, next, previous, seek and volume.
 - Play FLAC tracks without gaps, if they have the same sample rate, bit
   depth and number of channels. Tracks of one album usually do.
@@ -107,6 +108,7 @@ port = 8202          # the port for the amplifier, to allow in a firewall
 | `l`, right | Open a container |
 | `h`, left, `[backspace]` | Go up one level |
 | `a` | Add the track, or all tracks of the container |
+| `i` | Add directly after the current track, to play next. The last one that you add plays first |
 | `A` | Replace the queue, and play |
 | `r` | Read the list again |
 | `/` | Filter the list by title and artist. `[enter]` keeps the filter, `[esc]` clears it |

@@ -339,6 +339,71 @@ fn an_added_track_does_not_start_the_music() {
 }
 
 #[test]
+fn a_track_that_plays_next_follows_in_the_stream() {
+    let mut sim = Sim::joined(tracks(3));
+    sim.hears(Playing, 60);
+    assert_eq!(sim.command(Command::AddNext(vec![flac("new")])), []);
+    assert_eq!(sim.cursor(), Cursor::At(0));
+    let new = sim.entry(1);
+    assert_eq!(new.track.item.title.as_str(), "new");
+    assert_eq!(sim.append(200), new.id);
+    assert_eq!(sim.hears(Playing, 201), []);
+    assert_eq!(sim.cursor(), Cursor::At(1));
+}
+
+#[test]
+fn a_track_that_comes_too_late_to_play_next_needs_a_new_stream() {
+    let mut sim = Sim::joined(tracks(2));
+    sim.append(200);
+    assert_eq!(sim.command(Command::AddNext(vec![flac("new")])), []);
+    assert_eq!(names(&sim.hears(Playing, 200)), ["Stop"]);
+    let effects = sim.accept();
+    assert_eq!(sim.opened_at(&effects).0, sim.entry(1).id);
+    assert_eq!(sim.entry(1).track.item.title.as_str(), "new");
+}
+
+#[test]
+fn a_track_can_play_next_in_every_state() {
+    let new = || Command::AddNext(vec![flac("new")]);
+    let title = |sim: &Sim, index| sim.entry(index).track.item.title.to_string();
+    // Nothing plays, and nothing starts.
+    let mut sim = Sim::new(tracks(2));
+    assert_eq!(sim.command(new()), []);
+    assert_eq!(
+        (sim.state.phase.clone(), title(&sim, 0)),
+        (Phase::Idle, "new".into())
+    );
+
+    // It goes after the track that a skip goes to.
+    let mut sim = Sim::joined(tracks(3));
+    sim.command(Command::Next);
+    assert_eq!(sim.command(new()), []);
+    assert_eq!(title(&sim, 2), "new");
+    let change = sim.ordered();
+    assert_eq!(change.1.entry, sim.entry(1));
+
+    // On pause.
+    let mut sim = Sim::joined(tracks(2));
+    sim.hears(Playing, 60);
+    sim.command(Command::Pause);
+    sim.accept();
+    assert_eq!(sim.command(new()), []);
+    let effects = sim.command(Command::Play);
+    assert_eq!(sim.opened_at(&effects), (sim.entry(0).id, seconds(60)));
+    assert_eq!(title(&sim, 1), "new");
+
+    // The amp does not need to answer.
+    let mut sim = Sim::joined(tracks(2));
+    sim.wait_for_poll();
+    sim.reply(NO_REPLY);
+    assert_eq!(sim.command(new()), []);
+    assert_eq!(
+        (sim.state.error.clone(), title(&sim, 1)),
+        (None, "new".into())
+    );
+}
+
+#[test]
 fn the_state_before_our_music_does_not_count() {
     // The amp still reports the old music just after `Play`.
     let mut sim = Sim::new(tracks(1));

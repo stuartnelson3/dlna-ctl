@@ -227,6 +227,7 @@ A segment shares its track with the queue, so the queue can change without an ef
 
 - **Remove the playing track:** the next one starts, with a new stream. If there is none, the music stops.
 - **Remove the track that is on pause:** the next one becomes the current one, and nothing plays before the user says so.
+- **Play next:** the new tracks go directly after the current track, so the last key press plays first. During a skip, the current track is the one that comes.
 - **Clear the queue:** the music stops.
 - **When the amp does not answer**, the player refuses to remove the playing track or to clear the queue while music plays. Otherwise the list and the sound would not agree. It removes the other tracks as usual.
 - **When another app has the amp**, the queue changes, and the player sends nothing.

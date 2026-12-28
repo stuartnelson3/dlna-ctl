@@ -20,7 +20,7 @@ use crate::text;
 /// The width of `1:02:05`.
 const TIME_WIDTH: u16 = 7;
 
-const HELP: [(&str, &str); 20] = [
+const HELP: [(&str, &str); 21] = [
     ("j k, arrows", "Move. Home and End too"),
     (
         "[ctrl]+d [ctrl]+u",
@@ -33,6 +33,7 @@ const HELP: [(&str, &str); 20] = [
     ("l, right", "Open a container"),
     ("h, left", "Go up one level. [backspace] too"),
     ("a", "Add the track, or all tracks of the container"),
+    ("i", "The same, but directly after the current track"),
     ("A", "Replace the queue, and play"),
     ("r", "Read this list again"),
     ("/", "Filter this list. [enter] keeps it, [esc] clears it"),
@@ -356,18 +357,28 @@ fn key_line(app: &App, now: &Snapshot, width: u16) -> Line<'static> {
     let has_filter = !app.level.filter.is_empty();
     let (own, other_side): (&[_], _) = match app.focus {
         Pane::Library if has_filter => (
-            &[("esc", "show all"), ("a", "add"), ("A", "play now")],
+            &[
+                ("esc", "show all"),
+                ("a", "add"),
+                ("i", "play next"),
+                ("A", "play now"),
+            ],
             "queue",
         ),
-        Pane::Library => (&[("a", "add"), ("A", "play now")], "queue"),
+        Pane::Library => (
+            &[("a", "add"), ("i", "play next"), ("A", "play now")],
+            "queue",
+        ),
         Pane::Queue if now.queue.is_empty() => (&[], "library"),
         Pane::Queue => (&[("d", "remove"), ("D", "clear")], "library"),
     };
     let mut keys = own.to_vec();
-    keys.extend([("tab", other_side), ("space", space)]);
+    keys.push(("tab", other_side));
     if app.focus == Pane::Library {
         keys.push(("/", "find"));
     }
+    // The first one to go, because many players have this key.
+    keys.push(("space", space));
     let mut last = [("?", "help"), ("q", "quit")];
     if app.is_typing {
         // All other keys go into the filter.
@@ -486,7 +497,7 @@ mod tests {
             "Playing track 2 - The Artist - The Album                                        ",
             "1:02 ━━━━━━━━━━━━━━━━━━─────────────────────────────────────────  3:20  volume 24",
             "source: FLAC 24-bit / 192 kHz, 5204 kbps                            next: no gap",
-            "[a] add  [A] play now  [tab] queue  [space] pause  [/] find  [?] help  [q] quit ",
+            "[a] add  [i] play next  [A] play now  [tab] queue  [/] find  [?] help  [q] quit ",
         ];
         assert_eq!(rows[20], status[0]);
         assert!(rows[21].starts_with("1:02 ━") && rows[21].ends_with(" 3:20  volume 24"));
@@ -549,10 +560,13 @@ mod tests {
         let now = playing(Instant::now());
         for (width, expected) in [
             (
-                69,
-                "[a] add  [A] play now  [tab] queue  [space] pause  [?] help  [q] quit",
+                94,
+                "[a] add  [i] play next  [A] play now  [tab] queue  [/] find  [space] pause  [?] help  [q] quit",
             ),
-            (68, "[a] add  [A] play now  [tab] queue  [?] help  [q] quit"),
+            (
+                78,
+                "[a] add  [i] play next  [A] play now  [tab] queue  [?] help  [q] quit",
+            ),
             (30, "[a] add  [?] help  [q] quit"),
             (20, "[?] help  [q] quit"),
         ] {

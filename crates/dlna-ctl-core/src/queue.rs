@@ -141,16 +141,32 @@ impl Queue {
 
     /// Adds to the end. False if the queue had no room for all of them.
     pub fn add(&mut self, tracks: Vec<Track>) -> bool {
+        self.insert(self.entries.len(), tracks)
+    }
+
+    /// Adds directly after the current track. False if the queue had no room
+    /// for all of them.
+    pub fn add_next(&mut self, tracks: Vec<Track>) -> bool {
+        let index = match self.cursor {
+            Cursor::At(index) => index + 1,
+            Cursor::Before(index) => index,
+        };
+        self.insert(index, tracks)
+    }
+
+    /// `index` must be after the current track, so that the cursor stays right.
+    fn insert(&mut self, index: usize, tracks: Vec<Track>) -> bool {
         let room = MAX_ENTRIES.saturating_sub(self.entries.len());
         let fits = tracks.len() <= room;
-        let entries = Arc::make_mut(&mut self.entries);
-        for track in tracks.into_iter().take(room) {
-            entries.push(Entry {
-                id: EntryId(self.next_id),
-                track: Arc::new(track),
-            });
+        let entries = tracks.into_iter().take(room).map(|track| {
+            let id = EntryId(self.next_id);
             self.next_id += 1;
-        }
+            Entry {
+                id,
+                track: Arc::new(track),
+            }
+        });
+        Arc::make_mut(&mut self.entries).splice(index..index, entries);
         fits
     }
 
@@ -284,12 +300,46 @@ mod tests {
     }
 
     #[test]
+    fn a_track_can_play_next() {
+        let mut queue = queue(3);
+        queue.go_to(1);
+        assert!(queue.add_next(vec![flac("a"), flac("b")]));
+        assert!(queue.add_next(vec![flac("c")]));
+        let expected = ["track 0", "track 1", "c", "a", "b", "track 2"];
+        assert_eq!(titles(&queue), expected);
+        assert_eq!(queue.cursor(), Cursor::At(1));
+        // The current track is gone.
+        queue.remove(id(&queue, 1));
+        assert!(queue.add_next(vec![flac("d")]));
+        let expected = ["track 0", "d", "c", "a", "b", "track 2"];
+        assert_eq!(titles(&queue), expected);
+        assert_eq!(queue.cursor(), Cursor::Before(1));
+        // Every name is new.
+        let mut ids: Vec<_> = queue.entries.iter().map(|entry| entry.id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), 6);
+    }
+
+    #[test]
+    fn a_track_for_an_empty_or_finished_queue_plays_next() {
+        for count in [0, 2] {
+            let mut queue = queue(count);
+            queue.finish();
+            assert!(queue.add_next(vec![flac("new")]));
+            assert_eq!((queue.next(), queue.resume()), (Some(count), Some(count)));
+        }
+    }
+
+    #[test]
     fn the_queue_has_a_limit() {
         let mut queue = queue(MAX_ENTRIES - 1);
         assert!(!queue.add(tracks(2)));
         assert_eq!(queue.entries().len(), MAX_ENTRIES);
         assert!(!queue.add(tracks(1)));
         assert!(queue.add(vec![]));
+        assert!(!queue.add_next(tracks(1)));
+        assert_eq!(queue.entries().len(), MAX_ENTRIES);
     }
 
     #[test]

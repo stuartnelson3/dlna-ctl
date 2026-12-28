@@ -48,6 +48,9 @@ pub struct Handle {
 pub enum AddMode {
     /// Put them at the end of the queue. This does not start the music.
     Append,
+    /// Put them directly after the current track. This does not start the
+    /// music.
+    Next,
     /// Put them in the place of the queue, and play them.
     Replace,
 }
