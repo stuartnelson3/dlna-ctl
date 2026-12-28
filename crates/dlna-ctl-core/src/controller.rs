@@ -18,7 +18,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use crate::config::Settings;
 use crate::driver::{Driver, Message};
 use crate::library::LibraryError;
-use crate::player::{Command, PlayerState, StopResult};
+use crate::player::{Command, PlayerError, PlayerState, StopResult};
 use crate::snapshot::Snapshot;
 
 /// The longest time that [`Controller::shutdown`] takes.
@@ -53,6 +53,28 @@ pub enum AddMode {
     Next,
     /// Put them in the place of the queue, and play them.
     Replace,
+}
+
+/// What [`Handle::add_objects`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Added {
+    /// How many tracks are now in the queue because of this.
+    pub tracks: usize,
+    /// How many objects were left out, because the amp cannot play them, or
+    /// because they are containers inside a container.
+    pub left_out: usize,
+    /// The queue had no room for the rest.
+    pub is_full: bool,
+}
+
+/// Why [`Handle::add_objects`] added nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AddError {
+    /// This object cannot be read.
+    Object(ObjectId, LibraryError),
+    /// There is no track that the amp can play.
+    NothingToAdd,
+    Player(PlayerError),
 }
 
 impl Controller {
@@ -110,6 +132,26 @@ impl Handle {
     /// [`Snapshot::adding`] shows when it is done.
     pub fn add_container(&self, container: ObjectId, mode: AddMode) {
         self.message(Message::AddContainer(container, mode));
+    }
+
+    /// Adds tracks and containers, in this order and as one change. If one of
+    /// them cannot be read, nothing changes. The receiver ends without a value
+    /// if the user clears the queue before that.
+    pub fn add_objects(
+        &self,
+        objects: Vec<ObjectId>,
+        mode: AddMode,
+    ) -> oneshot::Receiver<Result<Added, AddError>> {
+        let (reply, added) = oneshot::channel();
+        self.message(Message::AddObjects(objects, mode, reply));
+        added
+    }
+
+    /// Everything about the player, after all that this handle sent before.
+    pub fn settled(&self) -> oneshot::Receiver<Arc<Snapshot>> {
+        let (reply, snapshot) = oneshot::channel();
+        self.message(Message::Settled(reply));
+        snapshot
     }
 
     /// Everything about the player, now.

@@ -238,6 +238,9 @@ fn library_reply(albums: &[Album], request: &Request) -> Reply {
         "/ContentDirectory" => {
             let start: usize = argument(request, "StartingIndex").parse().unwrap();
             let id = argument(request, "ObjectID");
+            if argument(request, "BrowseFlag") == "BrowseMetadata" {
+                return one_object(albums, &id, &request.host);
+            }
             let all: Vec<String> = match albums.iter().find(|album| album.id == id) {
                 Some(album) => {
                     let files = album.files.iter();
@@ -277,6 +280,26 @@ fn library_reply(albums: &[Album], request: &Request) -> Reply {
             }
         }
     }
+}
+
+/// The album or the track with this ID.
+fn one_object(albums: &[Album], id: &str, host: &str) -> Reply {
+    let album = albums.iter().find(|album| album.id == id).map(container);
+    let mut files = albums
+        .iter()
+        .flat_map(|album| album.files.iter().map(move |file| (album, file)));
+    let file = files.find(|(_, file)| file.name == id);
+    let Some(object) = album.or(file.map(|(album, file)| item(album, file, host))) else {
+        return Reply {
+            head: "HTTP/1.1 500 X".to_string(),
+            ..ok("<Envelope><Body><Fault><detail><errorCode>701</errorCode>\
+                  <errorDescription>No such object</errorDescription></detail></Fault>\
+                  </Body></Envelope>")
+        };
+    };
+    let list = escape(&format!("<DIDL-Lite>{object}</DIDL-Lite>"));
+    let arguments = format!("<Result>{list}</Result><TotalMatches>1</TotalMatches>");
+    soap("Browse", &arguments)
 }
 
 impl File {

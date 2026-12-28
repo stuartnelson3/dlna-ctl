@@ -4,7 +4,7 @@ use std::sync::{Mutex, PoisonError};
 
 use dlna_ctl_upnp::address::HttpUrl;
 use dlna_ctl_upnp::content_directory::{BrowseError, ContentDirectory, Listing, Page};
-use dlna_ctl_upnp::didl::ObjectId;
+use dlna_ctl_upnp::didl::{Object, ObjectId};
 use dlna_ctl_upnp::pinned::PinnedError;
 use dlna_ctl_upnp::service::ServiceError;
 use dlna_ctl_upnp::soap::SoapError;
@@ -41,32 +41,35 @@ impl Library {
         container: &ObjectId,
         start: u32,
     ) -> Result<Page, LibraryError> {
-        let result = self.directory().await?.browse(container, start).await;
-        if !is_unreachable(&result) {
-            return result.map_err(LibraryError::Browse);
+        let mut result = self.directory().await?.browse(container, start).await;
+        if is_unreachable(&result) {
+            result = self.new_directory().await?.browse(container, start).await;
         }
-        // The server can have started again, with another port.
-        self.forget();
-        let again = self.directory().await?.browse(container, start).await;
-        again.map_err(LibraryError::Browse)
+        result.map_err(LibraryError::Browse)
+    }
+
+    pub(crate) async fn object(&self, id: &ObjectId) -> Result<Object, LibraryError> {
+        let mut result = self.directory().await?.object(id).await;
+        if is_unreachable(&result) {
+            result = self.new_directory().await?.object(id).await;
+        }
+        result.map_err(LibraryError::Browse)
     }
 
     pub(crate) async fn all(&self, container: &ObjectId) -> Result<Listing, LibraryError> {
-        let result = self
+        let mut result = self
             .directory()
             .await?
             .browse_all(container, MAX_ENTRIES)
             .await;
-        if !is_unreachable(&result) {
-            return result.map_err(LibraryError::Browse);
+        if is_unreachable(&result) {
+            result = self
+                .new_directory()
+                .await?
+                .browse_all(container, MAX_ENTRIES)
+                .await;
         }
-        self.forget();
-        let again = self
-            .directory()
-            .await?
-            .browse_all(container, MAX_ENTRIES)
-            .await;
-        again.map_err(LibraryError::Browse)
+        result.map_err(LibraryError::Browse)
     }
 
     async fn directory(&self) -> Result<ContentDirectory, LibraryError> {
@@ -80,8 +83,10 @@ impl Library {
         Ok(directory)
     }
 
-    fn forget(&self) {
+    /// The server can have started again, with another port.
+    async fn new_directory(&self) -> Result<ContentDirectory, LibraryError> {
         *self.lock() = None;
+        self.directory().await
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Option<ContentDirectory>> {

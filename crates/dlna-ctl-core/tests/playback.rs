@@ -6,7 +6,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dlna_ctl_core::config::Config;
-use dlna_ctl_core::controller::{AddMode, Controller, Handle};
+use dlna_ctl_core::controller::{AddError, AddMode, Added, Controller, Handle};
+use dlna_ctl_core::library::LibraryError;
 use dlna_ctl_core::player::{Command, PlayerError, StopResult};
 use dlna_ctl_core::queue::Track;
 use dlna_ctl_core::snapshot::{GapReason, NextTrack, Playback, Snapshot};
@@ -411,6 +412,93 @@ fn tracks_arrive_in_the_order_of_the_key_presses() {
     std::thread::sleep(Duration::from_millis(500));
     let now = player.handle.snapshot();
     assert_eq!((now.queue.len(), now.adding), (0, 0));
+    player.quit();
+}
+
+/// Adds objects, and gives the result and the titles in the queue.
+fn add(player: &Player, ids: &[&str], mode: AddMode) -> (Result<Added, AddError>, Vec<String>) {
+    let ids = ids.iter().map(|id| ObjectId::new(*id)).collect();
+    let result = player.handle.add_objects(ids, mode).blocking_recv();
+    let now = player.handle.settled().blocking_recv().unwrap();
+    assert_eq!(now.adding, 0);
+    let titles = now
+        .queue
+        .iter()
+        .map(|entry| entry.track.item.title.to_string());
+    (result.unwrap(), titles.collect())
+}
+
+fn added(tracks: usize) -> Result<Added, AddError> {
+    Ok(Added {
+        tracks,
+        left_out: 0,
+        is_full: false,
+    })
+}
+
+#[test]
+fn tracks_and_containers_are_added_in_order() {
+    let mut player = Player::new(two_tracks(), Mode::Normal);
+    let (result, titles) = add(&player, &["two", "album", "one"], AddMode::Append);
+    assert_eq!(
+        (result, titles),
+        (added(4), strings(&["two", "one", "two", "one"]))
+    );
+    // One change, so the order stays.
+    let (result, titles) = add(&player, &["one", "two"], AddMode::Next);
+    let expected = strings(&["one", "two", "two", "one", "two", "one"]);
+    assert_eq!((result, titles), (added(2), expected));
+    // Nothing of that starts the music.
+    assert_eq!(player.handle.snapshot().playback, Playback::Idle);
+    let (result, titles) = add(&player, &["two"], AddMode::Replace);
+    assert_eq!((result, titles), (added(1), strings(&["two"])));
+    player.wait("the music", |now| now.playback == Playback::Playing);
+    player.quit();
+}
+
+fn strings(titles: &[&str]) -> Vec<String> {
+    titles.iter().map(ToString::to_string).collect()
+}
+
+#[test]
+fn an_object_that_is_not_there_adds_nothing() {
+    let mut player = Player::new(two_tracks(), Mode::Normal);
+    assert_eq!(add(&player, &["one"], AddMode::Append).0, added(1));
+    for mode in [AddMode::Append, AddMode::Next, AddMode::Replace] {
+        let (result, titles) = add(&player, &["two", "nothing", "one"], mode);
+        let Err(AddError::Object(id, LibraryError::Browse(_))) = result else {
+            panic!("{result:?}");
+        };
+        assert_eq!((id.as_str(), titles), ("nothing", strings(&["one"])));
+    }
+    // The problem belongs to the one who asked, and not to the screen.
+    assert_eq!(player.handle.snapshot().error, None);
+    let (result, _) = add(&player, &[], AddMode::Append);
+    assert_eq!(result, Err(AddError::NothingToAdd));
+    player.quit();
+}
+
+#[test]
+fn a_clear_ends_the_wait_for_objects() {
+    let mut player = Player::new(two_tracks(), Mode::Normal);
+    let added = player
+        .handle
+        .add_objects(vec![ObjectId::new("album")], AddMode::Append);
+    player.handle.send(Command::Clear);
+    assert!(added.blocking_recv().is_err());
+    let now = player.handle.settled().blocking_recv().unwrap();
+    assert_eq!((now.queue.len(), now.adding), (0, 0));
+    player.quit();
+}
+
+#[test]
+fn a_command_is_done_when_the_player_settles() {
+    let mut player = Player::new(two_tracks(), Mode::Normal);
+    assert_eq!(add(&player, &["one", "two"], AddMode::Append).0, added(2));
+    let first = player.handle.snapshot().queue[0].id;
+    player.handle.send(Command::MoveDown(first));
+    let now = player.handle.settled().blocking_recv().unwrap();
+    assert_eq!(now.queue[1].id, first);
     player.quit();
 }
 

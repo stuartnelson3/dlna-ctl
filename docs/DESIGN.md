@@ -325,6 +325,7 @@ A zero position is a real value at the start of a stream. Only a zero duration b
 - **Stop just after a `Play`** waits until 0.5 s after it, also at a quit. The SA2 accepts an earlier one, and then plays anyway. See `docs/SA2.md`.
 - **Stop after a `Stop` that failed:** send it again, also if we show `Stopped`. The amp can still play a direct track. The same is true for a quit.
 - **Add a track while an album is on its way:** the track waits for the album, so that the order is that of the key presses. A clear also drops what is still on its way.
+- **Add several objects by their IDs** (`Handle::add_objects`): an ID does not say whether it is a track, so the player asks the server about each one. All of them go in as one change, or none if one cannot be read. The caller gets the result, and the screen shows no error.
 - **Next on the last track:** stop. The queue is then over.
 - **A skip or a seek in a joined stream** waits 300 ms for the next press, so that a held key is one change and not ten. If the presses are further apart, a short piece of each track can play.
 - **Remove the current track, or replace the queue:** the same as a skip. So the old track plays on for some seconds.

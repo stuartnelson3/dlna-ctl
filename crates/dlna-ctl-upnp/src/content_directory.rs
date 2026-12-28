@@ -96,20 +96,39 @@ impl ContentDirectory {
         })
     }
 
+    /// Gets one object. An ID alone does not say whether it is a track or a
+    /// container.
+    pub async fn object(&self, id: &ObjectId) -> Result<Object, BrowseError> {
+        let reply = self.request(id, "BrowseMetadata", 0, 0).await?;
+        let page = read_page(&reply, self.0.control_url())?;
+        page.objects.into_iter().next().ok_or(BrowseError::NoResult)
+    }
+
     async fn request_page(
         &self,
         container: &ObjectId,
         start: u32,
     ) -> Result<Arguments, BrowseError> {
+        self.request(container, "BrowseDirectChildren", start, PAGE_SIZE)
+            .await
+    }
+
+    async fn request(
+        &self,
+        id: &ObjectId,
+        flag: &str,
+        start: u32,
+        count: u32,
+    ) -> Result<Arguments, BrowseError> {
         self.0
             .call(
                 "Browse",
                 &[
-                    ("ObjectID", container.as_str()),
-                    ("BrowseFlag", "BrowseDirectChildren"),
+                    ("ObjectID", id.as_str()),
+                    ("BrowseFlag", flag),
                     ("Filter", "*"),
                     ("StartingIndex", &start.to_string()),
-                    ("RequestedCount", &PAGE_SIZE.to_string()),
+                    ("RequestedCount", &count.to_string()),
                     // The order of the server is the only track order.
                     ("SortCriteria", ""),
                 ],
@@ -182,6 +201,27 @@ mod tests {
                 assert_eq!(container.title.as_str(), "Q & A");
             }
             other => panic!("{other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn one_object_is_requested_and_read() {
+        let item = r#"<DIDL-Lite><item id="a$1"><title>One</title></item></DIDL-Lite>"#;
+        let empty = "<DIDL-Lite/>";
+        for (list, is_found) in [(item, true), (empty, false)] {
+            let (url, server) = reply_once(200, &response(list, "1")).await;
+            let client = ContentDirectory::new(&device_with("ContentDirectory", url)).unwrap();
+            let id = ObjectId::new("a$1");
+            let (request, object) = tokio::join!(server, client.object(&id));
+            assert!(request.contains(concat!(
+                "<ObjectID>a$1</ObjectID><BrowseFlag>BrowseMetadata</BrowseFlag>",
+                "<Filter>*</Filter><StartingIndex>0</StartingIndex>",
+                "<RequestedCount>0</RequestedCount>",
+            )));
+            match object {
+                Ok(Object::Item(item)) => assert!(is_found && item.id == id),
+                other => assert!(!is_found && other == Err(BrowseError::NoResult)),
+            }
         }
     }
 
