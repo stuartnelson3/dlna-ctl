@@ -9,6 +9,8 @@ mod config;
 #[cfg(unix)]
 mod control;
 mod logfile;
+#[cfg(unix)]
+mod memory;
 #[cfg(target_os = "linux")]
 mod mpris;
 mod signals;
@@ -27,6 +29,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
+#[cfg(unix)]
+use dlna_ctl_core::config::Settings;
 use dlna_ctl_core::controller::Controller;
 use dlna_ctl_core::player::StopResult;
 
@@ -74,6 +78,9 @@ fn run(arguments: &Arguments) -> Result<(), String> {
         &settings.finder,
     )?;
 
+    #[cfg(unix)]
+    let mut store = queue_store(arguments, &settings)?;
+
     // From here on, the program must stop the music before it ends.
     let (ends, first_end) = mpsc::channel();
     let must_quit = Arc::new(AtomicBool::new(false));
@@ -87,8 +94,10 @@ fn run(arguments: &Arguments) -> Result<(), String> {
     // A script can use it as soon as the player runs.
     #[cfg(unix)]
     let mut socket = None;
+    #[cfg(unix)]
+    let mut memory = None;
     let mut terminal = ratatui::try_init().map_err(|error| format!("terminal: {error}"))?;
-    let started = Controller::spawn(server, renderer, &settings).and_then(|controller| {
+    let started = Controller::spawn(server.clone(), renderer, &settings).and_then(|controller| {
         #[cfg(target_os = "linux")]
         if let Err(error) = mpris::start(controller.handle()) {
             log::warn!("no media controls for the desktop: {error}");
@@ -100,6 +109,10 @@ fn run(arguments: &Arguments) -> Result<(), String> {
                 Err(error) => log::warn!("no socket for commands: {error}"),
             },
             None => log::info!("no socket for commands: XDG_RUNTIME_DIR is not set"),
+        }
+        #[cfg(unix)]
+        if let Some(store) = store.take() {
+            memory = Some(memory::Memory::start(store, &server, controller.handle())?);
         }
         let handle = controller.handle();
         // The screen has its own thread, because it can hang. See `wait`.
@@ -123,6 +136,11 @@ fn run(arguments: &Arguments) -> Result<(), String> {
     let _ = ratatui::try_restore();
     let (screen, controller) = result.map_err(|error| format!("player: {error}"))?;
 
+    // The stop forgets the position.
+    #[cfg(unix)]
+    if let Some(memory) = memory {
+        memory.finish(&controller.handle().snapshot());
+    }
     if controller.shutdown() == StopResult::NotConfirmed {
         let _ = writeln!(
             io::stderr(),
@@ -134,6 +152,33 @@ fn run(arguments: &Arguments) -> Result<(), String> {
         Some(Ok(result)) => result.map_err(|error| format!("terminal: {error}")),
         Some(Err(_)) => Err("this is a fault in the program".to_string()),
         None => Ok(()),
+    }
+}
+
+/// The file that keeps the queue. A file that the user named must work. The
+/// usual one is not worth an error.
+#[cfg(unix)]
+fn queue_store(
+    arguments: &Arguments,
+    settings: &Settings,
+) -> Result<Option<memory::Store>, String> {
+    let Some(path) = config::queue_file(arguments.queue_file.as_deref(), settings) else {
+        return Ok(None);
+    };
+    let is_named = arguments.queue_file.is_some() || settings.queue_file.is_some();
+    match memory::Store::open(&path) {
+        Ok(store) => Ok(Some(store)),
+        Err(memory::StoreError::Busy) => {
+            log::info!("another dlna-ctl keeps the queue");
+            Ok(None)
+        }
+        Err(memory::StoreError::Io(error)) if is_named => {
+            Err(format!("{}: {error}", path.display()))
+        }
+        Err(memory::StoreError::Io(error)) => {
+            log::warn!("the queue is not saved: {error}");
+            Ok(None)
+        }
     }
 }
 

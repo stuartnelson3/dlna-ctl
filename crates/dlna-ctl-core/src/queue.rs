@@ -139,6 +139,19 @@ impl Queue {
         self.cursor = Cursor::Before(self.entries.len());
     }
 
+    /// Fills an empty queue. The cursor stays inside the list.
+    pub fn restore(&mut self, tracks: Vec<Track>, cursor: Cursor) {
+        if !self.entries.is_empty() {
+            return;
+        }
+        self.insert(0, tracks);
+        let length = self.entries.len();
+        self.cursor = match cursor {
+            Cursor::At(index) if index < length => cursor,
+            Cursor::At(index) | Cursor::Before(index) => Cursor::Before(index.min(length)),
+        };
+    }
+
     /// Adds to the end. False if the queue had no room for all of them.
     pub fn add(&mut self, tracks: Vec<Track>) -> bool {
         self.insert(self.entries.len(), tracks)

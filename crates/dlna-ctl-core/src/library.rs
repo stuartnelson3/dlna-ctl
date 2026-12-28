@@ -1,6 +1,6 @@
 //! The media server.
 
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use dlna_ctl_upnp::address::HttpUrl;
 use dlna_ctl_upnp::content_directory::{BrowseError, ContentDirectory, Listing, Page};
@@ -8,9 +8,11 @@ use dlna_ctl_upnp::didl::{Object, ObjectId};
 use dlna_ctl_upnp::pinned::PinnedError;
 use dlna_ctl_upnp::service::ServiceError;
 use dlna_ctl_upnp::soap::SoapError;
+use dlna_ctl_upnp::text::DisplayText;
 
 use crate::devices::{Finder, Pinned};
 use crate::queue::MAX_ENTRIES;
+use crate::saved::ServerIdentity;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LibraryError {
@@ -24,16 +26,27 @@ pub enum LibraryError {
 
 #[derive(Debug)]
 pub(crate) struct Library {
+    location: HttpUrl,
     pinned: Pinned,
-    directory: Mutex<Option<ContentDirectory>>,
+    /// The server that answered last, with its `UDN`.
+    found: Mutex<Option<(ContentDirectory, Option<DisplayText>)>>,
 }
 
 impl Library {
     pub(crate) fn new(location: HttpUrl, finder: Finder) -> Self {
         Self {
+            location: location.clone(),
             pinned: Pinned::new(location, "ContentDirectory", finder),
-            directory: Mutex::default(),
+            found: Mutex::default(),
         }
+    }
+
+    pub(crate) async fn identity(&self) -> Result<ServerIdentity, LibraryError> {
+        let (_, udn) = self.server().await?;
+        Ok(ServerIdentity {
+            location: self.location.as_str().to_string(),
+            udn: udn.map(|udn| udn.as_str().to_string()),
+        })
     }
 
     pub(crate) async fn page(
@@ -82,14 +95,19 @@ impl Library {
     }
 
     async fn directory(&self) -> Result<ContentDirectory, LibraryError> {
+        self.server().await.map(|(directory, _)| directory)
+    }
+
+    async fn server(&self) -> Result<(ContentDirectory, Option<DisplayText>), LibraryError> {
         let known = self.lock().clone();
-        if let Some(directory) = known {
-            return Ok(directory);
+        if let Some(server) = known {
+            return Ok(server);
         }
         let description = self.pinned.find().await.map_err(LibraryError::NotFound)?;
         let directory = ContentDirectory::new(&description).map_err(LibraryError::Service)?;
-        *self.lock() = Some(directory.clone());
-        Ok(directory)
+        let server = (directory, description.udn);
+        *self.lock() = Some(server.clone());
+        Ok(server)
     }
 
     /// The server can have started again, with another port.
@@ -98,10 +116,8 @@ impl Library {
         self.directory().await
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Option<ContentDirectory>> {
-        self.directory
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> MutexGuard<'_, Option<(ContentDirectory, Option<DisplayText>)>> {
+        self.found.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

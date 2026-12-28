@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::player::{Halt, Phase, PlayerError, PlayerState};
-use crate::queue::{Entry, Track};
+use crate::queue::{Cursor, Entry, Track};
 use crate::stream::{Place, Source, Stream, Unfit};
 
 /// Everything about the player at one moment. It never changes.
@@ -19,6 +19,9 @@ pub struct Snapshot {
     /// The place of the current track in the queue. The track can play also
     /// when it is no longer there.
     pub queue_index: Option<usize>,
+    /// Where `Play` starts if nothing plays. During a skip, this is already the
+    /// new track.
+    pub cursor: Cursor,
     /// Where the music goes on in some seconds, after a skip or a seek. Until
     /// then, `current` plays on.
     pub coming: Option<Place>,
@@ -104,6 +107,7 @@ pub(crate) fn snapshot(state: &PlayerState, start: Instant, adding: usize) -> Sn
         current: current_track(state, start),
         queue: Arc::clone(state.queue.entries()),
         queue_index: queue_index(state),
+        cursor: state.queue.cursor(),
         coming: coming(state).map(|(place, _)| place.clone()),
         seek_from: match &state.phase {
             Phase::Following(following) => following.seek_from(),

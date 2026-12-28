@@ -19,6 +19,7 @@ use crate::config::Settings;
 use crate::driver::{Driver, Message};
 use crate::library::LibraryError;
 use crate::player::{Command, PlayerError, PlayerState, StopResult};
+use crate::saved::{RestoreError, Restored, SavedQueue, ServerIdentity};
 use crate::snapshot::Snapshot;
 
 /// The longest time that [`Controller::shutdown`] takes.
@@ -145,6 +146,23 @@ impl Handle {
         let (reply, added) = oneshot::channel();
         self.message(Message::AddObjects(objects, mode, reply));
         added
+    }
+
+    /// Fills the queue with the one from the last time, if the server is the
+    /// same and still has the tracks. The music does not start. Everything that
+    /// the user adds from now on comes after it. The receiver ends without a
+    /// value if the user clears the queue before that.
+    pub fn restore(&self, saved: SavedQueue) -> oneshot::Receiver<Result<Restored, RestoreError>> {
+        let (reply, restored) = oneshot::channel();
+        self.message(Message::Restore(saved, reply));
+        restored
+    }
+
+    /// Which media server this is, for a [`SavedQueue`].
+    pub fn server(&self) -> oneshot::Receiver<Result<ServerIdentity, LibraryError>> {
+        let (reply, server) = oneshot::channel();
+        self.message(Message::Server(reply));
+        server
     }
 
     /// Everything about the player, after all that this handle sent before.

@@ -15,6 +15,7 @@ pub(crate) fn device_with(service: &str, control_url: HttpUrl) -> Description {
     Description {
         friendly_name: DisplayText::default(),
         model_name: DisplayText::default(),
+        udn: None,
         services: vec![Service {
             service_type: format!("urn:schemas-upnp-org:service:{service}:1"),
             scpd_url: Ok(control_url.clone()),

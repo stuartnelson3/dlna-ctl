@@ -155,11 +155,20 @@ The program opens a Unix socket in `XDG_RUNTIME_DIR`. The same program, started 
 - **An agent that reads titles reads text from the media server.** A hostile title can contain words that look like orders. The program cannot prevent that. The README says to treat titles as data.
 - Without `XDG_RUNTIME_DIR`, and on Windows, there is no socket, and the program works as before.
 
+### File with the queue
+
+The program keeps the queue in `~/.local/state/dlna-ctl/queue`, or in a file that the user names.
+
+- The file shows what someone listens to, and the address of the media server. Its mode is 0600, and a new directory gets 0700. `remember_queue = false` turns it off.
+- **The file is input like any other.** It has at most 32 MB and 10,000 tracks, and a line that is not valid makes all of it invalid. The program sends nothing to the address in the file, and only compares it. The IDs go to the media server that the user chose, with every character escaped. The URL and the format of a track come only from the reply.
+- A device can take the `UDN` of the media server. Then it gets the IDs of the queue. The user chose that device, so it can also show any library.
+- The program never overwrites a file that does not start as a queue. It says so, and ends if the user named that file.
+
 ## Process hardening
 
 - `#![forbid(unsafe_code)]` in all three crates.
 - The program never needs root or an extra capability. The README says to run it as a normal user.
-- The program writes no file except the log.
+- The program writes no file except the log and the queue.
 
 ## Fuzz targets
 

@@ -119,6 +119,15 @@ pub fn player_error(error: &PlayerError) -> String {
         PlayerError::QueueFull => "The queue is full. Some tracks were left out.".to_string(),
         PlayerError::NothingToAdd => "This container has no tracks of its own.".to_string(),
         PlayerError::Library(error) => library_error(error),
+        PlayerError::SavedQueueWaits => {
+            "The queue from last time waits for the media server.".to_string()
+        }
+        PlayerError::SavedTracksMissing(1) => {
+            "1 track from last time is no longer on the media server.".to_string()
+        }
+        PlayerError::SavedTracksMissing(count) => {
+            format!("{count} tracks from last time are no longer on the media server.")
+        }
     }
 }
 
@@ -190,6 +199,9 @@ pub fn config_error(error: &ConfigError) -> String {
             "[discovery] timeout: it must be from 1 to 60 seconds, such as \"3s\"".to_string()
         }
         ConfigError::StreamPort => "[stream] port: it must be 1024 or more".to_string(),
+        ConfigError::QueueFile => {
+            "[player] queue_file: it must be a full path, such as \"/home/me/queue\"".to_string()
+        }
     }
 }
 

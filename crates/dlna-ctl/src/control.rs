@@ -135,7 +135,7 @@ fn add(ids: &[&str], mode: AddMode) -> Result<Request, String> {
 /// An ID with `%XX` for each byte that is not a letter, a digit, `.`, `_` or
 /// `-`. The IDs of a real server contain `$`, and a shell would replace that
 /// and the text after it.
-fn write_id(id: &ObjectId) -> String {
+pub fn write_id(id: &ObjectId) -> String {
     let mut text = String::new();
     for byte in id.as_str().bytes() {
         if byte.is_ascii_alphanumeric() || b"._-".contains(&byte) {
@@ -149,7 +149,7 @@ fn write_id(id: &ObjectId) -> String {
 }
 
 /// Any other character stands for itself.
-fn read_id(text: &str) -> Result<ObjectId, String> {
+pub fn read_id(text: &str) -> Result<ObjectId, String> {
     let wrong = || format!("{text:?} is not an ID from the command list");
     let mut parts = text.split('%');
     let mut bytes = parts.next().unwrap_or_default().as_bytes().to_vec();

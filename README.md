@@ -34,6 +34,7 @@ It is tried with one amplifier, an Argon Audio SA2.
 - Browse the library, one page at a time, and filter a list as you type.
 - Keep a queue: add a track or a whole container at the end or as the
   next one, move, remove, clear, jump.
+- Remember the queue and the place in it until the next start.
 - Play, pause, stop, next, previous, seek and volume.
 - Play FLAC tracks without gaps, if they have the same sample rate, bit
   depth and number of channels. Tracks of one album usually do.
@@ -102,6 +103,8 @@ timeout = "3s"
 [player]
 start_volume = 20    # set at each start. This is the default
 max_volume = 60      # a key press never goes above this
+remember_queue = true  # the next start has the same queue. This is the default
+queue_file = "/home/me/queue"  # not ~/.local/state/dlna-ctl/queue
 
 [stream]
 port = 8202          # the port for the amplifier, to allow in a firewall
@@ -214,6 +217,19 @@ When you quit, the music stops. The same happens when you close the
 terminal window. If another app controls the amplifier at that moment,
 `dlna-ctl` leaves it alone. To keep an album going without the
 window, run `dlna-ctl` inside tmux and detach.
+
+The next start has the same queue, on pause at the same place. Nothing
+plays until you say so. This works only with the same media server, and a
+queue of another one stays out. Each track must still be on the server, and
+`dlna-ctl` says how many are gone. If the server has none of them, it is
+perhaps busy with its first scan. Then `dlna-ctl` keeps the queue, and tries
+again for ten minutes.
+
+The file with the queue is `~/.local/state/dlna-ctl/queue`. It has the
+titles of your tracks and the address of the server, and only you can read
+it. `remember_queue = false` turns this off. `--queue-file PATH` uses
+another file, for example for a test. If two `dlna-ctl` run at the same
+time, only the first one uses the file.
 
 The music goes through your computer, so the computer must stay awake. If
 the program crashes or is killed by force, a joined stream ends after some

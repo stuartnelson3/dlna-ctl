@@ -15,6 +15,7 @@ use dlna_ctl_upnp::stream_server::OpenError;
 use crate::library::LibraryError;
 use crate::pacing::{Pace, Progress};
 use crate::queue::{Entry, EntryId, Queue, Track};
+use crate::saved::SavedPlace;
 use crate::stream::{Failure, LastPosition, Place, Segment, Source, Stream, Unfit};
 
 /// How long the amp can report an old state after a command.
@@ -86,6 +87,9 @@ pub enum Command {
     MoveDown(EntryId),
     /// The current track plays to its end.
     Clear,
+    /// Fills an empty queue with the one from the last time. The music does not
+    /// start, but `Play` goes on at this place.
+    Restore(SavedPlace),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -262,6 +266,10 @@ pub enum PlayerError {
     /// A container has no track that the amp can play.
     NothingToAdd,
     Library(LibraryError),
+    /// The media server has none of the tracks from the last time yet.
+    SavedQueueWaits,
+    /// This many tracks from the last time are no longer on the media server.
+    SavedTracksMissing(usize),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -627,6 +635,7 @@ impl PlayerState {
                 let fits = self.queue.add_next(tracks);
                 return self.check_room(fits);
             }
+            Command::Restore(saved) => return self.restore(saved),
             Command::MoveUp(id) => return self.queue.move_up(id),
             Command::MoveDown(id) => return self.queue.move_down(id),
             Command::Remove(id) if !self.is_current(id) => return self.queue.remove(id),
@@ -683,7 +692,34 @@ impl PlayerState {
                 self.end_queue();
             }
             // Done above.
-            Command::Add(_) | Command::AddNext(_) | Command::MoveUp(_) | Command::MoveDown(_) => {}
+            Command::Add(_)
+            | Command::AddNext(_)
+            | Command::MoveUp(_)
+            | Command::MoveDown(_)
+            | Command::Restore(_) => {}
+        }
+    }
+
+    /// This works like a pause, so nothing goes to the amp.
+    fn restore(&mut self, saved: SavedPlace) {
+        if !self.queue.entries().is_empty() {
+            return;
+        }
+        self.queue.restore(saved.tracks, saved.cursor);
+        let current = self.queue.current().and_then(|index| self.queue.get(index));
+        if let (Phase::Idle, Some(entry)) = (&self.phase, current) {
+            let resource = &entry.track.resource;
+            let end = resource.duration.unwrap_or(Duration::MAX);
+            let position = if entry.track.is_flac() {
+                saved.position.min(end.saturating_sub(SEEK_END))
+            } else {
+                // A direct track cannot start in the middle.
+                Duration::ZERO
+            };
+            self.phase = Phase::Paused(Place {
+                entry: entry.clone(),
+                position,
+            });
         }
     }
 

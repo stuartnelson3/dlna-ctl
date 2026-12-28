@@ -73,6 +73,7 @@ mod tests {
         Description {
             friendly_name: DisplayText::default(),
             model_name: DisplayText::default(),
+            udn: None,
             services: vec![Service {
                 service_type: "urn:schemas-upnp-org:service:AVTransport:2".to_string(),
                 scpd_url: control_url.clone(),

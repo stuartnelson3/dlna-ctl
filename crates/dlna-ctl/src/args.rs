@@ -13,6 +13,9 @@ Options:
   --config PATH    Read this file, not ~/.config/dlna-ctl/config.toml
   --log-file PATH  Write a log to this file. RUST_LOG=debug writes more, and
                    that includes titles and addresses
+  --queue-file PATH
+                   Keep the queue in this file until the next start, not in
+                   ~/.local/state/dlna-ctl/queue
   --discover       Print the devices on the network, and end
   --version        Print the version, and end
   --help           Print this text, and end
@@ -23,6 +26,7 @@ pub struct Arguments {
     pub task: Task,
     pub config: Option<PathBuf>,
     pub log_file: Option<PathBuf>,
+    pub queue_file: Option<PathBuf>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -46,6 +50,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Arguments,
         match argument {
             Long("config") => result.config = Some(parser.value()?.into()),
             Long("log-file") => result.log_file = Some(parser.value()?.into()),
+            Long("queue-file") => result.queue_file = Some(parser.value()?.into()),
             Long("discover") => result.task = Task::Discover,
             Short('V') | Long("version") => result.task = Task::Version,
             Short('h') | Long("help") => result.task = Task::Help,
@@ -81,8 +86,15 @@ mod tests {
             task: Task::Discover,
             config: Some("a b.toml".into()),
             log_file: Some("log".into()),
+            queue_file: Some("queue".into()),
         };
-        let arguments = ["--discover", "--config", "a b.toml", "--log-file=log"];
+        let arguments = [
+            "--discover",
+            "--config",
+            "a b.toml",
+            "--log-file=log",
+            "--queue-file=queue",
+        ];
         assert_eq!(read(&arguments), Ok(expected));
         assert_eq!(read(&["--help"]).unwrap().task, Task::Help);
         assert_eq!(read(&["--version"]).unwrap().task, Task::Version);

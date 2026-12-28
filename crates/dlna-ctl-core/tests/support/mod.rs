@@ -227,7 +227,7 @@ fn description(name: &str, services: &[&str]) -> Reply {
         .collect();
     ok(format!(
         "<root><device><friendlyName>{name}</friendlyName><modelName>Fake</modelName>\
-         <serviceList>{services}</serviceList></device></root>"
+         <UDN>uuid:{name}</UDN><serviceList>{services}</serviceList></device></root>"
     ))
 }
 

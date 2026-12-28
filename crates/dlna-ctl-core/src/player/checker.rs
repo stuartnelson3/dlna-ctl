@@ -2,6 +2,7 @@
 //! fuzz target share this.
 
 use super::*;
+use crate::queue::Cursor;
 use crate::test_support::{flac, mp3, tracks, url};
 use TransportState::{Paused, Playing, Stopped, Transitioning};
 use dlna_ctl_upnp::flac::FlacError;
@@ -83,7 +84,7 @@ impl Checker {
     fn press(&mut self, key: u8) {
         let entries = self.state.queue.entries();
         let some_id = entries.get(usize::from(key / 16)).map(|entry| entry.id);
-        let command = match (key % 19, some_id) {
+        let command = match (key % 20, some_id) {
             (0, _) => Command::Play,
             (1, _) => Command::Pause,
             (2, _) => Command::TogglePause,
@@ -101,6 +102,15 @@ impl Checker {
             (14, _) => Command::VolumeTowards(u16::from(key)),
             (16, Some(id)) => Command::MoveUp(id),
             (17, Some(id)) => Command::MoveDown(id),
+            (18, _) => Command::Restore(SavedPlace {
+                tracks: vec![flac("a"), mp3("b")],
+                cursor: if key.is_multiple_of(3) {
+                    Cursor::Before(usize::from(key / 64))
+                } else {
+                    Cursor::At(usize::from(key / 64))
+                },
+                position: seconds(key.into()),
+            }),
             (15, _) => Command::AddNext(vec![flac("a"), mp3("b")]),
             _ => Command::Add(vec![flac("a"), mp3("b"), flac("c")]),
         };

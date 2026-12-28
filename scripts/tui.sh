@@ -3,7 +3,8 @@
 # and read the screen. It needs tmux.
 #
 #   scripts/tui.sh fakes              start with fake devices, without sound
-#   scripts/tui.sh start CONFIG       start with the devices of a config file
+#   scripts/tui.sh start CONFIG       start with the devices of a config file, and
+#                                     with the queue of the last start
 #   scripts/tui.sh keys j l Space     press keys, with the names of tmux
 #   scripts/tui.sh show               print the screen
 #   scripts/tui.sh do status          send a command to it, as a script would
@@ -25,13 +26,14 @@ start() {
     rm -f "$directory/log"
     mkdir -p -m 700 "$runtime"
     terminal new-session -d -x 80 -y 24 -s main \
-        "XDG_RUNTIME_DIR='$runtime' RUST_LOG=\${RUST_LOG:-debug,zbus=warn} target/debug/dlna-ctl --config '$1' --log-file '$directory/log' 2>'$directory/errors'"
+        "XDG_RUNTIME_DIR='$runtime' RUST_LOG=\${RUST_LOG:-debug,zbus=warn} target/debug/dlna-ctl --config '$1' --log-file '$directory/log' --queue-file '$directory/queue' 2>'$directory/errors'"
     terminal set-option -g status off
 }
 
 case ${1:-} in
 fakes)
     mkdir -p "$directory"
+    rm -f "$directory/queue"
     cargo build --quiet -p dlna-ctl-core --example fake_devices
     target/debug/examples/fake_devices >"$directory/fakes.toml" 2>&1 &
     echo $! >"$directory/fakes.pid"

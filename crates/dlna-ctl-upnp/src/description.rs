@@ -17,6 +17,9 @@ use crate::xml::{XmlError, XmlReader, local_name};
 pub struct Description {
     pub friendly_name: DisplayText,
     pub model_name: DisplayText,
+    /// The name of the device that no other device has, for example
+    /// `uuid:6d1e2a40-...`. Untrusted: a device can take the name of another.
+    pub udn: Option<DisplayText>,
     pub services: Vec<Service>,
 }
 
@@ -80,6 +83,7 @@ pub(crate) fn parse(document: &[u8], location: &HttpUrl) -> Result<Description, 
     let mut url_base = None;
     let mut friendly_name = None;
     let mut model_name = None;
+    let mut udn = None;
     let mut services = Vec::new();
     let mut depth = 0_usize;
     loop {
@@ -88,6 +92,7 @@ pub(crate) fn parse(document: &[u8], location: &HttpUrl) -> Result<Description, 
                 "URLBase" => keep_first(&mut url_base, reader.read_text()?),
                 "friendlyName" => keep_first(&mut friendly_name, reader.read_text()?),
                 "modelName" => keep_first(&mut model_name, reader.read_text()?),
+                "UDN" => keep_first(&mut udn, reader.read_text()?),
                 "service" => services.push(read_service(&mut reader)?),
                 _ => depth += 1,
             },
@@ -105,6 +110,9 @@ pub(crate) fn parse(document: &[u8], location: &HttpUrl) -> Result<Description, 
     Ok(Description {
         friendly_name: DisplayText::new(&friendly_name.unwrap_or_default()),
         model_name: DisplayText::new(&model_name.unwrap_or_default()),
+        udn: udn
+            .map(|udn| DisplayText::new(udn.trim()))
+            .filter(|udn| !udn.as_str().is_empty()),
         services: services
             .into_iter()
             .map(|service| Service {
@@ -218,6 +226,21 @@ mod tests {
         let url = |url: &Result<HttpUrl, UrlError>| url.clone().unwrap().as_str().to_string();
         assert_eq!(url(&service.control_url), "http://192.168.1.20:49152/rc");
         assert_eq!(url(&service.scpd_url), "http://192.168.1.20:49152/scpd.xml");
+    }
+
+    #[test]
+    fn the_name_of_the_outer_device_is_its_identity() {
+        let inner = "<deviceList><device><UDN>uuid:inner</UDN></device></deviceList>";
+        for (udn, expected) in [
+            ("<UDN> uuid:1\n</UDN>", Some("uuid:1")),
+            ("<UDN>uuid:1&#9;2</UDN>", Some("uuid:1 2")),
+            ("<UDN/>", None),
+        ] {
+            let description = read(&root("", &format!("{udn}{inner}")));
+            let udn = description.udn.as_ref().map(DisplayText::as_str);
+            assert_eq!(udn, expected);
+        }
+        assert_eq!(read(&root("", "")).udn, None);
     }
 
     #[test]

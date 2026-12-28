@@ -17,6 +17,7 @@ pub mod library;
 pub mod pacing;
 pub mod player;
 pub mod queue;
+pub mod saved;
 pub mod snapshot;
 pub mod stream;
 #[cfg(any(test, fuzzing))]

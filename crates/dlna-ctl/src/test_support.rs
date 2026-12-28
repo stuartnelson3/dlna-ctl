@@ -74,6 +74,7 @@ pub fn snapshot(tracks: usize) -> Snapshot {
         current: None,
         queue: Arc::clone(queue.entries()),
         queue_index: None,
+        cursor: queue.cursor(),
         coming: None,
         seek_from: None,
         next: NextTrack::Nothing,

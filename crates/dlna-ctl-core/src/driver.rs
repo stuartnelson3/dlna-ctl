@@ -4,12 +4,14 @@
 //! It decides nothing about the music itself.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc as blocking;
 use std::time::Duration;
 
 use dlna_ctl_upnp::address::{AddressPolicy, HttpUrl};
-use dlna_ctl_upnp::content_directory::{Listing, Page};
+use dlna_ctl_upnp::content_directory::{BrowseError, Listing, Page};
 use dlna_ctl_upnp::didl::{Object, ObjectId};
+use dlna_ctl_upnp::soap::SoapError;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::AbortHandle;
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until};
@@ -22,6 +24,7 @@ use crate::library::{Library, LibraryError};
 use crate::pacing::Pace;
 use crate::player::{Command, Effect, Input, PlayerError, PlayerState, StopResult, step};
 use crate::queue::{MAX_ENTRIES, Track};
+use crate::saved::{RestoreError, Restored, SavedQueue, ServerIdentity};
 use crate::snapshot::{Snapshot, snapshot};
 
 const TICK: Duration = Duration::from_millis(250);
@@ -29,12 +32,17 @@ const TICK: Duration = Duration::from_millis(250);
 /// How long a quit can take. It leaves some time for the thread to end.
 const QUIT_LIMIT: Duration = Duration::from_millis(1800);
 
+/// How many saved tracks to ask the media server for at the same time.
+const LOOKUPS: usize = 4;
+
 /// What a frontend sends.
 #[derive(Debug)]
 pub(crate) enum Message {
     Command(Command),
     AddContainer(ObjectId, AddMode),
     AddObjects(Vec<ObjectId>, AddMode, AddReply),
+    Restore(SavedQueue, RestoreReply),
+    Server(oneshot::Sender<Result<ServerIdentity, LibraryError>>),
     Settled(oneshot::Sender<Arc<Snapshot>>),
     Browse(ObjectId, u32, oneshot::Sender<Result<Page, LibraryError>>),
     List(ObjectId, oneshot::Sender<Result<Listing, LibraryError>>),
@@ -42,6 +50,9 @@ pub(crate) enum Message {
 }
 
 type AddReply = oneshot::Sender<Result<Added, AddError>>;
+type RestoreReply = oneshot::Sender<Result<Restored, RestoreError>>;
+/// One value for each saved track. `None` is a track that is gone.
+type Found = Vec<Option<Track>>;
 
 /// What the tasks of the driver send back.
 #[derive(Debug)]
@@ -56,6 +67,7 @@ enum Arrival {
     Inputs(Vec<Input>),
     /// Somebody waits for the result.
     Objects(Result<Tracks, AddError>, AddMode, AddReply),
+    Saved(Result<Found, RestoreError>, SavedQueue, RestoreReply),
 }
 
 /// The tracks behind some objects.
@@ -71,6 +83,7 @@ struct Tracks {
 enum Job {
     Container(ObjectId, AddMode),
     Objects(Vec<ObjectId>, AddMode, AddReply),
+    Saved(SavedQueue, RestoreReply),
     /// The user chose these after a container that is still on its way.
     Tracks(Command),
 }
@@ -91,8 +104,8 @@ pub(crate) struct Driver {
     line: mpsc::UnboundedSender<(u64, Job)>,
     jobs: Option<mpsc::UnboundedReceiver<(u64, Job)>>,
     /// The number of the line. A clear starts a new one, and then the results
-    /// of the old one have no use.
-    line_number: u64,
+    /// of the old one have no use. A long job looks at it too.
+    line_number: Arc<AtomicU64>,
     /// How many jobs are in the line.
     adding: usize,
     pace: watch::Sender<Pace>,
@@ -125,7 +138,7 @@ impl Driver {
             incoming,
             line,
             jobs: Some(jobs),
-            line_number: 0,
+            line_number: Arc::default(),
             adding: 0,
             pace: watch::Sender::new(Pace::default()),
             snapshots,
@@ -143,6 +156,7 @@ impl Driver {
         if let Some(jobs) = self.jobs.take() {
             tokio::spawn(run_line(
                 Arc::clone(&self.library),
+                Arc::clone(&self.line_number),
                 jobs,
                 self.events.clone(),
             ));
@@ -190,7 +204,7 @@ impl Driver {
             }
             Message::Command(command) => {
                 if matches!(command, Command::Clear | Command::Replace(_)) {
-                    self.line_number += 1;
+                    self.line_number.fetch_add(1, Ordering::Relaxed);
                     self.adding = 0;
                 }
                 self.step(Input::Command(command));
@@ -200,6 +214,13 @@ impl Driver {
             }
             Message::AddObjects(objects, mode, reply) => {
                 self.enqueue(Job::Objects(objects, mode, reply));
+            }
+            Message::Restore(saved, reply) => self.enqueue(Job::Saved(saved, reply)),
+            Message::Server(reply) => {
+                let library = Arc::clone(&self.library);
+                tokio::spawn(async move {
+                    let _ = reply.send(library.identity().await);
+                });
             }
             Message::Settled(reply) => {
                 let _ = reply.send(self.snapshots.borrow().clone());
@@ -229,14 +250,18 @@ impl Driver {
     fn enqueue(&mut self, job: Job) {
         self.adding += 1;
         // The other end lives as long as the runtime.
-        let _ = self.line.send((self.line_number, job));
+        let _ = self.line.send((self.line(), job));
         self.publish();
+    }
+
+    fn line(&self) -> u64 {
+        self.line_number.load(Ordering::Relaxed)
     }
 
     fn event(&mut self, event: Event) {
         match event {
             Event::Input(input) => self.step(input),
-            Event::Arrived(line, arrival) if line == self.line_number => {
+            Event::Arrived(line, arrival) if line == self.line() => {
                 self.adding = self.adding.saturating_sub(1);
                 match arrival {
                     Arrival::Inputs(inputs) => {
@@ -250,10 +275,33 @@ impl Driver {
                         self.publish();
                         let _ = reply.send(result);
                     }
+                    Arrival::Saved(found, saved, reply) => {
+                        let result = found.and_then(|found| self.restore(&saved, found));
+                        if result == Err(RestoreError::NotReady) {
+                            self.step(Input::Problem(PlayerError::SavedQueueWaits));
+                        }
+                        self.publish();
+                        let _ = reply.send(result);
+                    }
                 }
             }
             Event::Arrived(..) => {}
         }
+    }
+
+    fn restore(&mut self, saved: &SavedQueue, found: Found) -> Result<Restored, RestoreError> {
+        if !self.state.queue.entries().is_empty() {
+            return Err(RestoreError::NotEmpty);
+        }
+        let all = found.len();
+        let place = saved.remaining(found);
+        let tracks = place.tracks.len();
+        self.step(Input::Command(Command::Restore(place)));
+        let missing = all - tracks;
+        if missing > 0 {
+            self.step(Input::Problem(PlayerError::SavedTracksMissing(missing)));
+        }
+        Ok(Restored { tracks, missing })
     }
 
     fn add(&mut self, new: Tracks, mode: AddMode) -> Result<Added, AddError> {
@@ -364,6 +412,7 @@ impl Driver {
 
 async fn run_line(
     library: Arc<Library>,
+    line_number: Arc<AtomicU64>,
     mut jobs: mpsc::UnboundedReceiver<(u64, Job)>,
     events: mpsc::UnboundedSender<Event>,
 ) {
@@ -375,12 +424,64 @@ async fn run_line(
             Job::Objects(objects, mode, reply) => {
                 Arrival::Objects(tracks_of(&library, objects).await, mode, reply)
             }
+            Job::Saved(saved, reply) => {
+                let is_wanted = || line_number.load(Ordering::Relaxed) == line;
+                let found = find_saved(&library, &saved, is_wanted).await;
+                Arrival::Saved(found, saved, reply)
+            }
             Job::Tracks(command) => Arrival::Inputs(vec![Input::Command(command)]),
         };
         if events.send(Event::Arrived(line, arrival)).is_err() {
             return;
         }
     }
+}
+
+/// Asks the media server for each track of a saved queue. This ends early if
+/// nobody wants the queue any more.
+async fn find_saved(
+    library: &Arc<Library>,
+    saved: &SavedQueue,
+    is_wanted: impl Fn() -> bool,
+) -> Result<Found, RestoreError> {
+    let server = library.identity().await;
+    let server = server.map_err(|_| RestoreError::NotReady)?;
+    if !server.is_same(&saved.server) {
+        return Err(RestoreError::OtherServer);
+    }
+    let mut found = Vec::new();
+    for some in saved.tracks.chunks(LOOKUPS) {
+        if !is_wanted() {
+            return Err(RestoreError::NotReady);
+        }
+        let lookups: Vec<_> = some
+            .iter()
+            .map(|track| {
+                let (library, id) = (Arc::clone(library), track.id.clone());
+                tokio::spawn(async move { library.object(&id).await })
+            })
+            .collect();
+        for (saved, lookup) in some.iter().zip(lookups) {
+            found.push(match lookup.await {
+                Ok(Ok(Object::Item(item))) => Track::new(item).ok().filter(|track| saved.is(track)),
+                // It answers, but not with this track.
+                Ok(Ok(Object::Container(_))) => None,
+                Ok(Err(LibraryError::Browse(error))) if !is_silence(&error) => None,
+                Ok(Err(_)) | Err(_) => return Err(RestoreError::NotReady),
+            });
+        }
+    }
+    // `dlna-rs` has nothing at all until its first scan ends.
+    let has_none = found.iter().all(Option::is_none);
+    if has_none && !found.is_empty() {
+        return Err(RestoreError::NotReady);
+    }
+    Ok(found)
+}
+
+/// Whether the server gave no answer.
+fn is_silence(error: &BrowseError) -> bool {
+    matches!(error, BrowseError::Soap(SoapError::Http(_)))
 }
 
 /// Reads the objects one after the other.
@@ -453,6 +554,7 @@ fn describe(input: &Input) -> String {
         Input::Command(Command::Add(tracks)) => format!("add {} tracks", tracks.len()),
         Input::Command(Command::AddNext(tracks)) => format!("add {} as next", tracks.len()),
         Input::Command(Command::Replace(tracks)) => format!("replace with {}", tracks.len()),
+        Input::Command(Command::Restore(saved)) => format!("restore {}", saved.tracks.len()),
         input => format!("{input:?}"),
     }
 }

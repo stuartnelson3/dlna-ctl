@@ -1,6 +1,7 @@
 //! The settings of the user, and the rules for them. A frontend reads them
 //! from where it wants, for example from a TOML file.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use dlna_ctl_upnp::address::{AddressPolicy, HttpUrl, UrlError};
@@ -49,6 +50,10 @@ pub struct PlayerConfig {
     pub max_volume: Option<u16>,
     /// The volume at the start of the program.
     pub start_volume: Option<u16>,
+    /// Whether the next start has the same queue. Without it, yes.
+    pub remember_queue: Option<bool>,
+    /// Where the queue is kept, if not in the usual place.
+    pub queue_file: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -66,6 +71,9 @@ pub struct Settings {
     pub renderer: Option<HttpUrl>,
     pub finder: Finder,
     pub volume: VolumeRules,
+    /// For the frontend, which keeps the queue.
+    pub remember_queue: bool,
+    pub queue_file: Option<PathBuf>,
     pub stream_port: Option<u16>,
 }
 
@@ -78,6 +86,8 @@ pub enum ConfigError {
     SearchTime,
     /// A port below 1024 needs root on many systems.
     StreamPort,
+    /// Without a full path, it would depend on the current directory.
+    QueueFile,
 }
 
 impl Config {
@@ -94,6 +104,10 @@ impl Config {
         if self.stream.port.is_some_and(|port| port < 1024) {
             return Err(ConfigError::StreamPort);
         }
+        let queue_file = self.player.queue_file.as_ref();
+        if queue_file.is_some_and(|path| !path.is_absolute()) {
+            return Err(ConfigError::QueueFile);
+        }
         Ok(Settings {
             server: location(&self.server).map_err(ConfigError::ServerLocation)?,
             renderer: location(&self.renderer).map_err(ConfigError::RendererLocation)?,
@@ -106,6 +120,8 @@ impl Config {
                 start: Some(self.player.start_volume.unwrap_or(START_VOLUME)),
                 max: self.player.max_volume,
             },
+            queue_file: self.player.queue_file.clone(),
+            remember_queue: self.player.remember_queue.unwrap_or(true),
             stream_port: self.stream.port,
         })
     }

@@ -9,7 +9,8 @@ use dlna_ctl_core::config::Config;
 use dlna_ctl_core::controller::{AddError, AddMode, Added, Controller, Handle};
 use dlna_ctl_core::library::LibraryError;
 use dlna_ctl_core::player::{Command, PlayerError, StopResult};
-use dlna_ctl_core::queue::Track;
+use dlna_ctl_core::queue::{Cursor, Track};
+use dlna_ctl_core::saved::{RestoreError, Restored, SavedQueue};
 use dlna_ctl_core::snapshot::{GapReason, NextTrack, Playback, Snapshot};
 use dlna_ctl_upnp::address::AddressPolicy;
 use dlna_ctl_upnp::didl::{Object, ObjectId};
@@ -577,5 +578,111 @@ fn the_library_can_be_browsed() {
     player.handle.add_container(album, AddMode::Append);
     let now = player.wait("the album", |now| now.queue.len() == 2);
     assert_eq!(now.playback, Playback::Idle);
+    player.quit();
+}
+
+/// The queue of a player that is on pause in the second track of the album.
+fn saved_queue() -> SavedQueue {
+    let mut player = Player::playing(vec![file("one", 1, 20), file("two", 2, 90)], Mode::Normal);
+    player.wait("the second track", |now| {
+        let position = now.current.as_ref().and_then(|current| current.position);
+        Player::title(now) == "two" && position.is_some_and(|at| at.reported.as_secs() >= 1)
+    });
+    player.handle.send(Command::Pause);
+    let now = player.wait("the pause", |now| now.playback == Playback::Paused);
+    let server = player.handle.server().blocking_recv().unwrap().unwrap();
+    assert_eq!(server.location, player.fakes.server.as_str());
+    let saved = SavedQueue::new(server, &now);
+    assert_eq!((saved.tracks.len(), saved.cursor), (2, Cursor::At(1)));
+    player.quit();
+    saved
+}
+
+fn restored(player: &Player, saved: SavedQueue) -> Result<Restored, RestoreError> {
+    player.handle.restore(saved).blocking_recv().unwrap()
+}
+
+#[test]
+fn a_queue_comes_back_and_goes_on_only_after_play() {
+    let saved = saved_queue();
+    let position = saved.position;
+    // The same server with a new port, and with a new first track.
+    let files = vec![file("one", 1, 20), file("two", 2, 90)];
+    let mut player = Player::new(files, Mode::Normal);
+    let result = restored(&player, saved);
+    let expected = Restored {
+        tracks: 2,
+        missing: 0,
+    };
+    assert_eq!(result, Ok(expected));
+    let now = player.handle.settled().blocking_recv().unwrap();
+    assert_eq!(
+        (now.playback, Player::title(&now)),
+        (Playback::Paused, "two")
+    );
+    let current = now.current.as_ref().unwrap();
+    assert_eq!(current.position.unwrap().reported, position);
+    assert_eq!(player.commands(), [""; 0]);
+
+    player.handle.send(Command::Play);
+    player.wait("the music", |now| now.playback == Playback::Playing);
+    let first = player.frames()[0];
+    let earliest = numbers(2, 90).nth(5).unwrap();
+    assert!(first >= earliest, "{first} {earliest}");
+    player.quit();
+}
+
+#[test]
+fn only_tracks_that_are_still_there_come_back() {
+    let saved = saved_queue();
+    let mut player = Player::new(vec![file("two", 2, 90)], Mode::Normal);
+    let expected = Restored {
+        tracks: 1,
+        missing: 1,
+    };
+    assert_eq!(restored(&player, saved.clone()), Ok(expected));
+    let now = player.handle.settled().blocking_recv().unwrap();
+    assert_eq!((now.queue_index, Player::title(&now)), (Some(0), "two"));
+    assert_eq!(now.error, Some(PlayerError::SavedTracksMissing(1)));
+    // It never takes the place of what the user has now.
+    assert_eq!(restored(&player, saved), Err(RestoreError::NotEmpty));
+    player.quit();
+}
+
+#[test]
+fn a_queue_of_another_server_does_not_come_back() {
+    let saved = saved_queue();
+    let mut player = Player::new(two_tracks(), Mode::Normal);
+    let mut other = saved.clone();
+    other.server.udn = Some("uuid:another".to_string());
+    assert_eq!(restored(&player, other), Err(RestoreError::OtherServer));
+    assert_eq!(player.handle.snapshot().queue.len(), 0);
+    assert_eq!(player.handle.snapshot().error, None);
+    player.quit();
+
+    // The right one, but its first scan did not end.
+    let mut player = Player::new(vec![], Mode::Normal);
+    assert_eq!(restored(&player, saved), Err(RestoreError::NotReady));
+    let now = player.handle.settled().blocking_recv().unwrap();
+    assert_eq!(now.error, Some(PlayerError::SavedQueueWaits));
+    player.quit();
+}
+
+#[test]
+fn new_tracks_come_after_the_restored_ones() {
+    let saved = saved_queue();
+    let files = vec![file("one", 1, 20), file("two", 2, 90), file("three", 3, 15)];
+    let mut player = Player::new(files, Mode::Normal);
+    let result = player.handle.restore(saved.clone());
+    let (_, titles) = add(&player, &["three"], AddMode::Append);
+    assert!(result.blocking_recv().unwrap().is_ok());
+    assert_eq!(titles, strings(&["one", "two", "three"]));
+    // A clear also counts for what is on its way.
+    player.handle.send(Command::Clear);
+    let result = player.handle.restore(saved);
+    player.handle.send(Command::Clear);
+    assert!(result.blocking_recv().is_err());
+    let now = player.handle.settled().blocking_recv().unwrap();
+    assert_eq!((now.queue.len(), now.adding), (0, 0));
     player.quit();
 }

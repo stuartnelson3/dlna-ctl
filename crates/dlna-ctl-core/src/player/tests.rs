@@ -2454,3 +2454,71 @@ fn a_change_at_the_amp_shows_after_two_seconds() {
         assert!(expected.contains(&polls), "{polls} polls, {is_playing}");
     }
 }
+
+// The queue from the last time
+
+fn restore(sim: &mut Sim, tracks: Vec<Track>, cursor: Cursor, position: u64) -> Vec<Effect> {
+    sim.command(Command::Restore(SavedPlace {
+        tracks,
+        cursor,
+        position: seconds(position),
+    }))
+}
+
+#[test]
+fn a_restored_queue_goes_on_at_its_place_when_the_user_says_so() {
+    let mut sim = Sim::new(vec![]);
+    assert_eq!(restore(&mut sim, tracks(3), Cursor::At(1), 50), []);
+    let place = Place {
+        entry: sim.entry(1),
+        position: seconds(50),
+    };
+    assert_eq!(sim.state.phase, Phase::Paused(place));
+    sim.wait_for_poll();
+    sim.poll(Stopped, None, None);
+    let effects = sim.command(Command::Play);
+    assert_eq!(sim.opened_at(&effects), (sim.entry(1).id, seconds(50)));
+}
+
+#[test]
+fn a_restored_queue_keeps_its_cursor_without_a_current_track() {
+    let mut sim = Sim::new(vec![]);
+    restore(&mut sim, tracks(3), Cursor::Before(2), 0);
+    assert_eq!(
+        (&sim.state.phase, sim.cursor()),
+        (&Phase::Idle, Cursor::Before(2))
+    );
+    let effects = sim.command(Command::Play);
+    assert_eq!(sim.opened_at(&effects).0, sim.entry(2).id);
+}
+
+#[test]
+fn a_restored_place_is_possible() {
+    // Only a joined stream can start in the middle, and never after the end.
+    for (track, position, expected) in [(mp3("a"), 50, 0), (flac("a"), 900, 199)] {
+        let mut sim = Sim::new(vec![]);
+        restore(&mut sim, vec![track], Cursor::At(0), position);
+        assert!(matches!(&sim.state.phase, Phase::Paused(place)
+            if place.position == seconds(expected)));
+    }
+    let mut sim = Sim::new(vec![]);
+    restore(&mut sim, tracks(1), Cursor::At(9), 0);
+    assert_eq!(sim.cursor(), Cursor::Before(1));
+}
+
+#[test]
+fn a_restored_queue_never_takes_the_place_of_another() {
+    let mut sim = Sim::joined(tracks(1));
+    assert_eq!(restore(&mut sim, tracks(3), Cursor::At(1), 50), []);
+    assert_eq!(sim.state.queue.entries().len(), 1);
+    sim.following();
+}
+
+#[test]
+fn a_queue_comes_back_also_when_the_amp_is_offline() {
+    let mut sim = Sim::new(vec![]);
+    sim.wait_for_poll();
+    sim.reply(NO_REPLY);
+    restore(&mut sim, tracks(2), Cursor::At(0), 5);
+    assert_eq!(sim.state.queue.entries().len(), 2);
+}

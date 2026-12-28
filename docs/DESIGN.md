@@ -389,6 +389,21 @@ The amp drives speakers directly, so a wrong value is loud.
 - **After an outage**, the player reads the volume. If it is louder than before, the player sets the old one. The SA2 came back with 40 in place of 12, see `docs/SA2.md`. A person can also make it louder during the outage, and then this undoes it.
 - Both come before each other request, except for `Stop`. So nothing plays at a wrong volume. A renderer without a volume plays as usual.
 
+### The queue from the last time
+
+`memory.rs` in the terminal crate keeps the queue in a file. It is a frontend with its own `Handle`, like the media controls. `saved.rs` in the core has the rules, without I/O.
+
+1. **Write.** It looks at the snapshot once a second, and writes the file if the queue or its cursor changed. A new position alone is written every 30 s. A quit writes the exact position, before the `Stop`.
+2. **Read.** At the next start, `Handle::restore` goes into the line of additions, so everything that the user adds comes after it. A clear ends it.
+3. **Check the server.** The file has the `UDN` and the address of the media server. One of them must be the same. The `UDN` stays when a server moves, and the address stays when a server makes a new `UDN` at each start. A hash would say nothing more than the `UDN`.
+4. **Check each track.** The server must know the ID, and the title or the length must be the same. So a corrected tag does no harm, but an ID that names another file does not count. The format comes from the server, and never from the file.
+5. **Go on.** The phase becomes `Paused` at the old place, so nothing goes to the amp before the user says so. A file that is not FLAC starts at its beginning.
+
+- **If the server does not answer or has none of the tracks**, the file stays, and the player tries again every 10 s for 10 minutes. `dlna-rs` is empty until its first scan ends.
+- **An empty queue does not replace the file**, unless the queue had something or the user cleared it. So a start with another server does not lose the queue. A new queue on the other server does replace it, because there is only one file.
+- **Four requests run at the same time.** `dlna-rs` needs about 60 ms for one track in a large library.
+- A lock on `queue.lock` gives the file to one program. A new file takes the place of the old one in one step, so a crash leaves one of them.
+
 ## What the snapshot says about the next track
 
 The snapshot has one value for the change to the next track, and the frontend turns it into words:
@@ -416,7 +431,7 @@ It describes the file on the server. The amp may resample, so no name and no tex
 | Driver | `dlna-ctl-core` | It runs the effects of `step` on its own thread, and sends the results back. It decides nothing |
 | `Controller` and `Handle` | `dlna-ctl-core` | The controller starts and ends the player. A handle sends commands and reads snapshots |
 
-A `Handle` is cheap to clone. Several frontends can use one player at the same time. The program has three: the terminal, the media controls of the desktop (`mpris.rs`), and a socket for scripts (`socket.rs`).
+A `Handle` is cheap to clone. Several frontends can use one player at the same time. The program has four: the terminal, the media controls of the desktop (`mpris.rs`), a socket for scripts (`socket.rs`), and the file with the queue (`memory.rs`).
 
 A reply on the socket must tell the truth. So it uses `Handle::settled()`, which gives the snapshot after the player handled all earlier commands of that handle. The amp can still refuse the command after that, and then `status` has the error. A change of the volume waits up to 1 s for the new value, because the amp is the one who knows it.
 
