@@ -60,6 +60,14 @@ pub enum TrackError {
     Connection(HttpError),
 }
 
+impl TrackError {
+    /// Whether the server is away, so that the same request can work later.
+    /// `dlna-rs` answers 503 until its first scan ends.
+    pub fn is_outage(&self) -> bool {
+        matches!(self, Self::Status(503) | Self::Connection(_))
+    }
+}
+
 enum Failure {
     /// Another try can help.
     Broken(HttpError),
@@ -319,6 +327,20 @@ mod tests {
         }
         let (text, result, _) = read_from(replies).await;
         assert_eq!((text.as_str(), result), ("01234567", Ok(())));
+    }
+
+    #[test]
+    fn only_a_server_that_is_away_can_come_back() {
+        for (error, expected) in [
+            (TrackError::Status(503), true),
+            (TrackError::Connection(HttpError::Timeout), true),
+            (TrackError::Status(404), false),
+            (TrackError::Status(500), false),
+            (TrackError::FileChanged, false),
+            (TrackError::CannotContinue, false),
+        ] {
+            assert_eq!(error.is_outage(), expected, "{error:?}");
+        }
     }
 
     #[tokio::test]

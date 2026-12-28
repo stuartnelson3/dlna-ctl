@@ -181,7 +181,7 @@ impl State {
         let position = current.and_then(|current| current.position);
         let is_active = matches!(
             snapshot.playback,
-            Playback::Starting | Playback::Playing | Playback::Paused
+            Playback::Starting | Playback::Waiting | Playback::Playing | Playback::Paused
         );
         let follows = snapshot
             .queue_index
@@ -189,7 +189,7 @@ impl State {
         Self {
             status: match snapshot.playback {
                 // A widget then shows the button for a pause, which works.
-                Playback::Starting | Playback::Playing => "Playing",
+                Playback::Starting | Playback::Waiting | Playback::Playing => "Playing",
                 Playback::Paused => "Paused",
                 Playback::Idle | Playback::Stopped | Playback::OtherApp => "Stopped",
             },
@@ -567,6 +567,7 @@ mod tests {
         for (playback, status) in [
             (Playback::Idle, "Stopped"),
             (Playback::Starting, "Playing"),
+            (Playback::Waiting, "Playing"),
             (Playback::Playing, "Playing"),
             (Playback::Paused, "Paused"),
             (Playback::Stopped, "Stopped"),

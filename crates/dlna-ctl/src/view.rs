@@ -292,6 +292,7 @@ fn track_line(now: &Snapshot) -> Line<'_> {
         Playback::Idle => return "Nothing plays".dim().into(),
         Playback::OtherApp => return "Another app uses the amplifier".yellow().into(),
         Playback::Starting => "Starting ".yellow(),
+        Playback::Waiting => "Waiting ".yellow(),
         Playback::Playing => "Playing ".green(),
         Playback::Paused => "Paused ".yellow(),
         Playback::Stopped => "Stopped ".into(),
@@ -355,6 +356,11 @@ fn message_line(app: &App, now: &Snapshot, width: u16) -> Line<'static> {
     if now.adding > 0 {
         return "Adding tracks...".yellow().into();
     }
+    if now.playback == Playback::Waiting {
+        return "The media server is away. The music goes on when it is back."
+            .yellow()
+            .into();
+    }
     if let Some(place) = &now.coming {
         return text::coming(place, now.seek_from).yellow().into();
     }
@@ -365,7 +371,7 @@ fn message_line(app: &App, now: &Snapshot, width: u16) -> Line<'static> {
 /// stays when there is not enough room.
 fn key_line(app: &App, now: &Snapshot, width: u16) -> Line<'static> {
     let space = match now.playback {
-        Playback::Starting | Playback::Playing => "pause",
+        Playback::Starting | Playback::Waiting | Playback::Playing => "pause",
         _ => "play",
     };
     let has_filter = !app.level.filter.is_empty();
@@ -769,6 +775,16 @@ mod tests {
             assert!(text.contains(&expected), "{text}");
             assert!(text.contains(&marked), "{text}");
         }
+    }
+
+    #[test]
+    fn a_wait_for_the_media_server_is_not_an_error() {
+        let app = app(vec![]);
+        let mut now = snapshot(0);
+        now.playback = Playback::Waiting;
+        let text = text_of(&app, &now);
+        assert!(text.contains("Waiting"), "{text}");
+        assert!(text.contains("The media server is away."), "{text}");
     }
 
     #[test]

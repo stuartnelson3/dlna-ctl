@@ -15,12 +15,17 @@ use dlna_ctl_upnp::stream_server::OpenError;
 use crate::library::LibraryError;
 use crate::pacing::{Pace, Progress};
 use crate::queue::{Entry, EntryId, Queue, Track};
-use crate::stream::{LastPosition, Place, Segment, Source, Stream, Unfit};
+use crate::stream::{Failure, LastPosition, Place, Segment, Source, Stream, Unfit};
 
 /// How long the amp can report an old state after a command.
 const SETTLE: Duration = Duration::from_secs(3);
 /// The longest wait for the first `PLAYING`. The SA2 needed up to 9.5 s.
 const START_LIMIT: Duration = Duration::from_secs(20);
+/// The longest wait for a media server that is away. Later than that, music
+/// would be a surprise.
+const SERVER_LIMIT: Duration = Duration::from_secs(120);
+/// Before the next try. The feeder also tries for some seconds each time.
+const SERVER_PAUSE: Duration = Duration::from_secs(2);
 const POLL_PLAYING: Duration = Duration::from_secs(1);
 const POLL_IDLE: Duration = Duration::from_secs(2);
 /// Someone can change the volume at the amp.
@@ -130,7 +135,7 @@ pub enum AmpError {
 /// What the feeder says about a joined stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum News {
-    /// The port is open.
+    /// The port is open, and the first audio is there.
     Ready(HttpUrl),
     PortFailed(OpenError),
     /// The amp asked for the stream.
@@ -303,6 +308,24 @@ pub(crate) struct Starting {
     not_before: Duration,
     retries: u32,
     is_opened: bool,
+    /// The media server is away. This start tries again until it is back.
+    outage: Option<Outage>,
+}
+
+/// Why a start waits for the media server, and how long.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Outage {
+    until: Duration,
+    /// What the user sees after that.
+    error: PlayerError,
+}
+
+impl Starting {
+    /// Whether the amp got nothing of this start, because the media server is
+    /// away.
+    pub(crate) fn is_waiting(&self) -> bool {
+        self.outage.is_some() && matches!(self.stage, Stage::Clear | Stage::Port)
+    }
 }
 
 /// What a start waits for.
@@ -310,7 +333,7 @@ pub(crate) struct Starting {
 enum Stage {
     /// The end of the old music. Then the port, for a joined stream.
     Clear,
-    /// The URL of the port.
+    /// The URL of the port. It comes with the first audio.
     Port,
     /// `SetAVTransportURI`
     Load,
@@ -589,6 +612,7 @@ impl PlayerState {
             Input::Shutdown => self.shut_down(),
         }
         self.check_start_limit();
+        self.check_server_limit();
     }
 
     fn command(&mut self, command: Command) {
@@ -853,6 +877,7 @@ impl PlayerState {
             not_before: Duration::ZERO,
             retries: 0,
             is_opened: false,
+            outage: None,
         });
     }
 
@@ -1022,6 +1047,13 @@ impl PlayerState {
                 following.pause_wanted = None;
                 following.seek_wanted = None;
             }
+            // The user can go on at this place later.
+            Phase::Starting(starting) if starting.is_waiting() => {
+                if let Some(place) = starting.stream.first_place() {
+                    self.phase = Phase::Paused(place);
+                    self.error = Some(PlayerError::Offline);
+                }
+            }
             Phase::Starting(starting) => {
                 // If the amp got the `Play`, the next poll shows it.
                 let is_its_play =
@@ -1148,6 +1180,41 @@ impl PlayerState {
         self.phase = Phase::Stopping(Halt::Stopped);
     }
 
+    /// The media server is away, and the amp played all that it had. Goes on
+    /// at `failure` when the server is back.
+    fn wait_for_server(&mut self, failure: Failure) {
+        let Failure { place, error } = failure;
+        // The failure can be about a track that is no longer the next one.
+        if !self.is_current(place.entry.id) {
+            return self.next_track();
+        }
+        let until = match &self.phase {
+            Phase::Starting(Starting {
+                outage: Some(outage),
+                ..
+            }) => outage.until,
+            _ => self.now + SERVER_LIMIT,
+        };
+        // The missing audio is a good reason why the amp ran dry.
+        self.has_run_dry = false;
+        let error = PlayerError::TrackFailed(place.entry.clone(), error);
+        self.start(place);
+        if let Phase::Starting(starting) = &mut self.phase {
+            starting.outage = Some(Outage { until, error });
+            starting.not_before = self.now + SERVER_PAUSE;
+        }
+    }
+
+    fn check_server_limit(&mut self) {
+        if let Phase::Starting(starting) = &self.phase
+            && starting.is_waiting()
+            && let Some(outage) = &starting.outage
+            && self.now >= outage.until
+        {
+            self.give_up(outage.error.clone());
+        }
+    }
+
     fn check_start_limit(&mut self) {
         if let Phase::Starting(starting) = &self.phase
             && let Stage::Sound {
@@ -1189,6 +1256,13 @@ impl PlayerState {
             self.transport = Some(poll.state);
         }
         match &mut self.phase {
+            // The wait is long enough for someone to use another app.
+            Phase::Starting(starting) if starting.is_waiting() => {
+                if is_foreign && is_playing {
+                    self.transport = Some(poll.state);
+                    self.phase = Phase::Detached;
+                }
+            }
             Phase::Starting(starting) => {
                 let Stage::Sound {
                     since,
@@ -1264,11 +1338,7 @@ impl PlayerState {
         }
         let is_joined = following.stream.source == Source::Joined;
         if following.stream.is_over(&following.last, poll.state, now) {
-            if following.stream.has_failed {
-                self.phase = Phase::Stopping(Halt::Stopped);
-            } else {
-                self.stream_ended();
-            }
+            self.stream_ended();
             return;
         }
         match poll.state {
@@ -1320,9 +1390,13 @@ impl PlayerState {
         {
             self.moved_to(end);
         }
-        // If the queue changed, `moved_to` already did this.
-        if let Phase::Following(_) = self.phase {
-            self.next_track();
+        // If the queue changed, `moved_to` already started another track.
+        if let Phase::Following(following) = &self.phase {
+            match following.stream.failure.clone() {
+                Some(failure) if failure.error.is_outage() => self.wait_for_server(failure),
+                Some(_) => self.phase = Phase::Stopping(Halt::Stopped),
+                None => self.next_track(),
+            }
         }
     }
 
@@ -1460,13 +1534,21 @@ impl PlayerState {
                 }
             }
             News::TrackFailed { entry, error, end } => {
-                stream.end = Some(end);
-                stream.has_failed = true;
-                let error = PlayerError::TrackFailed(entry, error);
-                if end.is_zero() {
-                    self.give_up(error);
-                } else {
-                    self.error = Some(error);
+                stream.fail(entry.clone(), error.clone(), end);
+                let failure = stream.failure.clone();
+                let has_sound = !end.is_zero();
+                match failure.filter(|_| error.is_outage()) {
+                    // First, the amp plays what it has.
+                    Some(_) if has_sound => {}
+                    Some(failure) => self.wait_for_server(failure),
+                    None => {
+                        let error = PlayerError::TrackFailed(entry, error);
+                        if has_sound {
+                            self.error = Some(error);
+                        } else {
+                            self.give_up(error);
+                        }
+                    }
                 }
             }
         }
@@ -1628,7 +1710,7 @@ impl PlayerState {
         }
         // Until the amp has our `Play`, a poll says nothing about it.
         let is_loading = matches!(&self.phase, Phase::Starting(starting)
-            if !matches!(starting.stage, Stage::Sound { .. }));
+            if !matches!(starting.stage, Stage::Sound { .. }) && !starting.is_waiting());
         if is_loading {
             return None;
         }

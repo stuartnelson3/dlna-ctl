@@ -124,6 +124,7 @@ pub fn player_error(error: &PlayerError) -> String {
 
 fn track_error(error: &FlacTrackError) -> &'static str {
     match error {
+        FlacTrackError::File(TrackError::Status(503)) => "the media server is not ready.",
         FlacTrackError::File(TrackError::Status(_)) => "the media server refused the file.",
         FlacTrackError::File(TrackError::FileChanged) => "the file changed on the media server.",
         FlacTrackError::File(TrackError::CannotContinue | TrackError::Connection(_)) => {

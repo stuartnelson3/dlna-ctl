@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use dlna_ctl_upnp::address::HttpUrl;
 use dlna_ctl_upnp::av_transport::TransportState;
+use dlna_ctl_upnp::flac_track::FlacTrackError;
 
 use crate::pacing::Progress;
 use crate::queue::{Entry, EntryId};
@@ -54,6 +55,14 @@ pub enum Source {
     Direct,
 }
 
+/// What ended a stream too early.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    /// The first audio that is not in the stream.
+    pub place: Place,
+    pub error: FlacTrackError,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stream {
     pub source: Source,
@@ -66,7 +75,7 @@ pub struct Stream {
     /// or the media server gives the length.
     pub end: Option<Duration>,
     /// The end came too early, because a track could not be read.
-    pub has_failed: bool,
+    pub failure: Option<Failure>,
     /// The track that could not follow, and why.
     pub unfit: Option<(EntryId, Unfit)>,
 }
@@ -87,7 +96,7 @@ impl Stream {
                 offset,
             }],
             end,
-            has_failed: false,
+            failure: None,
             unfit: None,
         }
     }
@@ -118,6 +127,20 @@ impl Stream {
     pub fn went_on(&mut self, segment: Segment) -> usize {
         self.segments.push(segment);
         self.segments.len() - 1
+    }
+
+    /// The stream ends at `end`, because it got no more of this track.
+    pub fn fail(&mut self, entry: Entry, error: FlacTrackError, end: Duration) {
+        let position = match self.segments.last() {
+            Some(last) if last.entry.id == entry.id => last.offset + end.saturating_sub(last.start),
+            // The track never began.
+            _ => Duration::ZERO,
+        };
+        self.end = Some(end);
+        self.failure = Some(Failure {
+            place: Place { entry, position },
+            error,
+        });
     }
 
     /// The number of the segment that plays at `position`.
@@ -193,6 +216,7 @@ mod tests {
     use super::*;
     use crate::queue::Queue;
     use crate::test_support::{mp3, tracks};
+    use dlna_ctl_upnp::track_reader::TrackError;
 
     const fn seconds(seconds: u64) -> Duration {
         Duration::from_secs(seconds)
@@ -248,6 +272,23 @@ mod tests {
             assert_eq!(place.entry, entries()[track], "{position}");
             assert_eq!(place.position, seconds(in_track), "{position}");
         }
+    }
+
+    #[test]
+    fn a_failure_has_the_place_of_the_missing_audio() {
+        let error = FlacTrackError::File(TrackError::Status(503));
+        for (track, end, position) in [(2, 65, 25), (1, 40, 0)] {
+            let mut stream = stream();
+            let entry = entries()[track].clone();
+            stream.fail(entry.clone(), error.clone(), seconds(end));
+            let position = seconds(position);
+            assert_eq!(stream.failure.unwrap().place, Place { entry, position });
+        }
+        // The first track began in the middle.
+        let entry = entries()[0].clone();
+        let mut stream = Stream::new(Source::Joined, entry.clone(), seconds(50));
+        stream.fail(entry, error, Duration::ZERO);
+        assert_eq!(stream.failure.unwrap().place.position, seconds(50));
     }
 
     #[test]

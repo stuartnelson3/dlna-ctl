@@ -49,7 +49,7 @@ fn build(name: &'static str, track: u8, frames: u16, rate: u32, large: u16) -> F
         mime: "audio/flac",
         bytes,
         duration: Duration::from_millis(samples * 1000 / u64::from(rate)),
-        breaks_at: None,
+        breaks_at: 0,
     }
 }
 
@@ -60,7 +60,7 @@ pub fn other(name: &'static str) -> File {
         mime: "audio/mpeg",
         bytes: vec![0x55; 20_000],
         duration: super::OTHER_LENGTH,
-        breaks_at: None,
+        breaks_at: 0,
     }
 }
 

@@ -74,7 +74,6 @@ impl Feeder {
                 Ok(server) => server,
                 Err(error) => return tell(News::PortFailed(error)),
             };
-            tell(News::Ready(server.url().clone()));
             tokio::join!(
                 feed(place, &server, &surroundings, incoming, &tell),
                 watch_port(&server, &closes, &tell),
@@ -254,7 +253,8 @@ struct Joined<'a, Tell> {
     /// Opens the track of the last [`Order::GoOn`], while the old one still
     /// flows. It has at most one task.
     opening: JoinSet<(u64, Option<Opened>)>,
-    /// Missing until the first frame gives the format.
+    /// Missing until the first frame gives the format. From then on, the amp
+    /// can ask for the stream.
     joiner: Option<Joiner>,
     sent: Sent,
     opened_at: Instant,
@@ -295,6 +295,8 @@ impl<Tell: Fn(News)> Joined<'_, Tell> {
         let joiner = self.joiner.take().unwrap_or_else(|| {
             let joiner = Joiner::new(format);
             self.server.send(joiner.header());
+            self.opened_at = Instant::now();
+            (self.tell)(News::Ready(self.server.url().clone()));
             joiner
         });
         let start = joiner.format().duration(joiner.samples());

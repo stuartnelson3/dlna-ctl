@@ -2,6 +2,7 @@ use std::io::ErrorKind;
 use std::time::Instant;
 
 use dlna_ctl_upnp::flac::FlacError;
+use dlna_ctl_upnp::track_reader::TrackError;
 use proptest::prelude::*;
 
 use super::checker::{Event, check};
@@ -1106,6 +1107,175 @@ fn a_failed_media_server_ends_the_queue() {
     assert_eq!(sim.accept(), [Effect::CloseStream]);
     assert_eq!(sim.state.phase, Phase::Stopped(None));
     assert_eq!(sim.state.error, Some(failed));
+}
+
+/// The media server is away, before `end` in the stream.
+fn outage(sim: &mut Sim, index: usize, end: u64) -> Vec<Effect> {
+    let entry = sim.entry(index);
+    let error = FlacTrackError::File(TrackError::Status(503));
+    let end = seconds(end);
+    sim.news(News::TrackFailed { entry, error, end })
+}
+
+fn is_waiting(sim: &Sim) -> bool {
+    matches!(&sim.state.phase, Phase::Starting(starting) if starting.is_waiting())
+}
+
+/// A player that heard 1:30 of the first track, and waits for the server.
+fn waiting_at_1_30() -> Sim {
+    let mut sim = Sim::joined(tracks(3));
+    assert_eq!(outage(&mut sim, 0, 90), []);
+    // The amp still plays, so there is nothing to say yet.
+    assert_eq!(sim.state.error, None);
+    assert_eq!(sim.hears(Playing, 88), []);
+    sim.hears(Transitioning, 0);
+    sim.hears(Transitioning, 0);
+    assert_eq!(changes(&sim.hears(Transitioning, 0)), ["Stop"]);
+    sim.accept();
+    assert!(is_waiting(&sim));
+    sim
+}
+
+/// Waits for the next try. Another app does nothing in the meantime.
+fn next_try(sim: &mut Sim) -> Vec<Effect> {
+    for _ in 0..40 {
+        if sim.in_flight() == Some(AmpRequest::Poll) {
+            sim.poll(Stopped, None, None);
+        }
+        sim.now += Duration::from_millis(250);
+        let effects = sim.send(Input::Tick);
+        assert_eq!(changes(&effects), [""; 0]);
+        let is_open = |effect: &Effect| matches!(effect, Effect::OpenStream { .. });
+        if effects.iter().any(is_open) {
+            if sim.in_flight() == Some(AmpRequest::Poll) {
+                sim.poll(Stopped, None, None);
+            }
+            return effects;
+        }
+    }
+    panic!("no try: {:?}", sim.state.phase);
+}
+
+#[test]
+fn the_music_goes_on_at_the_same_place_after_an_outage() {
+    let mut sim = waiting_at_1_30();
+    let place = (sim.entry(0).id, seconds(90));
+    for _ in 0..3 {
+        let effects = next_try(&mut sim);
+        assert_eq!(sim.opened_at(&effects), place);
+        assert_eq!(changes(&outage(&mut sim, 0, 0)), [""; 0]);
+        assert!(is_waiting(&sim));
+    }
+    next_try(&mut sim);
+    sim.start_joined();
+    assert_eq!(sim.following().place().unwrap().position, seconds(90));
+    assert_eq!((sim.cursor(), &sim.state.error), (Cursor::At(0), &None));
+}
+
+#[test]
+fn the_wait_for_the_media_server_has_an_end() {
+    let mut sim = waiting_at_1_30();
+    let start = sim.now;
+    let mut tries = 0;
+    while is_waiting(&sim) {
+        if sim.in_flight() == Some(AmpRequest::Poll) {
+            sim.poll(Stopped, None, None);
+        }
+        sim.now += Duration::from_millis(250);
+        let effects = sim.send(Input::Tick);
+        let is_open = |effect: &Effect| matches!(effect, Effect::OpenStream { .. });
+        if effects.iter().any(is_open) {
+            tries += 1;
+            outage(&mut sim, 0, 0);
+        }
+    }
+    assert_eq!(sim.now - start, SERVER_LIMIT);
+    assert!((40..=60).contains(&tries), "{tries}");
+    assert_eq!(sim.state.phase, Phase::Stopped(None));
+    assert!(matches!(
+        sim.state.error,
+        Some(PlayerError::TrackFailed(..))
+    ));
+    assert_eq!(sim.state.queue.entries().len(), 3);
+}
+
+#[test]
+fn a_track_that_never_answers_does_not_make_the_wait_longer() {
+    let mut sim = waiting_at_1_30();
+    next_try(&mut sim);
+    sim.now += SERVER_LIMIT;
+    sim.send(Input::Tick);
+    assert!(sim.state.error.is_some() && !is_waiting(&sim));
+}
+
+#[test]
+fn a_start_also_waits_for_the_media_server() {
+    let mut sim = Sim::new(tracks(2));
+    sim.command(Command::Play);
+    assert_eq!(changes(&outage(&mut sim, 0, 0)), [""; 0]);
+    assert!(is_waiting(&sim));
+    let effects = next_try(&mut sim);
+    assert_eq!(sim.opened_at(&effects), (sim.entry(0).id, seconds(0)));
+}
+
+#[test]
+fn an_outage_between_two_tracks_starts_with_the_next_one() {
+    let mut sim = Sim::joined(tracks(3));
+    sim.sent(200);
+    outage(&mut sim, 1, 200);
+    // The user changes their mind in the meantime.
+    let removed = sim.entry(1).id;
+    sim.command(Command::Remove(removed));
+    let wanted = sim.entry(1).id;
+    sim.hears(Playing, 198);
+    sim.hears(Transitioning, 0);
+    sim.hears(Transitioning, 0);
+    assert_eq!(changes(&sim.hears(Transitioning, 0)), ["Stop"]);
+    let effects = sim.accept();
+    assert_eq!(sim.opened_at(&effects), (wanted, Duration::ZERO));
+    assert_eq!(sim.cursor(), Cursor::At(1));
+}
+
+#[test]
+fn the_user_can_end_the_wait_for_the_media_server() {
+    let mut sim = waiting_at_1_30();
+    sim.command(Command::Stop);
+    assert_eq!(sim.state.phase, Phase::Stopped(None));
+
+    let mut sim = waiting_at_1_30();
+    sim.command(Command::Pause);
+    let place = Place {
+        entry: sim.entry(0),
+        position: seconds(90),
+    };
+    assert_eq!(sim.state.phase, Phase::Paused(place));
+
+    // Another track gets a try at once.
+    let mut sim = waiting_at_1_30();
+    if sim.in_flight() == Some(AmpRequest::Poll) {
+        sim.poll(Stopped, None, None);
+    }
+    let effects = sim.command(Command::Next);
+    assert_eq!(sim.opened_at(&effects), (sim.entry(1).id, Duration::ZERO));
+}
+
+#[test]
+fn the_wait_for_the_media_server_respects_another_app() {
+    let mut sim = waiting_at_1_30();
+    sim.wait_for_poll();
+    sim.poll(Playing, Some("http://192.168.1.9/other"), Some(3));
+    assert_eq!(sim.state.phase, Phase::Detached);
+    sim.now += SERVER_PAUSE;
+    assert_eq!(changes(&sim.send(Input::Tick)), [""; 0]);
+}
+
+#[test]
+fn an_amp_that_goes_away_during_the_wait_keeps_the_place() {
+    let mut sim = waiting_at_1_30();
+    sim.wait_for_poll();
+    sim.reply(NO_REPLY);
+    assert!(matches!(&sim.state.phase, Phase::Paused(place) if place.position == seconds(90)));
+    assert_eq!(sim.state.error, Some(PlayerError::Offline));
 }
 
 #[test]

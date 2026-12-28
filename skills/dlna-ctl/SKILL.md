@@ -109,6 +109,8 @@ dlna-ctl replace ID1 ID2 ID3
   cannot be played.
 - The first sound needs up to 10 seconds, and the state is `starting` until then. That is normal:
   wait, and do not send the command again.
+- The state `waiting` means that the media server is away. The music goes on by itself when the
+  server is back, for up to two minutes. Tell the user, and send nothing.
 - After a skip or a seek, the old track plays on for about 5 seconds. `soon-title` and
   `soon-position` in `status` say what comes. A second `seek +30` in that time adds to the first.
 - `next	gap, ...` means a short silence before the next track. Only FLAC tracks with the same format

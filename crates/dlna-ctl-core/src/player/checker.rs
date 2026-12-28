@@ -5,6 +5,7 @@ use super::*;
 use crate::test_support::{flac, mp3, tracks, url};
 use TransportState::{Paused, Playing, Stopped, Transitioning};
 use dlna_ctl_upnp::flac::FlacError;
+use dlna_ctl_upnp::track_reader::TrackError;
 
 const fn seconds(seconds: u64) -> Duration {
     Duration::from_secs(seconds)
@@ -187,8 +188,18 @@ impl Checker {
             },
             (6, Some(entry)) => News::TrackFailed {
                 entry,
-                error: FlacTrackError::Flac(FlacError::Truncated),
-                end,
+                // The second one is an outage of the media server.
+                error: if value.is_multiple_of(2) {
+                    FlacTrackError::Flac(FlacError::Truncated)
+                } else {
+                    FlacTrackError::File(TrackError::Status(503))
+                },
+                // Often, the track fails before any audio.
+                end: if value.is_multiple_of(4) || value % 4 == 1 {
+                    Duration::ZERO
+                } else {
+                    end
+                },
             },
             (7, Some(entry)) => News::WentOn {
                 number,
@@ -280,6 +291,12 @@ impl Checker {
         assert!(self.volume_writes <= self.volume_reasons);
         assert!(self.stops_after_shutdown <= 1);
         let state = &self.state;
+        // A wait for the media server has an end.
+        if let Phase::Starting(starting) = &state.phase
+            && let Some(outage) = &starting.outage
+        {
+            assert!(!starting.is_waiting() || self.now < outage.until);
+        }
         let is_quiet = matches!(
             state.phase,
             Phase::Idle | Phase::Stopped(_) | Phase::Paused(_) | Phase::Detached

@@ -41,6 +41,8 @@ pub enum Playback {
     Idle,
     /// The amp needs some seconds before the first sound.
     Starting,
+    /// The media server is away. The music goes on when it is back.
+    Waiting,
     Playing,
     Paused,
     Stopped,
@@ -137,6 +139,7 @@ fn queue_index(state: &PlayerState) -> Option<usize> {
 fn playback(state: &PlayerState) -> Playback {
     match &state.phase {
         Phase::Idle | Phase::Stopping(Halt::Idle) => Playback::Idle,
+        Phase::Starting(starting) if starting.is_waiting() => Playback::Waiting,
         Phase::Starting(_) => Playback::Starting,
         Phase::Following(_) if state.is_playing() => Playback::Playing,
         Phase::Following(_) | Phase::Paused(_) | Phase::Stopping(Halt::Paused(_)) => {
@@ -230,7 +233,7 @@ fn sent_reason(stream: &Stream, playing: usize, next: &Entry) -> Option<NextTrac
     if stream.source == Source::Direct {
         return Some(NextTrack::Gap(GapReason::NotFlac));
     }
-    if stream.has_failed {
+    if stream.failure.is_some() {
         return Some(NextTrack::Nothing);
     }
     let too_late = NextTrack::Gap(GapReason::ChangedTooLate);

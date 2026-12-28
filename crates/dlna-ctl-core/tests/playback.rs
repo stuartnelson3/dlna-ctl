@@ -14,7 +14,7 @@ use dlna_ctl_core::snapshot::{GapReason, NextTrack, Playback, Snapshot};
 use dlna_ctl_upnp::address::AddressPolicy;
 use dlna_ctl_upnp::didl::{Object, ObjectId};
 use support::flac::{BLOCK, file, file_at, loud, numbers, other};
-use support::{Fakes, File, Mode};
+use support::{Fakes, File, Files, Mode};
 
 struct Player {
     fakes: Fakes,
@@ -278,15 +278,56 @@ fn an_amp_that_never_opens_the_stream_is_reported() {
     player.quit();
 }
 
-#[test]
-fn a_media_server_that_fails_stops_the_queue() {
+/// The media server goes away after 2 s of the first track. Waits until the
+/// player notes that.
+fn waiting_for_the_server(state: Files) -> Player {
     let mut broken = file("one", 1, 30);
-    // The file breaks after 2 s of music.
-    broken.breaks_at = Some(broken.bytes.len() * 2 / 3);
-    let mut player = Player::playing(vec![broken, file("two", 2, 15)], Mode::LikeSa2);
-    let now = player.wait("the stop", |now| now.playback == Playback::Stopped);
-    assert!(matches!(now.error, Some(PlayerError::TrackFailed(..))));
+    broken.breaks_at = broken.bytes.len() * 2 / 3;
+    let player = Player::new(vec![broken, file("two", 2, 15)], Mode::LikeSa2);
+    player.fakes.set_files(state);
+    player.play_album();
+    let now = player.wait("the wait", |now| now.playback == Playback::Waiting);
     assert_eq!(Player::title(&now), "one");
+    assert_eq!(now.queue.len(), 2);
+    player
+}
+
+#[test]
+fn the_music_goes_on_when_the_media_server_is_back() {
+    for state in [Files::Gone, Files::NotReady] {
+        let mut player = waiting_for_the_server(state);
+        // The amp gets nothing until there is music again.
+        std::thread::sleep(Duration::from_secs(4));
+        assert_eq!(player.commands(), ["SetAVTransportURI", "Play", "Stop"]);
+        let before = player.frames();
+        assert_eq!(
+            before,
+            numbers(1, 30).take(before.len()).collect::<Vec<_>>()
+        );
+
+        player.fakes.set_files(Files::Ready);
+        player.wait("the music", |now| now.playback == Playback::Playing);
+        player.wait("the end", |now| now.playback == Playback::Idle);
+        // Not a frame is missing, and none plays twice.
+        let all = [before, player.frames()].concat();
+        let expected: Vec<u16> = numbers(1, 30).chain(numbers(2, 15)).collect();
+        assert_eq!(all, expected);
+        assert_eq!(player.handle.snapshot().error, None);
+        player.quit();
+    }
+}
+
+#[test]
+fn a_stop_ends_the_wait_for_the_media_server() {
+    let mut player = waiting_for_the_server(Files::Gone);
+    player.handle.send(Command::Stop);
+    player.wait("the stop", |now| now.playback == Playback::Stopped);
+    player.fakes.set_files(Files::Ready);
+    std::thread::sleep(Duration::from_secs(3));
+    let now = player.handle.snapshot();
+    assert_eq!(now.playback, Playback::Stopped);
+    assert_eq!((now.queue.len(), &now.error), (2, &None));
+    assert_eq!(player.commands(), ["SetAVTransportURI", "Play", "Stop"]);
     player.quit();
 }
 

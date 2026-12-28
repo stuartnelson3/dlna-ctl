@@ -286,6 +286,7 @@ fn playback(playback: Playback) -> &'static str {
         Playback::Idle => "idle",
         Playback::OtherApp => "other-app",
         Playback::Starting => "starting",
+        Playback::Waiting => "waiting",
         Playback::Playing => "playing",
         Playback::Paused => "paused",
         Playback::Stopped => "stopped",

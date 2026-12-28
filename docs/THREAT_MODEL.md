@@ -102,6 +102,7 @@ Count the bytes that arrive. Do not trust `Content-Length`.
 | Connect timeout | 3 s |
 | Total time for a request, except for audio | 10 s |
 | Wait for the next bytes of audio | 10 s, then up to three retries in a row |
+| Wait for a media server that is away | 2 minutes, with a new try 2 s after each failure. The port for the amp can be open in that time, and still answers only the amp |
 | Discovered devices | 64 |
 | Queue entries | 10,000 |
 

@@ -38,9 +38,21 @@ pub enum Mode {
     IgnoresStop,
 }
 
+/// Whether the media server sends its files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Files {
+    Ready,
+    /// It sends each file only up to [`File::breaks_at`], and closes.
+    Gone,
+    /// The same, but then it answers that it is not ready, like `dlna-rs`
+    /// before the end of its first scan.
+    NotReady,
+}
+
 /// Both devices. They end when this is dropped.
 pub struct Fakes {
     pub server: HttpUrl,
+    files: Arc<Mutex<Files>>,
     pub renderer: HttpUrl,
     pub amp: Amp,
     _runtime: Runtime,
@@ -53,8 +65,8 @@ pub struct File {
     pub mime: &'static str,
     pub bytes: Vec<u8>,
     pub duration: Duration,
-    /// The server ends each connection at this byte.
-    pub breaks_at: Option<usize>,
+    /// How much of it the server sends when it is not [`Files::Ready`].
+    pub breaks_at: usize,
 }
 
 /// A container of the media server.
@@ -87,10 +99,13 @@ impl Fakes {
             .build()
             .unwrap();
         let amp = Amp(Arc::new(Mutex::new(AmpState::new(mode))));
+        let files = Arc::new(Mutex::new(Files::Ready));
         let (server, renderer) = runtime.block_on(async {
             let library = Arc::new(albums);
+            let state = Arc::clone(&files);
             let server = serve(address, move |request| {
-                let reply = library_reply(&library, &request);
+                let files = *state.lock().unwrap();
+                let reply = library_reply(&library, files, &request);
                 async move { Some(reply) }
             })
             .await;
@@ -104,10 +119,16 @@ impl Fakes {
         });
         Self {
             server,
+            files,
             renderer,
             amp,
             _runtime: runtime,
         }
+    }
+
+    /// This is for the connections from now on.
+    pub fn set_files(&self, files: Files) {
+        *self.files.lock().unwrap() = files;
     }
 }
 
@@ -233,7 +254,7 @@ fn argument(request: &Request, name: &str) -> String {
         .replace("&amp;", "&")
 }
 
-fn library_reply(albums: &[Album], request: &Request) -> Reply {
+fn library_reply(albums: &[Album], state: Files, request: &Request) -> Reply {
     match request.target.as_str() {
         "/description.xml" => description("Library", &["ContentDirectory"]),
         "/ContentDirectory" if request.body.contains("<SearchCriteria>") => {
@@ -270,6 +291,12 @@ fn library_reply(albums: &[Album], request: &Request) -> Reply {
                 };
             };
             let start = request.range.unwrap_or(0);
+            if state == Files::NotReady && start >= file.breaks_at {
+                return Reply {
+                    head: "HTTP/1.1 503 Service Unavailable".to_string(),
+                    ..ok("")
+                };
+            }
             let total = file.bytes.len();
             let head = match request.range {
                 Some(_) => format!(
@@ -281,7 +308,7 @@ fn library_reply(albums: &[Album], request: &Request) -> Reply {
             Reply {
                 head,
                 body: file.bytes[start..].to_vec(),
-                breaks_at: file.breaks_at.map(|end| end.saturating_sub(start)),
+                breaks_at: (state != Files::Ready).then(|| file.breaks_at.saturating_sub(start)),
             }
         }
     }

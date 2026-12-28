@@ -131,6 +131,22 @@ The feeder reads a track only as fast as it sends it, so a connection can stay o
 
 If the server cannot send only the rest, or if the length of the file changed, report an error.
 
+### The media server is away
+
+A restart of the media server takes longer than the reserve of the amp. So a gap is certain, but the music can go on by itself after it. These errors count as an outage: no connection after the retries above, and the status 503. `dlna-rs` answers 503 until its first scan ends. All other errors are final.
+
+1. The stream ends at the last frame that arrived, and the amp plays to that place.
+2. The player sends `Stop`. The phase is `Starting` at that place, with an `outage`. The snapshot shows `Waiting`.
+3. Every 2 s, the feeder tries to open the track there. It tells the URL of the port only when it has the first audio. So the amp gets no request during the wait.
+4. The server is back, and the start goes on like any other.
+
+- **The wait ends after 2 minutes**, with the error of the last outage. Music that begins much later would be a surprise. Each new outage gets its own 2 minutes.
+- **The user can end it.** Stop, pause and a choice of another track work as in any `Starting`. Another track gets its own try at once.
+- **The polls go on.** If another app plays in the meantime, the phase becomes `Detached`. If the amp does not answer, it becomes `Paused` at the same place.
+- **A start waits too**, and so does the next track of a stream.
+- **Only joined streams wait.** The amp reads a direct track by itself, so nobody knows why it stopped.
+- The player does not keep the old stream open instead. Nobody measured how long the SA2 waits for audio, and a new stream works on every amp.
+
 To start inside a track, `flac_track.rs` searches for the place. FLAC does not have the same number of bytes for each second, but each frame has a number.
 
 1. Guess the byte from the size and the length of the file. Aim two seconds before the target.
@@ -205,7 +221,7 @@ The current track is not a field. `place_at` finds it from `stream` and `last_po
 | Phase | Meaning |
 |---|---|
 | `Idle` | We have put nothing on the amp |
-| `Starting` | We sent a stream and wait for the first `PLAYING` |
+| `Starting` | We sent a stream and wait for the first `PLAYING`. With an `outage`, it first waits for the media server |
 | `Following` | Our stream plays, or our direct track is on pause |
 | `Stopping` | The amp must stop, and then another phase follows |
 | `Paused` | We stopped our joined stream, and know where to go on |
@@ -288,7 +304,7 @@ Each of these is a way for a simpler design to fail. Each one needs a test.
 - **An old position belongs to an old stream.** Each new stream starts at zero. Clear `last_position` at each start, or `place_at` names the wrong track.
 - **An old key press arrives late.** When the amp goes offline, drop every user action that waits. A volume press must not take effect minutes later.
 - **The amp is offline, but the music plays.** Polls can fail while the stream works. Continue to send.
-- **The media server fails in the middle of a track.** The stream is then complete, but too short. Go to `Stopped` with an error. Do not start the next track, because the fault would then run through the whole queue. A FLAC file without any audio counts as such a fault.
+- **A track cannot be read any further.** The stream is then complete, but too short. In an outage, wait for the media server. After every other fault, go to `Stopped` with an error. Do not start the next track, because the fault would then run through the whole queue. A FLAC file without any audio counts as such a fault.
 - **An old result keeps the slot.** See "One request to the amp at a time".
 
 ## Cases
@@ -307,7 +323,8 @@ Each of these is a way for a simpler design to fail. Each one needs a test.
 | The amp opens the stream twice | Each request gets the stream from its start. The newest one wins |
 | The amp never opens the stream | An error that names the firewall. It also says to try again in two minutes, because the SA2 can refuse a stream after a lost connection |
 | This computer loses the network | The amp plays the reserve, often 4 to 5 seconds. Then rule 3 or 5 applies, and a resume starts a new stream |
-| The media server closes the connection | Ask for the rest. After three retries in a row without new data, an error |
+| The media server closes the connection | Ask for the rest. After three retries in a row without new data, the player waits for the server |
+| The media server restarts | The amp plays what arrived. The music goes on at the same place when the server is back, for up to 2 minutes |
 | Unknown `TrackURI` | Rule 1. Close the stream. Slow polls continue |
 | Stop in the middle of a track | Rule 3. Close the stream |
 | Another remote pauses a joined stream | Rule 5. Only our resume can go on |

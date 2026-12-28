@@ -44,6 +44,13 @@ pub enum FlacTrackError {
     Flac(FlacError),
 }
 
+impl FlacTrackError {
+    /// See [`TrackError::is_outage`].
+    pub fn is_outage(&self) -> bool {
+        matches!(self, Self::File(error) if error.is_outage())
+    }
+}
+
 impl From<TrackError> for FlacTrackError {
     fn from(error: TrackError) -> Self {
         Self::File(error)

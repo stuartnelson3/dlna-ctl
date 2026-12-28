@@ -37,6 +37,8 @@ It is tried with one amplifier, an Argon Audio SA2.
   depth and number of channels. Tracks of one album usually do.
 - Play other files too, such as MP3, with a gap between tracks. Say in
   words when there will be a gap, and why.
+- Go on by itself after a restart of the media server, if the track is
+  FLAC.
 - Show the current track with its length and a progress bar.
 - On Linux, work with the media keys and media widgets of the desktop, and
   with `playerctl` (MPRIS). They can make it quieter at once, and louder
@@ -128,9 +130,16 @@ port = 8202          # the port for the amplifier, to allow in a firewall
 A skip or a seek does not stop the music: the old track plays on until the
 new one arrives, after 5 to 6 seconds on the SA2. The bottom line shows what
 comes, for example `Soon: 2:20 (+2:00)`, and the bar goes to that place at
-once. Several presses add up. If the new track has another format or is not FLAC, or if the music is
-very quiet, there is a silence of 4 to 8 seconds in its place. The end of a
-pause also has one.
+once. Several presses add up. If the new track has another format or is not
+FLAC, or if the music is very quiet, there is a silence of 4 to 8 seconds
+in its place. The end of a pause also has one.
+
+If the media server goes away, the state is `Waiting`. The queue stays, and
+the music goes on at the same place when the server is back. After two
+minutes, `dlna-ctl` gives up, and you can press play later. An MP3 or
+another file that is not FLAC stops, because the amplifier reads it by
+itself. `dlna-rs` up to `v0.5.1` answers "not found" until its first scan
+ends, and that also stops the music.
 
 Each start sets the volume to 20, or to your `start_volume`. If the
 amplifier restarts and comes back louder, `dlna-ctl` sets the old volume
