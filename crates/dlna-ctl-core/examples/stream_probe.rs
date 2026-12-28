@@ -16,6 +16,7 @@ use dlna_ctl_upnp::av_transport::{AvTransport, PositionInfo, TransportState};
 use dlna_ctl_upnp::content_directory::ContentDirectory;
 use dlna_ctl_upnp::description;
 use dlna_ctl_upnp::didl::{Item, Object, ObjectId, Resource};
+use dlna_ctl_upnp::flac::{Frame, FrameReader};
 use dlna_ctl_upnp::flac_joiner::Joiner;
 use dlna_ctl_upnp::flac_track::FlacTrack;
 use dlna_ctl_upnp::metadata;
@@ -41,6 +42,14 @@ SERVER and RENDERER are description URLs. CONTAINER is the ID of an album.
   --burst S         with --amp-pause, how much more audio to send at once when
                     the pause ends (default 0)
   --ahead S         how much more audio to send at once at the start (default 0)
+  --reserve A,B     keep only this many seconds of audio in the renderer, and
+                    take the next number after each step. Ends if it runs dry
+  --step S          how long each reserve is tried (default 40)
+  --change-after S  at this second of the stream, go on with the next track in
+                    the same stream
+  --silence FILE    a FLAC file without sound, in the format of the tracks
+  --silence-after S send the silence at this second of the stream
+  --silence-for S   how much of it to send (default 30)
   --skip-after S    go to the next track when the stream is at this second; with
                     a pause, this is the stream after the pause
   --no-stop         do not send Stop before the new stream of a skip
@@ -76,6 +85,13 @@ struct Options {
     amp_pause: bool,
     burst: Duration,
     ahead: Duration,
+    /// Empty for the way of the program.
+    reserves: Vec<Duration>,
+    step: Duration,
+    change_after: Option<Duration>,
+    silence: Option<String>,
+    silence_after: Duration,
+    silence_for: Duration,
     skip_after: Option<Duration>,
     stop_before_skip: bool,
     keep_port: bool,
@@ -98,12 +114,29 @@ fn parse_options(arguments: impl IntoIterator<Item = String>) -> Result<Options,
         amp_pause: false,
         burst: Duration::ZERO,
         ahead: Duration::ZERO,
+        reserves: Vec::new(),
+        step: Duration::from_secs(40),
+        change_after: None,
+        silence: None,
+        silence_after: Duration::ZERO,
+        silence_for: Duration::from_secs(30),
         skip_after: None,
         stop_before_skip: true,
         keep_port: false,
         direct: false,
     };
     while let Some(argument) = arguments.next() {
+        match argument.as_str() {
+            "--reserve" => {
+                options.reserves = parse_reserves(&arguments.next().unwrap_or_default())?;
+                continue;
+            }
+            "--silence" => {
+                options.silence = Some(arguments.next().ok_or("--silence needs a file")?);
+                continue;
+            }
+            _ => {}
+        }
         let mut number = || {
             let number = arguments.next().and_then(|n| n.parse::<u32>().ok());
             number.ok_or(format!("{argument} needs a number"))
@@ -118,6 +151,10 @@ fn parse_options(arguments: impl IntoIterator<Item = String>) -> Result<Options,
             "--amp-pause" => options.amp_pause = true,
             "--burst" => options.burst = seconds(number()?),
             "--ahead" => options.ahead = seconds(number()?),
+            "--step" => options.step = seconds(number()?),
+            "--change-after" => options.change_after = Some(seconds(number()?)),
+            "--silence-after" => options.silence_after = seconds(number()?),
+            "--silence-for" => options.silence_for = seconds(number()?),
             "--first" => options.skip = from_one(number()?)?,
             "--count" => options.count = Some(from_one(number()?)? as usize + 1),
             "--start-at" => options.start_at = seconds(number()?),
@@ -138,6 +175,40 @@ fn parse_options(arguments: impl IntoIterator<Item = String>) -> Result<Options,
         container,
         ..options
     })
+}
+
+/// Reads numbers such as `5,1.5`.
+fn parse_reserves(text: &str) -> Result<Vec<Duration>, String> {
+    let read = |number: &str| {
+        let seconds = number.parse::<f64>().ok();
+        let time = seconds.and_then(|seconds| Duration::try_from_secs_f64(seconds).ok());
+        time.ok_or(format!("--reserve: {number:?} is not a number of seconds"))
+    };
+    text.split(',').map(read).collect()
+}
+
+/// When the sound of a stream began, as far as the reports say.
+///
+/// The renderer gives whole seconds, rounded down, so each report alone is up
+/// to a second late. Sound moves at the speed of time. So the report that puts
+/// the start the earliest is the best one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct SoundClock {
+    start: Option<Duration>,
+}
+
+impl SoundClock {
+    fn reported(self, last: Progress) -> Self {
+        let start = last.at.saturating_sub(last.position);
+        Self {
+            start: Some(self.start.map_or(start, |known| known.min(start))),
+        }
+    }
+
+    /// Where the sound is now.
+    fn position(self, now: Duration) -> Option<Duration> {
+        Some(now.saturating_sub(self.start?))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -226,6 +297,10 @@ struct Stream {
     segments: RefCell<Vec<Segment>>,
     /// The length of the audio that was sent.
     sent: Cell<Duration>,
+    sound: Cell<SoundClock>,
+    /// How much audio the renderer should have. `None` for the way of the
+    /// program.
+    reserve: Cell<Option<Duration>>,
     /// How much more to send than usual.
     extra: Cell<Duration>,
     /// Send nothing, because the renderer is on pause.
@@ -236,17 +311,24 @@ struct Stream {
 
 impl Stream {
     fn may_send(&self, position: Duration) -> bool {
-        let limit = send_limit(self.progress.get(), self.clock.elapsed());
+        let now = self.clock.elapsed();
+        let limit = match self.reserve.get() {
+            Some(reserve) => self.sound.get().position(now).unwrap_or_default() + reserve,
+            None => send_limit(self.progress.get(), now),
+        };
         !self.is_held.get() && position < limit.saturating_add(self.extra.get())
     }
 
     /// Sends the tracks, at most as far ahead as the limit. It ends at the
     /// first track that cannot follow.
-    async fn feed(&self, tracks: &[Track], start_at: Duration) {
+    async fn feed(&self, tracks: &[Track], start_at: Duration, mut extras: Extras) {
         let mut joiner = None;
         let mut start_at = start_at;
         for track in tracks {
-            if let Err(reason) = self.feed_track(&mut joiner, track, start_at).await {
+            if let Err(reason) = self
+                .feed_track(&mut joiner, track, start_at, &mut extras)
+                .await
+            {
                 log(format!("the stream ends at {}: {reason}", track.item.title));
                 break;
             }
@@ -262,6 +344,7 @@ impl Stream {
         joiner: &mut Option<Joiner>,
         track: &Track,
         start_at: Duration,
+        extras: &mut Extras,
     ) -> Result<(), String> {
         let url = track.resource.url.clone();
         let started = Instant::now();
@@ -284,6 +367,18 @@ impl Stream {
                 joiner
             });
             let position = format.duration(joiner.samples());
+            if !is_first && extras.change_after.take_if(|at| position >= *at).is_some() {
+                log(format!(
+                    "CHANGE at {} of the stream. The sound is at {}",
+                    precise(position),
+                    precise(self.heard())
+                ));
+                return Ok(());
+            }
+            if !is_first && let Some(silence) = extras.silence.take_if(|s| position >= s.after) {
+                self.send_silence(joiner, &silence).await?;
+            }
+            let position = format.duration(joiner.samples());
             let bytes = joiner.add(&frame).map_err(|e| format!("{e:?}"))?;
             if is_first {
                 is_first = false;
@@ -300,6 +395,69 @@ impl Stream {
             self.sent.set(format.duration(joiner.samples()));
         }
     }
+}
+
+impl Stream {
+    /// Where the sound is now.
+    fn heard(&self) -> Duration {
+        let now = self.clock.elapsed();
+        self.sound.get().position(now).unwrap_or_default()
+    }
+
+    async fn send_silence(&self, joiner: &mut Joiner, silence: &Silence) -> Result<(), String> {
+        let format = joiner.format();
+        let start = format.duration(joiner.samples());
+        log(format!("SILENCE from {} of the stream", precise(start)));
+        for frame in silence.frames.iter().cycle() {
+            let position = format.duration(joiner.samples());
+            if position >= start + silence.length {
+                break;
+            }
+            let bytes = joiner.add(frame).map_err(|e| format!("silence: {e:?}"))?;
+            while !self.may_send(position) {
+                sleep(SEND_INTERVAL).await;
+            }
+            self.server.send(bytes);
+            self.sent.set(format.duration(joiner.samples()));
+        }
+        let end = format.duration(joiner.samples());
+        log(format!(
+            "MUSIC again from {} of the stream. The sound is at {}",
+            precise(end),
+            precise(self.heard())
+        ));
+        Ok(())
+    }
+}
+
+/// What to do in the middle of a stream. Each happens once.
+#[derive(Default)]
+struct Extras {
+    change_after: Option<Duration>,
+    silence: Option<Silence>,
+}
+
+struct Silence {
+    after: Duration,
+    length: Duration,
+    /// Never empty.
+    frames: Vec<Frame>,
+}
+
+/// Reads all frames of a small FLAC file.
+fn read_frames(path: &str) -> Result<Vec<Frame>, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+    let mut reader = FrameReader::new();
+    reader.push(&bytes);
+    reader.end();
+    let mut frames = Vec::new();
+    while let Some(frame) = reader.next_frame().map_err(|e| format!("{path}: {e:?}"))? {
+        frames.push(frame);
+    }
+    if frames.is_empty() {
+        return Err(format!("{path}: no audio"));
+    }
+    Ok(frames)
 }
 
 /// Describes the stream for the renderer, with the names of its first track.
@@ -479,6 +637,8 @@ impl Probe<'_> {
             progress: Cell::new(None),
             segments: RefCell::default(),
             sent: Cell::default(),
+            sound: Cell::default(),
+            reserve: Cell::new(self.options.reserves.first().copied()),
             extra: Cell::new(self.options.ahead),
             is_held: Cell::default(),
             is_complete: Cell::default(),
@@ -492,12 +652,23 @@ impl Probe<'_> {
         start_at: Duration,
         actions: &mut Actions,
     ) -> Result<End, ProbeError> {
+        let mut extras = Extras {
+            change_after: self.options.change_after,
+            silence: None,
+        };
+        if let Some(path) = &self.options.silence {
+            extras.silence = Some(Silence {
+                after: self.options.silence_after,
+                length: self.options.silence_for,
+                frames: read_frames(path).map_err(ProbeError::Failed)?,
+            });
+        }
         let watch = async {
             self.start(stream, tracks).await?;
             self.watch(stream, actions).await
         };
         let feed = async {
-            stream.feed(tracks, start_at).await;
+            stream.feed(tracks, start_at, extras).await;
             std::future::pending().await
         };
         tokio::select! {
@@ -552,6 +723,7 @@ impl Probe<'_> {
     async fn watch(&self, stream: &Stream, actions: &mut Actions) -> Result<End, ProbeError> {
         let mut last_state = Some(TransportState::Playing);
         let mut last_segment = None;
+        let mut trial = Trial::new(stream.clock.elapsed());
         loop {
             sleep(POLL_INTERVAL).await;
             // One failed poll says nothing about the music.
@@ -570,6 +742,24 @@ impl Probe<'_> {
                     "state: {state:?}. The last position was {position}"
                 ));
                 last_state = Some(state);
+            }
+            if !self.options.reserves.is_empty() && !stream.is_complete.get() {
+                if state != TransportState::Playing {
+                    log(format!("RAN DRY. {}", trial.describe(stream)));
+                    return Ok(End::Stopped);
+                }
+                if stream.clock.elapsed() >= trial.since + self.options.step {
+                    log(format!("held. {}", trial.describe(stream)));
+                    let next = trial.number + 1;
+                    let Some(reserve) = self.options.reserves.get(next) else {
+                        return Ok(End::Stopped);
+                    };
+                    stream.reserve.set(Some(*reserve));
+                    trial = Trial {
+                        number: next,
+                        ..Trial::new(stream.clock.elapsed())
+                    };
+                }
             }
             let info = match self.amp.position_info().await {
                 Ok(info) => info,
@@ -603,10 +793,13 @@ impl Probe<'_> {
             let Some(position) = info.position else {
                 continue;
             };
-            stream.progress.set(Some(Progress {
+            let progress = Progress {
                 position,
                 at: stream.clock.elapsed(),
-            }));
+            };
+            stream.progress.set(Some(progress));
+            stream.sound.set(stream.sound.get().reported(progress));
+            trial.look(stream, position);
 
             let segment = segment_at(&stream.segments.borrow(), position);
             if segment != last_segment {
@@ -637,6 +830,45 @@ impl Probe<'_> {
                 return Ok(End::SkipFrom(place));
             }
         }
+    }
+}
+
+/// What was seen with one size of the reserve.
+struct Trial {
+    number: usize,
+    since: Duration,
+    least_ahead: Duration,
+    /// How far a report was behind the clock. More than a second means that
+    /// the sound stood still for a moment, and the state said nothing.
+    most_behind: Duration,
+}
+
+impl Trial {
+    fn new(now: Duration) -> Self {
+        Self {
+            number: 0,
+            since: now,
+            least_ahead: Duration::MAX,
+            most_behind: Duration::ZERO,
+        }
+    }
+
+    fn look(&mut self, stream: &Stream, reported: Duration) {
+        let heard = stream.heard();
+        self.least_ahead = self
+            .least_ahead
+            .min(stream.sent.get().saturating_sub(heard));
+        self.most_behind = self.most_behind.max(heard.saturating_sub(reported));
+    }
+
+    fn describe(&self, stream: &Stream) -> String {
+        format!(
+            "Reserve {:?} for {:.0?}: at least {:.2?} ahead, reports up to {:.2?} behind",
+            stream.reserve.get().unwrap_or_default(),
+            stream.clock.elapsed().saturating_sub(self.since),
+            self.least_ahead,
+            self.most_behind,
+        )
     }
 }
 
@@ -877,6 +1109,15 @@ mod tests {
         assert!(pause.amp_pause);
         assert_eq!(pause.burst, Duration::from_secs(15));
         assert_eq!(pause.ahead, Duration::from_secs(45));
+        let reserve = options("s r c --reserve 5,1.5 --step 20 --change-after 30").unwrap();
+        let expected = [5000, 1500].map(Duration::from_millis);
+        assert_eq!(reserve.reserves, expected);
+        assert_eq!(reserve.step, Duration::from_secs(20));
+        assert_eq!(reserve.change_after, Some(Duration::from_secs(30)));
+        let silence = options("s r c --silence f --silence-after 9 --silence-for 8").unwrap();
+        assert_eq!(silence.silence.as_deref(), Some("f"));
+        assert_eq!(silence.silence_after, Duration::from_secs(9));
+        assert_eq!(silence.silence_for, Duration::from_secs(8));
     }
 
     #[test]
@@ -890,6 +1131,9 @@ mod tests {
             "s r c --first 0",
             "s r c --count 0",
             "s r c --start-at x",
+            "s r c --reserve",
+            "s r c --reserve 5,-1",
+            "s r c --silence",
         ] {
             assert!(options(line).is_err(), "{line}");
         }
@@ -921,6 +1165,24 @@ mod tests {
             artist: None,
         };
         assert!(names(vec![Object::Container(container)], None).is_err());
+    }
+
+    #[test]
+    fn the_clock_of_the_sound_never_goes_back() {
+        let time = Duration::from_millis;
+        let report = |position, at| Progress {
+            position: time(position),
+            at: time(at),
+        };
+        assert_eq!(SoundClock::default().position(time(9000)), None);
+        // The sound is at 1.9 s, and the renderer says 1 s.
+        let clock = SoundClock::default().reported(report(1000, 5900));
+        assert_eq!(clock.position(time(5900)), Some(time(1000)));
+        // Just after a full second, the report is almost exact.
+        let clock = clock.reported(report(2000, 6050));
+        assert_eq!(clock.position(time(6050)), Some(time(2000)));
+        let clock = clock.reported(report(2000, 6900));
+        assert_eq!(clock.position(time(6900)), Some(time(2850)));
     }
 
     #[test]

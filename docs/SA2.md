@@ -137,6 +137,25 @@ More tries on 2026-12-27, with the pause of the amp and an open connection. At t
   - A `Stop` just after a `Pause` works.
 - **The state can be old after `Stop`.** The amp accepted a `Stop`, and still reported `PAUSED_PLAYBACK` just after it.
 
+#### How little audio the amp needs
+
+On 2026-12-28, `stream_probe` kept only a small reserve: the audio that was sent and not yet played. It lowered the reserve in steps of 25 to 40 s, until the amp left `PLAYING`. The position is an estimate that is up to about 0.2 s wrong.
+
+| Format | Held | Ran dry |
+|---|---|---|
+| 16-bit/44.1 kHz | 5 s, 3 s and 2.8 s | 2.6 s after 23 s, 2 s at once |
+| 24-bit/192 kHz | 5 s, 4.5 s, 4 s and 3.5 s | 3.2 s after 31 s. In another run, 3 s after 24 s |
+
+- **The limit is near 2.7 s for normal tracks and near 3.4 s for high resolution.** No run was longer than 40 s for each step, so this does not show what is safe for an album.
+- **A start needs more.** With 2.8 s at the start, the amp ran dry 0.5 s after `PLAYING`. Its first position is already 1 s. Starts with 4 s, 4.5 s and 5 s worked.
+- **Less audio at the start does not make it faster.** `PLAYING` came 3.8 to 5.1 s after `Play`, as with 15 s.
+
+#### Silence inside a stream
+
+**It does not work yet, and the cause is not known.** After 15 s of music, the probe went on with silent FLAC frames, with a reserve of 4 s. The amp left `PLAYING` 3.3 s later, when the sound was at about 13 s. It was the same with frames of 14 bytes and of 16 KB. The joined file is correct: `flac -t` and `ffmpeg` both accept it. Nobody tested yet if a change to other music in the middle of a track has the same problem.
+
+**After these two runs, the UPnP service of the amp stopped.** The probe had sent `Stop` in `TRANSITIONING`. The next start came 10 s later, and 1 s after its `Play` the amp refused connections. The service came back after less than a minute, with another port and the volume from before the tests.
+
 #### A very short frame between two tracks
 
 The last frame of the first track had 12 samples. The amp played on into the next track, and the position went on without a break. A person heard no click and no dropout. The music is almost silent at that place, so a click would be easy to hear. So the joiner can keep such a frame as it is.
