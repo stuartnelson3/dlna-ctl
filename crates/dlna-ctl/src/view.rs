@@ -42,7 +42,7 @@ const HELP: [(&str, &str); 20] = [
     ("", ""),
     ("[space]", "Play or pause"),
     ("n p", "Next or previous track"),
-    ("[ and ]", "Go back or forward 10 seconds"),
+    ("[ and ]", "Go back 10 seconds, or forward 30"),
     ("- +", "Volume"),
     ("s", "Stop"),
     ("?", "This help"),

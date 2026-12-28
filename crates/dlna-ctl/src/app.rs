@@ -12,7 +12,8 @@ use std::time::Duration;
 
 use crate::text;
 
-const SEEK_STEP: Duration = Duration::from_secs(10);
+const BACK_STEP: Duration = Duration::from_secs(10);
+const FORWARD_STEP: Duration = Duration::from_secs(30);
 /// How many rows Page Up, Page Down and the control keys move.
 const PAGE_STEP: usize = 10;
 /// Get the next page when the selection is this close to the end.
@@ -240,8 +241,8 @@ impl App {
             KeyCode::Char('n') => Command::Next,
             KeyCode::Char('p') => Command::Previous,
             KeyCode::Char('s') => Command::Stop,
-            KeyCode::Char('[') => Command::SeekBack(SEEK_STEP),
-            KeyCode::Char(']') => Command::SeekForward(SEEK_STEP),
+            KeyCode::Char('[') => Command::SeekBack(BACK_STEP),
+            KeyCode::Char(']') => Command::SeekForward(FORWARD_STEP),
             KeyCode::Char('-') => Command::VolumeDown,
             // `=` is the same key as `+`, without Shift.
             KeyCode::Char('+' | '=') => Command::VolumeUp,
@@ -462,8 +463,8 @@ mod tests {
             ('n', Command::Next),
             ('p', Command::Previous),
             ('s', Command::Stop),
-            ('[', Command::SeekBack(SEEK_STEP)),
-            (']', Command::SeekForward(SEEK_STEP)),
+            ('[', Command::SeekBack(Duration::from_secs(10))),
+            (']', Command::SeekForward(Duration::from_secs(30))),
             ('-', Command::VolumeDown),
             ('+', Command::VolumeUp),
             ('=', Command::VolumeUp),

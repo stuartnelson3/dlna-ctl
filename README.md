@@ -115,7 +115,7 @@ port = 8202          # the port for the amplifier, to allow in a firewall
 | `D` | Clear the queue, and stop |
 | `[space]` | Play or pause |
 | `n` / `p` | Next / previous track |
-| `[` / `]` | Go back / forward 10 seconds |
+| `[` / `]` | Go back 10 seconds / forward 30 seconds |
 | `-` / `+` | Volume |
 | `s` | Stop |
 | `?` / `q` | Help / quit |
