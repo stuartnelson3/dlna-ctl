@@ -133,7 +133,7 @@ If the server cannot send only the rest, or if the length of the file changed, r
 
 ### The media server is away
 
-A restart of the media server takes longer than the reserve of the amp. So a gap is certain, but the music can go on by itself after it. These errors count as an outage: no connection after the retries above, and the status 503. `dlna-rs` answers 503 until its first scan ends. All other errors are final.
+A short restart of the media server makes no gap. The retries above get the rest of the track while the amp plays its reserve. A longer one makes a gap, but the music can go on by itself after it. These errors count as an outage: no connection after the retries above, and the status 503. `dlna-rs` answers 503 until its first scan ends. All other errors are final.
 
 1. The stream ends at the last frame that arrived, and the amp plays to that place.
 2. The player sends `Stop`. The phase is `Starting` at that place, with an `outage`. The snapshot shows `Waiting`.
