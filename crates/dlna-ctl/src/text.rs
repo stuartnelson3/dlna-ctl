@@ -9,7 +9,6 @@ use dlna_ctl_core::protocol::{
     BrowseError, DescriptionError, FlacError, FlacTrackError, HttpError, NotUsable, OpenError,
     PinnedError, SoapError, SourceFormat, TrackError, Unplayable, UrlError,
 };
-use dlna_ctl_core::queue::EntryId;
 use dlna_ctl_core::snapshot::{GapReason, NextTrack};
 use dlna_ctl_core::stream::Place;
 
@@ -71,12 +70,19 @@ pub fn follows(next: NextTrack) -> Option<&'static str> {
     }
 }
 
-/// Where the music goes on soon. `current` is the track that plays until then.
-pub fn coming(place: &Place, current: Option<EntryId>) -> String {
-    if current == Some(place.entry.id) && !place.position.is_zero() {
-        format!("Soon: {}", time(place.position))
-    } else {
-        format!("Soon: {}", place.entry.track.item.title)
+/// Where the music goes on soon. `from` is the start of a seek inside the
+/// track that plays until then.
+pub fn coming(place: &Place, from: Option<Duration>) -> String {
+    let title = &place.entry.track.item.title;
+    let position = time(place.position);
+    match from {
+        _ if place.position.is_zero() => format!("Soon: {title}"),
+        None => format!("Soon: {title}, {position}"),
+        Some(from) => {
+            let sign = if place.position < from { '-' } else { '+' };
+            let distance = time(place.position.abs_diff(from));
+            format!("Soon: {position} ({sign}{distance})")
+        }
     }
 }
 

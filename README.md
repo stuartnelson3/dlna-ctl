@@ -127,7 +127,8 @@ port = 8202          # the port for the amplifier, to allow in a firewall
 
 A skip or a seek does not stop the music: the old track plays on until the
 new one arrives, after 5 to 6 seconds on the SA2. The bottom line shows what
-comes. If the new track has another format or is not FLAC, or if the music is
+comes, for example `Soon: 2:20 (+2:00)`, and the bar goes to that place at
+once. Several presses add up. If the new track has another format or is not FLAC, or if the music is
 very quiet, there is a silence of 4 to 8 seconds in its place. The end of a
 pause also has one.
 

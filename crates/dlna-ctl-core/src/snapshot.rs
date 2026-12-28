@@ -22,6 +22,9 @@ pub struct Snapshot {
     /// Where the music goes on in some seconds, after a skip or a seek. Until
     /// then, `current` plays on.
     pub coming: Option<Place>,
+    /// The position at the first of the seeks that lead to `coming`. `None`
+    /// if `coming` is in another track than the one that plays.
+    pub seek_from: Option<Duration>,
     pub next: NextTrack,
     pub volume: Option<u16>,
     /// The loudest that the amp can be.
@@ -100,6 +103,10 @@ pub(crate) fn snapshot(state: &PlayerState, start: Instant, adding: usize) -> Sn
         queue: Arc::clone(state.queue.entries()),
         queue_index: queue_index(state),
         coming: coming(state).map(|(place, _)| place.clone()),
+        seek_from: match &state.phase {
+            Phase::Following(following) => following.seek_from(),
+            _ => None,
+        },
         next: next_track(state),
         volume: state.volume,
         amp_max_volume: state.amp_max_volume,
@@ -339,6 +346,30 @@ mod tests {
         let now = of(&sim);
         assert_eq!((now.coming, now.queue_index), (None, Some(2)));
         assert_eq!(now.current.unwrap().entry, sim.entry(2));
+    }
+
+    #[test]
+    fn several_seeks_have_one_start() {
+        let mut sim = Sim::joined(vec![flac("a"), flac("b")]);
+        sim.append(200);
+        sim.hears(Playing, 30);
+        let mut soon = |command, heard| {
+            sim.hears(Playing, heard);
+            sim.command(command);
+            let now = of(&sim);
+            (now.coming.map(|place| place.position), now.seek_from)
+        };
+        let half = seconds(30);
+        let from = Some(seconds(30));
+        let forward = Command::SeekForward(half);
+        assert_eq!(soon(forward.clone(), 30), (Some(seconds(60)), from));
+        // The old sound plays on between two key presses.
+        assert_eq!(soon(forward.clone(), 32), (Some(seconds(90)), from));
+        let back = Command::SeekBack(seconds(80));
+        assert_eq!(soon(back, 33), (Some(seconds(10)), from));
+        // Another track has no distance from this one.
+        assert_eq!(soon(Command::Next, 34), (Some(seconds(0)), None));
+        assert_eq!(soon(forward, 34), (Some(half), None));
     }
 
     #[test]

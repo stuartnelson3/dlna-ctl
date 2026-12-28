@@ -354,6 +354,8 @@ pub(crate) struct Following {
 struct Change {
     number: u64,
     place: Place,
+    /// Where the sound was at the first of several seeks in this track.
+    seek_from: Option<Duration>,
     stage: ChangeStage,
 }
 
@@ -389,6 +391,22 @@ impl Following {
     pub(crate) fn coming(&self) -> Option<(&Place, bool)> {
         let change = self.change.as_ref()?;
         Some((&change.place, change.is_sent()))
+    }
+
+    pub(crate) fn seek_from(&self) -> Option<Duration> {
+        self.change.as_ref()?.seek_from
+    }
+
+    /// The start of a seek to this place. `None` if it is in another track.
+    fn start_of_seek(&self, to: &Place) -> Option<Duration> {
+        let is_same_track = |place: &Place| place.entry.id == to.entry.id;
+        match &self.change {
+            Some(change) if is_same_track(&change.place) => change.seek_from,
+            _ => self
+                .place()
+                .filter(is_same_track)
+                .map(|place| place.position),
+        }
     }
 
     /// The place that the user wants to hear.
@@ -808,6 +826,7 @@ impl PlayerState {
                 self.changes += 1;
                 following.change = Some(Change {
                     number: self.changes,
+                    seek_from: following.start_of_seek(&place),
                     place,
                     stage: ChangeStage::Waiting(self.now + KEY_PAUSE),
                 });

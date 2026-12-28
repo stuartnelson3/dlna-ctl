@@ -3,7 +3,7 @@
 //! The colours are those of the terminal, so its theme decides. No colour is
 //! the only sign of something.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use dlna_ctl_core::protocol::{DisplayText, Object};
 use dlna_ctl_core::queue::Track;
@@ -269,7 +269,9 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App, now: &Snapshot, time: I
 
     frame.render_widget(track_line(now), track);
     if let Some(current) = &now.current {
-        frame.render_widget(progress_line(current, time, progress.width), progress);
+        let position = shown_position(now, current, time);
+        let line = progress_line(position, current.duration, progress.width);
+        frame.render_widget(line, progress);
         if let Some(source) = text::source(&current.entry.track.resource.source_format) {
             frame.render_widget(Line::from(source).dim(), format);
         }
@@ -306,10 +308,22 @@ fn track_line(now: &Snapshot) -> Line<'_> {
     line
 }
 
+/// During a seek this is the target, although the old sound plays on. So a key
+/// press has an effect at once.
+fn shown_position(now: &Snapshot, current: &CurrentTrack, time: Instant) -> Option<Duration> {
+    match (&now.coming, now.seek_from) {
+        (Some(place), Some(_)) => Some(place.position),
+        _ => current.position.map(|position| position.estimate(time)),
+    }
+}
+
 /// `1:02 ━━━━━━──────── 3:20`. Without a length there is no bar.
-fn progress_line(current: &CurrentTrack, time: Instant, width: u16) -> Line<'static> {
-    let position = current.position.map(|position| position.estimate(time));
-    let Some(duration) = current.duration.filter(|duration| !duration.is_zero()) else {
+fn progress_line(
+    position: Option<Duration>,
+    duration: Option<Duration>,
+    width: u16,
+) -> Line<'static> {
+    let Some(duration) = duration.filter(|duration| !duration.is_zero()) else {
         return Line::from(position.map(text::time).unwrap_or_default());
     };
     let position = position.map(|position| position.min(duration));
@@ -342,8 +356,7 @@ fn message_line(app: &App, now: &Snapshot, width: u16) -> Line<'static> {
         return "Adding tracks...".yellow().into();
     }
     if let Some(place) = &now.coming {
-        let current = now.current.as_ref().map(|current| current.entry.id);
-        return text::coming(place, current).yellow().into();
+        return text::coming(place, now.seek_from).yellow().into();
     }
     key_line(app, now, width)
 }
@@ -434,7 +447,6 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::crossterm::event::{KeyCode, KeyEvent};
-    use std::time::Duration;
 
     fn screen(app: &App, now: &Snapshot, time: Instant, size: (u16, u16)) -> Vec<String> {
         let mut terminal = Terminal::new(TestBackend::new(size.0, size.1)).unwrap();
@@ -660,7 +672,9 @@ mod tests {
         let time = Instant::now();
         let mut current = playing(time).current.unwrap();
         let line = |current: &CurrentTrack, later: u64| {
-            progress_line(current, time + Duration::from_secs(later), 30).to_string()
+            let time = time + Duration::from_secs(later);
+            let position = shown_position(&snapshot(0), current, time);
+            progress_line(position, current.duration, 30).to_string()
         };
         // 20 columns for 200 seconds.
         assert_eq!(line(&current, 0), "1:00 ━━━━━━────────────── 3:20");
@@ -720,16 +734,38 @@ mod tests {
             entry: now.queue[index].clone(),
             position: Duration::from_secs(position),
         };
-        let (skip, seek, again) = (place(0, 0), place(1, 75), place(1, 0));
+        let (skip, seek, again) = (place(0, 0), place(1, 135), place(1, 0));
+        let skip_and_seek = place(0, 30);
+        let from = Some(Duration::from_secs(60));
         let title = |place: &Place| place.entry.track.item.title.to_string();
-        for (coming, expected, mark) in [
-            (skip.clone(), format!("Soon: {}", title(&skip)), "»"),
-            (seek, "Soon: 1:15".to_string(), ">"),
-            (again.clone(), format!("Soon: {}", title(&again)), ">"),
+        for (coming, seek_from, expected, mark) in [
+            (skip.clone(), None, format!("Soon: {} ", title(&skip)), "»"),
+            (
+                skip_and_seek,
+                None,
+                format!("Soon: {}, 0:30 ", title(&skip)),
+                "»",
+            ),
+            (seek, from, "Soon: 2:15 (+1:15) ".to_string(), ">"),
+            (place(1, 50), from, "Soon: 0:50 (-0:10) ".to_string(), ">"),
+            (
+                again.clone(),
+                from,
+                format!("Soon: {} ", title(&again)),
+                ">",
+            ),
         ] {
             let marked = format!("{mark} {}", title(&coming));
+            let target = text::time(coming.position);
             now.coming = Some(coming);
+            now.seek_from = seek_from;
             let text = text_of(&app(vec![]), &now);
+            // The bar goes to the target of a seek at once.
+            if seek_from.is_some() {
+                assert!(text.contains(&format!("\n{target} ")), "{text}");
+            } else {
+                assert!(text.contains("1:00 ━"), "{text}");
+            }
             assert!(text.contains(&expected), "{text}");
             assert!(text.contains(&marked), "{text}");
         }
