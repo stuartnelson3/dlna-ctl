@@ -19,7 +19,8 @@ a limited feature set.
 
 ## Status
 
-**Early development, but it works.** There is no release yet.
+**Early development, but it works.** The first release is `v0.1.0`. It has no
+ready-made program, so [build it from source](#building-from-source).
 
 The target amplifier is an Argon Audio SA2. It does not play without gaps
 through `SetNextAVTransportURI`: it accepts the next track, and stops at
