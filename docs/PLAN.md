@@ -220,8 +220,8 @@ Write the results to `docs/SA2.md`.
 
 - [x] Update the README: status, build, config and keys
 - [x] Example config, in the README
-- [ ] Release build and dependency check
-- [x] Each fuzz target runs for 120 seconds without a crash. Done on 2026-12-27. Repeat it before a release
+- [x] Release build and dependency check. Done on 2026-12-28 at `339e2c4`: the program is 3.2 MB, and `cargo deny` and `cargo audit` find nothing. The release build played, skipped, paused and stopped on the fake amp
+- [x] Each fuzz target runs for 120 seconds without a crash. Done again on 2026-12-28 at `339e2c4`. Repeat it before a release if the code changed
 - [x] `ss -ltnp` shows one listening socket while a joined stream starts, and none at any other time. Done on 2026-12-27: it was open for 1.2 s
 
 **Exit criterion:** section 12 of the brief is true. No tag, push or release without a go-ahead.
