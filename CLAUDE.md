@@ -12,6 +12,7 @@ A small UPnP/DLNA controller in Rust. It browses a media server, queues music, a
 - Do not add a dependency that is not in section 7 of `SPEC.md` without asking.
 - Do not add a feature from the "Not in v1" list without asking.
 - Keep the crate boundaries: `dlna-ctl` depends on `dlna-ctl-core`, which depends on `dlna-ctl-upnp`. Never the other way.
+- When a command for scripts changes, update `skills/dlna-ctl/SKILL.md` in the same commit.
 - Update `docs/THREAT_MODEL.md` in the same commit as the behaviour it describes.
 - Use the `simple-made-easy` skill for design and review, and the `simple-english` skill for prose, if they are installed.
 
