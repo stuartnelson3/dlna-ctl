@@ -230,7 +230,7 @@ Write the results to `docs/SA2.md`.
 
 ## Later
 
-Not part of any milestone. Decide on each one before work starts.
+Ideas to consider. Not part of any milestone, and not a promise. Decide on each one before work starts.
 
 - **MP3 and AAC without a gap.** This needs a decoder, to remove the silence at the ends of each track.
 - **A shorter silence at resume.** A resume starts a new stream, and the sound begins 4 to 7 s after `Play`. Almost all of that time is in the amp. These ideas were tested, see `docs/SA2.md`:
@@ -246,4 +246,10 @@ Not part of any milestone. Decide on each one before work starts.
 - **Maybe: album covers as ASCII art.** Show the cover of the current track in the terminal, drawn with characters. The server already gives the address of a cover. This needs a decoder for JPEG and PNG, which is a new dependency that reads untrusted data, and a place in a window of 80x24. Cover art in the terminal is on the "Not in v1" list.
 - **Maybe: events of the amp as a nudge.** The SA2 accepts a subscription to `AVTransport` and `RenderingControl`, and at once sends its state and volume. Tried on 2026-12-28. When an event arrives, ignore its content and poll at once. So a poll still never predates a command. A change from another remote or at the amp then shows sooner than after two seconds. Polls must stay: the amp does not know the tracks inside a joined stream, and a subscription ends when the service of the amp restarts. The cost is a port that is open all the time, which changes the threat model. Event subscriptions are on the "Not in v1" list.
 - **Add a whole artist to the queue.** An artist contains albums and no tracks, so "add container" finds nothing there. This needs a walk through the levels below, with a limit on depth and size, and a question before a very large add. Until then, the program says that the container has no tracks of its own.
+- **Play next.** Put a track or an album directly after the current track, and not at the end of the queue. If the next track is already in the stream, the change comes too late for a join, as for any other change to the queue.
+- **Move a track in the queue.** One key moves it up, and one moves it down. Today, the user must remove it and add it again at the end.
+- **Remember the queue after a quit.** The next start shows the same queue and position, and plays nothing. This needs a file on disk, and "writing any state to disk" is on the "Not in v1" list. The file has titles and addresses from the server, so the program must check it like any other input.
+- **Search in the whole library.** `/` filters only the list on the screen. UPnP has a `Search` action, but a server does not have to support it. This is on the "Not in v1" list.
+- **A setting for the reserve.** The amp holds about 4 to 6 s of loud music. On a weak network, more would help, and a skip would then take longer. Wait until someone has this problem.
+- **Try a second amplifier.** All times and limits come from one SA2. Another model can need more audio, or start faster. `stream_probe` can measure it.
 - **A smaller `Object` in the library.** The enum is as wide as its largest variant, so an album of 80 bytes takes the 288 bytes of a track. Use `Item(Box<Item>)`: the enum then has a small fixed width, and the track is on the heap. Remove the `expect` for `clippy::large_enum_variant` in `didl.rs` with it. This makes long lists of albums about 70% smaller. A list of tracks gets one more allocation for each track, and no smaller. A full list needs only 3 MB today, so this is not urgent. The idea is under "Enum sizing" in <https://blog.cloudflare.com/dns-cache-memory-optimization-1111/>.
