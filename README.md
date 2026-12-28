@@ -59,7 +59,16 @@ program for Linux on x86-64 and on ARM64. It is one static file, so it
 needs nothing else. Unpack it, and put `dlna-ctl` in a directory of your
 `PATH`. `SHA256SUMS` has the checksums.
 
-For any other system, see [Building from source](#building-from-source).
+For any other system, build it from
+[crates.io](https://crates.io/crates/dlna-ctl). This needs Rust 1.90 or
+later:
+
+```sh
+cargo install --locked dlna-ctl
+```
+
+To build it from the repository, see
+[Building from source](#building-from-source).
 
 ## Use
 
