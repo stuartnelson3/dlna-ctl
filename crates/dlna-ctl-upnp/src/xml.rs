@@ -72,12 +72,8 @@ impl<'a> XmlReader<'a> {
                 Event::End(_) if depth == 0 => return Ok(text.trim().to_string()),
                 Event::End(_) => depth -= 1,
                 _ if depth > 0 => {}
-                Event::Text(part) => {
-                    text.push_str(&part.decode().map_err(|_| XmlError::Malformed)?);
-                }
-                Event::CData(part) => {
-                    text.push_str(&part.decode().map_err(|_| XmlError::Malformed)?);
-                }
+                Event::Text(part) => text.push_str(&part),
+                Event::CData(part) => text.push_str(&part),
                 Event::GeneralRef(reference) => text.push(resolve_reference(&reference)?),
                 _ => {}
             }
@@ -87,7 +83,7 @@ impl<'a> XmlReader<'a> {
 
 /// The name of an element without its prefix. A device can choose any prefix.
 pub(crate) fn local_name(element: &BytesStart<'_>) -> String {
-    String::from_utf8_lossy(element.local_name().as_ref()).into_owned()
+    element.local_name().into_inner().to_string()
 }
 
 /// The value of an attribute, with its references resolved. `name` includes the
@@ -97,7 +93,7 @@ pub(crate) fn attribute(element: &BytesStart<'_>, name: &str) -> Result<Option<S
     // element, that takes minutes. Without them, the first of two wins.
     for attribute in element.attributes().with_checks(false) {
         let attribute = attribute.map_err(|_| XmlError::Malformed)?;
-        if attribute.key.as_ref() == name.as_bytes() {
+        if attribute.key.into_inner() == name {
             return attribute
                 .normalized_value(XmlVersion::Implicit1_0)
                 .map(|value| Some(value.into_owned()))
@@ -114,11 +110,7 @@ fn resolve_reference(reference: &BytesRef<'_>) -> Result<char, XmlError> {
     if let Some(character) = character {
         return Ok(character);
     }
-    match reference
-        .decode()
-        .map_err(|_| XmlError::Malformed)?
-        .as_ref()
-    {
+    match &**reference {
         "amp" => Ok('&'),
         "lt" => Ok('<'),
         "gt" => Ok('>'),
