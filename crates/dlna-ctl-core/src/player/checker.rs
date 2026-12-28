@@ -82,7 +82,7 @@ impl Checker {
     fn press(&mut self, key: u8) {
         let entries = self.state.queue.entries();
         let some_id = entries.get(usize::from(key / 16)).map(|entry| entry.id);
-        let command = match (key % 17, some_id) {
+        let command = match (key % 19, some_id) {
             (0, _) => Command::Play,
             (1, _) => Command::Pause,
             (2, _) => Command::TogglePause,
@@ -98,6 +98,8 @@ impl Checker {
             (12, _) => Command::Clear,
             (13, _) => Command::Replace(tracks(2)),
             (14, _) => Command::VolumeTowards(u16::from(key)),
+            (16, Some(id)) => Command::MoveUp(id),
+            (17, Some(id)) => Command::MoveDown(id),
             (15, _) => Command::AddNext(vec![flac("a"), mp3("b")]),
             _ => Command::Add(vec![flac("a"), mp3("b"), flac("c")]),
         };
@@ -108,7 +110,10 @@ impl Checker {
             self.volume_reasons += 1;
         }
         // These change what comes next, and never what plays now.
-        let is_order = matches!(command, Command::Add(_) | Command::AddNext(_));
+        let is_order = matches!(
+            command,
+            Command::Add(_) | Command::AddNext(_) | Command::MoveUp(_) | Command::MoveDown(_)
+        );
         let current = |state: &PlayerState| {
             let entry = state
                 .queue

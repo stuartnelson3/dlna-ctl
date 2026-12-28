@@ -20,7 +20,7 @@ use crate::text;
 /// The width of `1:02:05`.
 const TIME_WIDTH: u16 = 7;
 
-const HELP: [(&str, &str); 21] = [
+const HELP: [(&str, &str); 22] = [
     ("j k, arrows", "Move. Home and End too"),
     (
         "[ctrl]+d [ctrl]+u",
@@ -40,6 +40,7 @@ const HELP: [(&str, &str); 21] = [
     ("[tab]", "Go to the other side"),
     ("d", "Remove from the queue"),
     ("D", "Clear the queue, and stop"),
+    ("J K", "Move the track down or up in the queue"),
     ("", ""),
     ("[space]", "Play or pause"),
     ("n p", "Next or previous track"),
@@ -213,7 +214,7 @@ fn draw_queue(frame: &mut Frame, area: Rect, app: &App, now: &Snapshot) {
         return;
     }
 
-    let row = app.queue_row(count);
+    let row = app.queue_row(&now.queue);
     // Without the focus, follow the music.
     let shown = if has_focus {
         row
@@ -370,7 +371,10 @@ fn key_line(app: &App, now: &Snapshot, width: u16) -> Line<'static> {
             "queue",
         ),
         Pane::Queue if now.queue.is_empty() => (&[], "library"),
-        Pane::Queue => (&[("d", "remove"), ("D", "clear")], "library"),
+        Pane::Queue => (
+            &[("d", "remove"), ("D", "clear"), ("J K", "move")],
+            "library",
+        ),
     };
     let mut keys = own.to_vec();
     keys.push(("tab", other_side));
@@ -540,12 +544,12 @@ mod tests {
         let mut app = app(vec![]);
         app.focus = Pane::Queue;
         let last_row = |now: &Snapshot| {
-            let rows = screen(&app, now, Instant::now(), (80, 24));
+            let rows = screen(&app, now, Instant::now(), (90, 24));
             rows[23].trim_end().to_string()
         };
         assert_eq!(
             last_row(&snapshot(1)),
-            "[d] remove  [D] clear  [tab] library  [space] play  [?] help  [q] quit"
+            "[d] remove  [D] clear  [J K] move  [tab] library  [space] play  [?] help  [q] quit"
         );
         assert!(last_row(&playing(Instant::now())).contains("[space] pause"));
         // There is nothing to remove.

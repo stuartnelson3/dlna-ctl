@@ -5,7 +5,7 @@ use dlna_ctl_core::controller::AddMode;
 use dlna_ctl_core::library::LibraryError;
 use dlna_ctl_core::player::Command;
 use dlna_ctl_core::protocol::{DisplayText, Item, Object, ObjectId, Page};
-use dlna_ctl_core::queue::Track;
+use dlna_ctl_core::queue::{Entry, EntryId, Track};
 use dlna_ctl_core::snapshot::Snapshot;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use std::time::Duration;
@@ -56,6 +56,9 @@ pub struct App {
     /// Can be past the end, because the queue changes by itself. See
     /// [`App::queue_row`].
     queue_selected: usize,
+    /// The entry in that row, when the user last pressed a key there. The
+    /// selection stays on it, also if its row changes.
+    queue_entry: Option<EntryId>,
     next_level: u64,
 }
 
@@ -151,13 +154,23 @@ impl App {
             parents: Vec::new(),
             level: Level::new(0, ObjectId::root(), "Library".to_string()),
             queue_selected: 0,
+            queue_entry: None,
             next_level: 1,
         }
     }
 
-    /// The selected row of a queue with `length` rows.
-    pub fn queue_row(&self, length: usize) -> usize {
-        self.queue_selected.min(length.saturating_sub(1))
+    /// The selected row of the queue. If the selected entry is gone, the one
+    /// that took its row.
+    pub fn queue_row(&self, queue: &[Entry]) -> usize {
+        let row = queue
+            .iter()
+            .position(|entry| Some(entry.id) == self.queue_entry);
+        row.unwrap_or(self.queue_selected.min(queue.len().saturating_sub(1)))
+    }
+
+    fn select_row(&mut self, row: usize, queue: &[Entry]) {
+        self.queue_selected = row;
+        self.queue_entry = queue.get(row).map(|entry| entry.id);
     }
 
     /// The page that the library needs now, if any. Call this after each
@@ -249,7 +262,15 @@ impl App {
             code => {
                 return match self.focus {
                     Pane::Library => self.library_key(code),
-                    Pane::Queue => self.queue_key(code, now).map(Action::Send),
+                    Pane::Queue => {
+                        let has_shift = key.modifiers.contains(KeyModifiers::SHIFT);
+                        let code = match code {
+                            KeyCode::Down if has_shift => KeyCode::Char('J'),
+                            KeyCode::Up if has_shift => KeyCode::Char('K'),
+                            code => code,
+                        };
+                        self.queue_key(code, now).map(Action::Send)
+                    }
                 };
             }
         };
@@ -334,7 +355,7 @@ impl App {
             KeyCode::Char('a') => self.add(AddMode::Append),
             KeyCode::Char('i') => self.add(AddMode::Next),
             KeyCode::Char('A') => self.add(AddMode::Replace),
-            KeyCode::Char('d' | 'D') => {
+            KeyCode::Char('d' | 'D' | 'J' | 'K') => {
                 self.note = Some("Press [tab] first, to go to the queue.");
                 None
             }
@@ -364,15 +385,18 @@ impl App {
             self.note = Some("Press [tab] first, to go to the library.");
             return None;
         }
-        let row = self.queue_row(now.queue.len());
-        if let Some(row) = moved(code, row, now.queue.len()) {
-            self.queue_selected = row;
+        let row = self.queue_row(&now.queue);
+        let new = moved(code, row, now.queue.len());
+        self.select_row(new.unwrap_or(row), &now.queue);
+        if new.is_some() {
             return None;
         }
         let entry = now.queue.get(row)?;
         match code {
             KeyCode::Enter => Some(Command::Jump(entry.id)),
             KeyCode::Char('d') => Some(Command::Remove(entry.id)),
+            KeyCode::Char('J') => Some(Command::MoveDown(entry.id)),
+            KeyCode::Char('K') => Some(Command::MoveUp(entry.id)),
             KeyCode::Char('D') => Some(Command::Clear),
             _ => None,
         }
@@ -414,7 +438,9 @@ fn moved(code: KeyCode, row: usize, length: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::test_support::{album, container, item, snapshot, unplayable_item};
+    use std::sync::Arc;
 
     fn page(objects: Vec<Object>, total: Option<u32>) -> Result<Page, LibraryError> {
         Ok(Page { objects, total })
@@ -493,7 +519,7 @@ mod tests {
             let key = KeyEvent::new(KeyCode::Char(key), KeyModifiers::CONTROL);
             // Above all, it removes nothing.
             assert_eq!(app.key(key, &now), None);
-            assert_eq!(app.queue_row(30), row, "{key:?}");
+            assert_eq!(app.queue_row(&now.queue), row, "{key:?}");
         }
     }
 
@@ -845,6 +871,8 @@ mod tests {
             ("\t\n", Command::Jump(id(0))),
             ("\tj\n", Command::Jump(id(1))),
             ("\tjjjjd", Command::Remove(id(2))),
+            ("\tjJ", Command::MoveDown(id(1))),
+            ("\tjjK", Command::MoveUp(id(2))),
             ("\tD", Command::Clear),
         ];
         for (keys, command) in cases {
@@ -866,12 +894,70 @@ mod tests {
     fn the_selection_stays_inside_a_queue_that_gets_shorter() {
         let mut app = app();
         press_with(&mut app, "\tjjjj", &snapshot(5));
-        assert_eq!(app.queue_row(5), 4);
-        assert_eq!(app.queue_row(2), 1);
-        assert_eq!(app.queue_row(0), 0);
+        assert_eq!(app.queue_row(&snapshot(5).queue), 4);
+        assert_eq!(app.queue_row(&snapshot(2).queue), 1);
+        assert_eq!(app.queue_row(&snapshot(0).queue), 0);
         let now = snapshot(2);
         let action = press_with(&mut app, "k\n", &now);
         assert_eq!(action, Some(Action::Send(Command::Jump(now.queue[0].id))));
+    }
+
+    /// The rows of a queue in another order, or only some of them.
+    fn with_rows(now: &Snapshot, rows: &[usize]) -> Snapshot {
+        let mut now = now.clone();
+        let entries = rows.iter().map(|row| now.queue[*row].clone()).collect();
+        now.queue = Arc::new(entries);
+        now
+    }
+
+    #[test]
+    fn the_selection_stays_on_a_track_that_moves() {
+        let now = snapshot(4);
+        let down = Some(Action::Send(Command::MoveDown(now.queue[1].id)));
+        let mut app = app();
+        assert_eq!(press_with(&mut app, "\tjJ", &now), down);
+        // The second press comes before the screen shows the first one.
+        assert_eq!(press_with(&mut app, "J", &now), down);
+        let now = with_rows(&now, &[0, 2, 1, 3]);
+        assert_eq!(app.queue_row(&now.queue), 2);
+        assert_eq!(press_with(&mut app, "J", &now), down);
+        // The other keys go on from the new row.
+        press_with(&mut app, "k", &now);
+        assert_eq!(app.queue_row(&now.queue), 1);
+    }
+
+    #[test]
+    fn the_selection_goes_to_the_track_after_a_removed_one() {
+        let now = snapshot(4);
+        let remove = |row: usize| Some(Action::Send(Command::Remove(now.queue[row].id)));
+        let mut app = app();
+        assert_eq!(press_with(&mut app, "\tjd", &now), remove(1));
+        let shorter = with_rows(&now, &[0, 2, 3]);
+        assert_eq!(app.queue_row(&shorter.queue), 1);
+        assert_eq!(press_with(&mut app, "d", &shorter), remove(2));
+        let shorter = with_rows(&now, &[0, 3]);
+        assert_eq!(press_with(&mut app, "d", &shorter), remove(3));
+    }
+
+    #[test]
+    fn shift_with_an_arrow_moves_a_track() {
+        let now = snapshot(3);
+        let id = now.queue[0].id;
+        let mut app = app();
+        for (code, command) in [
+            (KeyCode::Down, Command::MoveDown(id)),
+            (KeyCode::Up, Command::MoveUp(id)),
+        ] {
+            app.focus = Pane::Queue;
+            let key = KeyEvent::new(code, KeyModifiers::SHIFT);
+            assert_eq!(app.key(key, &now), Some(Action::Send(command)));
+            // In the library, it moves the selection as before.
+            app.focus = Pane::Library;
+            assert_eq!(app.key(key, &now), None);
+            assert!(app.note.is_none());
+        }
+        press_with(&mut app, "J", &now);
+        assert!(app.note.is_some());
     }
 
     #[test]

@@ -404,6 +404,76 @@ fn a_track_can_play_next_in_every_state() {
 }
 
 #[test]
+fn a_track_that_moves_up_follows_in_the_stream() {
+    let mut sim = Sim::joined(tracks(3));
+    let last = sim.entry(2).id;
+    assert_eq!(sim.command(Command::MoveUp(last)), []);
+    assert_eq!(sim.append(200), last);
+    assert_eq!(sim.hears(Playing, 201), []);
+    assert_eq!(sim.cursor(), Cursor::At(1));
+}
+
+#[test]
+fn the_playing_track_can_move() {
+    let mut sim = Sim::joined(tracks(3));
+    let (first, last) = (sim.entry(0).id, sim.entry(2).id);
+    assert_eq!(sim.command(Command::MoveDown(first)), []);
+    assert_eq!(sim.cursor(), Cursor::At(1));
+    assert_eq!(sim.append(200), last);
+    // It is the last track now, so the music ends after it.
+    let mut sim = Sim::joined(tracks(2));
+    let first = sim.entry(0).id;
+    sim.command(Command::MoveDown(first));
+    assert_eq!(sim.sent(200), None);
+}
+
+#[test]
+fn a_move_that_comes_too_late_needs_a_new_stream() {
+    // The second track is already on the amp.
+    let mut sim = Sim::joined(tracks(3));
+    let second = sim.append(200);
+    let third = sim.entry(2).id;
+    assert_eq!(sim.command(Command::MoveDown(second)), []);
+    assert_eq!(names(&sim.hears(Playing, 200)), ["Stop"]);
+    let effects = sim.accept();
+    assert_eq!(sim.opened_at(&effects).0, third);
+
+    // It moves back in time, so nothing happens.
+    let mut sim = Sim::joined(tracks(3));
+    let second = sim.append(200);
+    sim.command(Command::MoveDown(second));
+    sim.command(Command::MoveUp(second));
+    assert_eq!(sim.hears(Playing, 200), []);
+    assert_eq!(sim.cursor(), Cursor::At(1));
+}
+
+#[test]
+fn a_track_can_move_without_an_answer_from_the_amp() {
+    let mut sim = Sim::joined(tracks(2));
+    sim.wait_for_poll();
+    sim.reply(NO_REPLY);
+    let first = sim.entry(0).id;
+    assert_eq!(sim.command(Command::MoveDown(first)), []);
+    assert_eq!(
+        (sim.state.error.clone(), sim.cursor()),
+        (None, Cursor::At(1))
+    );
+}
+
+#[test]
+fn a_skip_goes_to_its_track_also_if_that_one_moves() {
+    let mut sim = Sim::joined(tracks(3));
+    sim.command(Command::Next);
+    let target = sim.entry(1).id;
+    assert_eq!(sim.command(Command::MoveDown(target)), []);
+    let change = sim.ordered();
+    assert_eq!(change.1.entry.id, target);
+    sim.went_on(change, 6);
+    assert_eq!(sim.hears(Playing, 7), []);
+    assert_eq!(sim.cursor(), Cursor::At(2));
+}
+
+#[test]
 fn the_state_before_our_music_does_not_count() {
     // The amp still reports the old music just after `Play`.
     let mut sim = Sim::new(tracks(1));

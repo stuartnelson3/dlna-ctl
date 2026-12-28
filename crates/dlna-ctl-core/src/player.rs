@@ -75,6 +75,10 @@ pub enum Command {
     Replace(Vec<Track>),
     /// The sound goes on if it is the current track.
     Remove(EntryId),
+    /// Changes places with the entry above. The sound does not change.
+    MoveUp(EntryId),
+    /// Changes places with the entry below. The sound does not change.
+    MoveDown(EntryId),
     /// The current track plays to its end.
     Clear,
 }
@@ -581,6 +585,8 @@ impl PlayerState {
                 let fits = self.queue.add_next(tracks);
                 return self.check_room(fits);
             }
+            Command::MoveUp(id) => return self.queue.move_up(id),
+            Command::MoveDown(id) => return self.queue.move_down(id),
             Command::Remove(id) if !self.is_current(id) => return self.queue.remove(id),
             Command::Remove(id) if !self.has_music() => return self.remove_current(id),
             Command::Clear if !self.has_music() => {
@@ -635,7 +641,7 @@ impl PlayerState {
                 self.end_queue();
             }
             // Done above.
-            Command::Add(_) | Command::AddNext(_) => {}
+            Command::Add(_) | Command::AddNext(_) | Command::MoveUp(_) | Command::MoveDown(_) => {}
         }
     }
 

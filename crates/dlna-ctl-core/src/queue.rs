@@ -184,6 +184,32 @@ impl Queue {
         };
     }
 
+    /// Changes places with the entry above. The first one stays.
+    pub fn move_up(&mut self, id: EntryId) {
+        if let Some(index) = self.index_of(id).filter(|index| *index > 0) {
+            self.swap_with_next(index - 1);
+        }
+    }
+
+    /// Changes places with the entry below. The last one stays.
+    pub fn move_down(&mut self, id: EntryId) {
+        let last = self.entries.len().saturating_sub(1);
+        if let Some(index) = self.index_of(id).filter(|index| *index < last) {
+            self.swap_with_next(index);
+        }
+    }
+
+    /// The current track stays the current one. If it is not in the queue, the
+    /// next track is the one that gets into that place.
+    fn swap_with_next(&mut self, index: usize) {
+        Arc::make_mut(&mut self.entries).swap(index, index + 1);
+        self.cursor = match self.cursor {
+            Cursor::At(current) if current == index => Cursor::At(index + 1),
+            Cursor::At(current) if current == index + 1 => Cursor::At(index),
+            cursor => cursor,
+        };
+    }
+
     pub fn clear(&mut self) {
         self.entries = Arc::default();
         self.cursor = Cursor::Before(0);
@@ -329,6 +355,54 @@ mod tests {
             assert!(queue.add_next(vec![flac("new")]));
             assert_eq!((queue.next(), queue.resume()), (Some(count), Some(count)));
         }
+    }
+
+    #[test]
+    fn an_entry_moves_by_one_place() {
+        let mut queue = queue(3);
+        queue.go_to(1);
+        let first = id(&queue, 0);
+        // The current track moves out of its way.
+        queue.move_down(first);
+        assert_eq!(titles(&queue), ["track 1", "track 0", "track 2"]);
+        assert_eq!(queue.cursor(), Cursor::At(0));
+        queue.move_down(first);
+        queue.move_down(first);
+        assert_eq!(titles(&queue), ["track 1", "track 2", "track 0"]);
+        assert_eq!(queue.cursor(), Cursor::At(0));
+        for _ in 0..3 {
+            queue.move_up(first);
+        }
+        assert_eq!(titles(&queue), ["track 0", "track 1", "track 2"]);
+        assert_eq!(queue.cursor(), Cursor::At(1));
+        // An entry that is gone.
+        queue.remove(first);
+        queue.move_up(first);
+        queue.move_down(first);
+        assert_eq!(titles(&queue), ["track 1", "track 2"]);
+    }
+
+    #[test]
+    fn the_current_track_moves_with_the_cursor() {
+        let mut queue = queue(3);
+        queue.go_to(1);
+        let current = id(&queue, 1);
+        queue.move_up(current);
+        assert_eq!((queue.cursor(), queue.next()), (Cursor::At(0), Some(1)));
+        assert_eq!(titles(&queue), ["track 1", "track 0", "track 2"]);
+        queue.move_down(current);
+        queue.move_down(current);
+        assert_eq!((queue.cursor(), queue.next()), (Cursor::At(2), None));
+    }
+
+    #[test]
+    fn a_move_can_change_what_follows_a_removed_track() {
+        let mut queue = queue(3);
+        queue.go_to(0);
+        queue.remove(id(&queue, 0));
+        queue.move_up(id(&queue, 1));
+        assert_eq!(titles(&queue), ["track 2", "track 1"]);
+        assert_eq!((queue.cursor(), queue.next()), (Cursor::Before(0), Some(0)));
     }
 
     #[test]

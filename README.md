@@ -31,7 +31,7 @@ It is tried with one amplifier, an Argon Audio SA2.
   a config file.
 - Browse the library, one page at a time, and filter a list as you type.
 - Keep a queue: add a track or a whole container at the end or as the
-  next one, remove, clear, jump.
+  next one, move, remove, clear, jump.
 - Play, pause, stop, next, previous, seek and volume.
 - Play FLAC tracks without gaps, if they have the same sample rate, bit
   depth and number of channels. Tracks of one album usually do.
@@ -115,6 +115,7 @@ port = 8202          # the port for the amplifier, to allow in a firewall
 | `[tab]` | Go to the other side |
 | `d` | Remove from the queue. If this track plays, the next one starts |
 | `D` | Clear the queue, and stop |
+| `J` / `K` | Move the track down / up in the queue. Shift with an arrow key too |
 | `[space]` | Play or pause |
 | `n` / `p` | Next / previous track |
 | `[` / `]` | Go back 10 seconds / forward 30 seconds |

@@ -228,11 +228,12 @@ A segment shares its track with the queue, so the queue can change without an ef
 - **Remove the playing track:** the next one starts, with a new stream. If there is none, the music stops.
 - **Remove the track that is on pause:** the next one becomes the current one, and nothing plays before the user says so.
 - **Play next:** the new tracks go directly after the current track, so the last key press plays first. During a skip, the current track is the one that comes.
+- **Move a track:** it changes places with the one above or below. If it is the current track, the cursor moves with it.
 - **Clear the queue:** the music stops.
 - **When the amp does not answer**, the player refuses to remove the playing track or to clear the queue while music plays. Otherwise the list and the sound would not agree. It removes the other tracks as usual.
 - **When another app has the amp**, the queue changes, and the player sends nothing.
 
-The frontend removes and jumps by `EntryId`, not by index. The track can change between a key press and the command, and an index would then name the wrong track.
+The frontend removes, moves and jumps by `EntryId`, not by index. The track can change between a key press and the command, and an index would then name the wrong track. The selection in the queue also belongs to an `EntryId`, so it stays on a track that moves.
 
 **When the next track is already sent**, a change to the queue cannot take it back. The current track then plays to its end. When the amp reaches the wrong track, start a new stream with the right one, or stop if there is none. Up to one second of the wrong track can be heard.
 
