@@ -139,22 +139,49 @@ More tries on 2026-12-27, with the pause of the amp and an open connection. At t
 
 #### How little audio the amp needs
 
-On 2026-12-28, `stream_probe` kept only a small reserve: the audio that was sent and not yet played. It lowered the reserve in steps of 25 to 40 s, until the amp left `PLAYING`. The position is an estimate that is up to about 0.2 s wrong.
+On 2026-12-28, `stream_probe` kept only a small reserve: the audio that was sent and not yet played. It lowered the reserve in steps, until the amp left `PLAYING`. The position is an estimate that is up to about 0.2 s wrong.
 
 | Format | Held | Ran dry |
 |---|---|---|
-| 16-bit/44.1 kHz | 5 s, 3 s and 2.8 s | 2.6 s after 23 s, 2 s at once |
-| 24-bit/192 kHz | 5 s, 4.5 s, 4 s and 3.5 s | 3.2 s after 31 s. In another run, 3 s after 24 s |
+| 16-bit/44.1 kHz | 5 s, 3 s and 2.8 s, 25 to 40 s each. **4 s for 6 minutes**, with a change of track | 2.6 s after 23 s, 2 s at once |
+| 24-bit/192 kHz | 5 s, 4.5 s, 4 s and 3.5 s, 25 to 40 s each. **5 s for 7.5 minutes**, past the place where 4 s failed | 3.2 s after 31 s, 3 s after 24 s. **4 s after 4 minutes**, near the quiet end of a track. In another run, 4 s at 2 s after the start |
 
-- **The limit is near 2.7 s for normal tracks and near 3.4 s for high resolution.** No run was longer than 40 s for each step, so this does not show what is safe for an album.
-- **A start needs more.** With 2.8 s at the start, the amp ran dry 0.5 s after `PLAYING`. Its first position is already 1 s. Starts with 4 s, 4.5 s and 5 s worked.
-- **Less audio at the start does not make it faster.** `PLAYING` came 3.8 to 5.1 s after `Play`, as with 15 s.
+**The amp seems to count compressed data, not seconds.** The sizes come from the frames of the same files:
+
+| Format | Least that held | Most that ran dry in the middle |
+|---|---|---|
+| 16-bit/44.1 kHz | 261 kB | 259 kB |
+| 24-bit/192 kHz | 1113 kB | about 1050 kB |
+
+- **A quiet passage needs more seconds than a loud one**, because it compresses better. This explains why 4 s was enough for 4 minutes of a high-resolution track, and not for its quiet end.
+- This is a conclusion from two albums. One result does not fit: the run that ran dry 2 s after the start had about 1330 kB.
+- **A start needs more.** With 2.8 s at the start, the amp ran dry 0.5 s after `PLAYING`. Its first position is already 1 s.
+- **Less audio at the start does not make it faster.** `PLAYING` came 3.8 to 6.6 s after `Play`.
+
+#### A change to another track inside a stream
+
+**It works.** The probe went on with the next track in the middle of a song, at a frame boundary, without a request to the amp. The amp stayed in `PLAYING`. In two runs with 16-bit/44.1 kHz and a reserve of 4 s, a person heard no click and no gap. The new track came about 4.1 s after the change. One run with 24-bit/192 kHz and 5 s also held, and nobody listened for a click there.
 
 #### Silence inside a stream
 
-**It does not work yet, and the cause is not known.** After 15 s of music, the probe went on with silent FLAC frames, with a reserve of 4 s. The amp left `PLAYING` 3.3 s later, when the sound was at about 13 s. It was the same with frames of 14 bytes and of 16 KB. The joined file is correct: `flac -t` and `ffmpeg` both accept it. Nobody tested yet if a change to other music in the middle of a track has the same problem.
+**A long silence interrupts the amp, also with the reserve of the program.** The probe sent frames of digital silence in the middle of a song, and then music again:
 
-**After these two runs, the UPnP service of the amp stopped.** The probe had sent `Stop` in `TRANSITIONING`. The next start came 10 s later, and 1 s after its `Play` the amp refused connections. The service came back after less than a minute, with another port and the volume from before the tests.
+| Reserve | Silence | Result |
+|---|---|---|
+| 4 s | 30 s | Ran dry about 2 s before the silence. The same with frames of 14 bytes and of 16 KB |
+| 8 s and 15 s | 15 s | Ran dry about 2 s before the silence |
+| 4 s | 2 s | Ran dry |
+| 15 s, as in the program | 2 s | **No interruption** |
+| 15 s, as in the program | 15 s | `TRANSITIONING` for 4.6 s, then the amp played on by itself |
+
+- **Very quiet noise did the same as silence.** Loud music on the same path did not. So the probe is not the cause.
+- This fits the rule above, because silence compresses to almost nothing. The frames of 16 KB do not fit, unless the amp compresses the audio again. That is a guess.
+- **So a pause cannot be a stretch of silence in the stream.**
+- **After the first two runs with silence, the UPnP service of the amp stopped.** The probe had sent `Stop` in `TRANSITIONING`. The next start came 10 s later, and 1 s after its `Play` the amp refused connections. The service came back after less than a minute, with another port and the volume from before the tests. In six later runs that ended the same way, the next start came at least 15 s later, and the service stayed.
+
+#### Mute
+
+`SetMute` works at once: the amp accepted it in 12 to 14 ms, and `GetMute` showed it 30 ms later. The volume does not change. The mute stays on after a `Stop` and a new start.
 
 #### A very short frame between two tracks
 
