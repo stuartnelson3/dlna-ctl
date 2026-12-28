@@ -23,6 +23,9 @@ const NO_REPLY: Result<Reply, AmpError> = Err(AmpError::NoReply);
 pub(crate) struct Sim {
     pub(crate) state: PlayerState,
     pub(crate) now: Duration,
+    /// The player reads the volume at regular times. Most tests are about
+    /// something else, so this is off for them.
+    pub(crate) looks_at_volume: bool,
 }
 
 impl Sim {
@@ -30,6 +33,7 @@ impl Sim {
         let mut sim = Self {
             state: PlayerState::new(VolumeRules::default()),
             now: Duration::ZERO,
+            looks_at_volume: true,
         };
         // The first poll and the first look at the volume.
         assert_eq!(
@@ -38,6 +42,7 @@ impl Sim {
         );
         sim.poll(Stopped, None, None);
         sim.volume(Some(24));
+        sim.looks_at_volume = false;
         assert_eq!(sim.command(Command::Add(tracks)), []);
         sim
     }
@@ -59,7 +64,10 @@ impl Sim {
     }
 
     pub(crate) fn send(&mut self, input: Input) -> Vec<Effect> {
-        let state = self.state.clone();
+        let mut state = self.state.clone();
+        if !self.looks_at_volume {
+            state.read_volume_at = self.now + READ_VOLUME;
+        }
         let (state, effects) = step(state, self.now, input);
         self.state = state;
         assert!(self.state.queue.is_valid());
@@ -1307,6 +1315,7 @@ fn first_volume(volume: Option<u16>, rules: VolumeRules) -> Option<u16> {
     let mut sim = Sim {
         state: PlayerState::new(rules),
         now: Duration::ZERO,
+        looks_at_volume: true,
     };
     sim.command(Command::Add(tracks(1)));
     // Not even a quick user hears the old volume.
@@ -1803,4 +1812,38 @@ fn a_stop_waits_until_the_amp_can_hear_it() {
     sim.now += STOP_AFTER_PLAY;
     assert_eq!(names(&sim.send(Input::Tick)), ["Stop"]);
     assert_eq!(sim.accept(), [Effect::Finished(StopResult::Stopped)]);
+}
+
+#[test]
+fn a_change_at_the_amp_shows_after_two_seconds() {
+    for is_playing in [false, true] {
+        let mut sim = if is_playing {
+            Sim::direct(vec![mp3("a")])
+        } else {
+            Sim::new(vec![])
+        };
+        sim.looks_at_volume = true;
+        let (mut volumes, mut polls) = (0, 0);
+        let start = sim.now;
+        while sim.now < start + seconds(20) {
+            match sim.in_flight() {
+                Some(AmpRequest::GetVolume) => {
+                    volumes += 1;
+                    sim.volume(Some(20));
+                }
+                Some(AmpRequest::Poll) => {
+                    polls += 1;
+                    sim.hears(if is_playing { Playing } else { Stopped }, 3);
+                }
+                Some(other) => panic!("{other:?}"),
+                None => {
+                    sim.now += Duration::from_millis(250);
+                    sim.send(Input::Tick);
+                }
+            }
+        }
+        assert!((9..=11).contains(&volumes), "{volumes} reads of the volume");
+        let expected = if is_playing { 19..=21 } else { 9..=11 };
+        assert!(expected.contains(&polls), "{polls} polls, {is_playing}");
+    }
 }

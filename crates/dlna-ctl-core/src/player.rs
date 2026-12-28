@@ -22,9 +22,9 @@ const SETTLE: Duration = Duration::from_secs(3);
 /// The longest wait for the first `PLAYING`. The SA2 needed up to 9.5 s.
 const START_LIMIT: Duration = Duration::from_secs(20);
 const POLL_PLAYING: Duration = Duration::from_secs(1);
-const POLL_IDLE: Duration = Duration::from_secs(5);
+const POLL_IDLE: Duration = Duration::from_secs(2);
 /// Someone can change the volume at the amp.
-const READ_VOLUME: Duration = Duration::from_secs(10);
+const READ_VOLUME: Duration = Duration::from_secs(2);
 const RETRY_AFTER: Duration = Duration::from_millis(500);
 const MAX_RETRIES: u32 = 3;
 const FIRST_BACKOFF: Duration = Duration::from_secs(1);
