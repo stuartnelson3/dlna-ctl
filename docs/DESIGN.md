@@ -401,7 +401,7 @@ The amp drives speakers directly, so a wrong value is loud.
 
 - **If the server does not answer or has none of the tracks**, the file stays, and the player tries again every 10 s for 10 minutes. `dlna-rs` is empty until its first scan ends.
 - **An empty queue does not replace the file**, unless the queue had something or the user cleared it. So a start with another server does not lose the queue. A new queue on the other server does replace it, because there is only one file.
-- **Four requests run at the same time.** `dlna-rs` needs about 60 ms for one track in a large library.
+- **One request at a time.** `dlna-rs` needs about 60 ms for one track in a library of 1,000 albums. Two requests at the same time were not faster, and with four the whole took twice as long. Measured on 2026-12-28.
 - A lock on `queue.lock` gives the file to one program. A new file takes the place of the old one in one step, so a crash leaves one of them.
 
 ## What the snapshot says about the next track

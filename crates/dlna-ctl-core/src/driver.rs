@@ -32,9 +32,6 @@ const TICK: Duration = Duration::from_millis(250);
 /// How long a quit can take. It leaves some time for the thread to end.
 const QUIT_LIMIT: Duration = Duration::from_millis(1800);
 
-/// How many saved tracks to ask the media server for at the same time.
-const LOOKUPS: usize = 4;
-
 /// What a frontend sends.
 #[derive(Debug)]
 pub(crate) enum Message {
@@ -440,7 +437,7 @@ async fn run_line(
 /// Asks the media server for each track of a saved queue. This ends early if
 /// nobody wants the queue any more.
 async fn find_saved(
-    library: &Arc<Library>,
+    library: &Library,
     saved: &SavedQueue,
     is_wanted: impl Fn() -> bool,
 ) -> Result<Found, RestoreError> {
@@ -450,26 +447,18 @@ async fn find_saved(
         return Err(RestoreError::OtherServer);
     }
     let mut found = Vec::new();
-    for some in saved.tracks.chunks(LOOKUPS) {
+    // One after the other. `dlna-rs` is slower with four at the same time.
+    for track in &saved.tracks {
         if !is_wanted() {
             return Err(RestoreError::NotReady);
         }
-        let lookups: Vec<_> = some
-            .iter()
-            .map(|track| {
-                let (library, id) = (Arc::clone(library), track.id.clone());
-                tokio::spawn(async move { library.object(&id).await })
-            })
-            .collect();
-        for (saved, lookup) in some.iter().zip(lookups) {
-            found.push(match lookup.await {
-                Ok(Ok(Object::Item(item))) => Track::new(item).ok().filter(|track| saved.is(track)),
-                // It answers, but not with this track.
-                Ok(Ok(Object::Container(_))) => None,
-                Ok(Err(LibraryError::Browse(error))) if !is_silence(&error) => None,
-                Ok(Err(_)) | Err(_) => return Err(RestoreError::NotReady),
-            });
-        }
+        found.push(match library.object(&track.id).await {
+            Ok(Object::Item(item)) => Track::new(item).ok().filter(|found| track.is(found)),
+            // It answers, but not with this track.
+            Ok(Object::Container(_)) => None,
+            Err(LibraryError::Browse(error)) if !is_silence(&error) => None,
+            Err(_) => return Err(RestoreError::NotReady),
+        });
     }
     // `dlna-rs` has nothing at all until its first scan ends.
     let has_none = found.iter().all(Option::is_none);
