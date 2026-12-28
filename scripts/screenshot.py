@@ -100,13 +100,15 @@ def main():
     tui("fakes")
     try:
         time.sleep(1)
-        # Two albums, the second track, and then 80 seconds forward.
+        # Two albums, the second track, and then 90 seconds forward.
         tui("keys", "a", "j", "a")
         time.sleep(0.5)
         tui("keys", "Tab", "j", "Enter")
         time.sleep(1.5)
-        tui("keys", *["]"] * 8, "Tab")
+        # The old audio plays on for some seconds before the change.
         time.sleep(3)
+        tui("keys", *["]"] * 3, "Tab")
+        time.sleep(8)
         screen = capture()
     finally:
         tui("end")
