@@ -19,7 +19,9 @@ a limited feature set.
 
 ## Status
 
-**Early development, but it works.** The first release is `v0.1.0`.
+**Early development, but it works.** The
+[releases](https://github.com/stuartnelson3/dlna-ctl/releases) say what is
+new in each version.
 
 It is tried with one amplifier, an Argon Audio SA2.
 [`docs/SA2.md`](docs/SA2.md) says what that amplifier does, and
@@ -52,8 +54,9 @@ It is tried with one amplifier, an Argon Audio SA2.
 
 ## What it does not do
 
-No search in the whole library from the terminal UI (there is a command for
-it), saved playlists, shuffle, repeat or cover art in the terminal. No Chromecast, AirPlay or OpenHome. No decoding or
+No saved playlists, shuffle, repeat or cover art in the terminal. A search
+in the whole library is a [command](#commands-for-scripts-and-agents), and
+not yet a key. No Chromecast, AirPlay or OpenHome. No decoding or
 transcoding: to join FLAC files, `dlna-ctl` changes frame headers and
 checksums, and never the audio data. No IPv6.
 
