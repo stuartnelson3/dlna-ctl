@@ -21,12 +21,9 @@ a limited feature set.
 
 **Early development, but it works.** The first release is `v0.1.0`.
 
-The target amplifier is an Argon Audio SA2. It does not play without gaps
-through `SetNextAVTransportURI`: it accepts the next track, and stops at
-the end of the current one. So `dlna-ctl` joins the FLAC files of an album
-into one stream, and that plays without a gap. See
-[`docs/SA2.md`](docs/SA2.md) for what the amplifier does, and
-[`docs/PLAN.md`](docs/PLAN.md) for the milestones.
+It is tried with one amplifier, an Argon Audio SA2.
+[`docs/SA2.md`](docs/SA2.md) says what that amplifier does, and
+[`docs/PLAN.md`](docs/PLAN.md) has the milestones and the ideas for later.
 
 ## What it does
 
@@ -54,6 +51,15 @@ No search in the whole library, saved playlists, shuffle, repeat or cover
 art in the terminal. No Chromecast, AirPlay or OpenHome. No decoding or
 transcoding: to join FLAC files, `dlna-ctl` changes frame headers and
 checksums, and never the audio data. No IPv6.
+
+## Installing
+
+The [releases](https://github.com/stuartnelson3/dlna-ctl/releases) have a
+program for Linux on x86-64 and on ARM64. It is one static file, so it
+needs nothing else. Unpack it, and put `dlna-ctl` in a directory of your
+`PATH`. `SHA256SUMS` has the checksums.
+
+For any other system, see [Building from source](#building-from-source).
 
 ## Use
 
@@ -115,6 +121,17 @@ before it plays anything.
 To find a problem, use `--log-file PATH`. Set `RUST_LOG=debug` for more.
 That log has titles and addresses, so look at it before you share it.
 
+## Quitting
+
+When you quit, the music stops. The same happens when you close the
+terminal window. If another app controls the amplifier at that moment,
+`dlna-ctl` leaves it alone. To keep an album going without the
+window, run `dlna-ctl` inside tmux and detach.
+
+The music goes through your computer, so the computer must stay awake. If
+the program crashes or is killed by force, a joined stream ends after
+about 15 seconds. Other files play to the end of the current track.
+
 ## Security
 
 UPnP has no authentication and no encryption, and this program cannot add
@@ -127,28 +144,8 @@ joined stream starts, it opens one TCP port that answers only the
 amplifier. It closes the port again as soon as the amplifier plays.
 If you use a firewall, it must allow that connection. The program
 never needs root, so run it as a normal user.
-[`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) lists each control and
-whether it is built yet.
-
-## Quitting
-
-When you quit, the music stops. The same happens when you close the
-terminal window. If another app controls the amplifier at that moment,
-`dlna-ctl` leaves it alone. To keep an album going without the
-window, run `dlna-ctl` inside tmux and detach.
-
-The music goes through your computer, so the computer must stay awake. If
-the program crashes or is killed by force, a joined stream ends after
-about 15 seconds. Other files play to the end of the current track.
-
-## Installing
-
-The [releases](https://github.com/stuartnelson3/dlna-ctl/releases) have a
-program for Linux on x86-64 and on ARM64. It is one static file, so it
-needs nothing else. Unpack it, and put `dlna-ctl` in a directory of your
-`PATH`. `SHA256SUMS` has the checksums.
-
-On macOS, build it from source. Nobody tests it there.
+[`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) lists each threat, what
+stops it, and the tests for that.
 
 ## Building from source
 
@@ -164,7 +161,8 @@ This needs Rust 1.90 or later. The program is then
 
 To try it without an amplifier, run `scripts/tui.sh fakes` and then
 `scripts/tui.sh show`. This starts a fake media server and a fake
-amplifier that makes no sound. `scripts/check.sh` runs all checks.
+amplifier that makes no sound. `scripts/tui.sh end` stops them. The script
+needs `tmux`. `scripts/check.sh` runs all checks.
 
 The code is three crates, so that another frontend can reuse everything
 below the terminal UI:

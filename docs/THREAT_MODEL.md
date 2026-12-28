@@ -2,7 +2,7 @@
 
 Update this document in the same commit as any behaviour it describes.
 
-**Status:** M1 to M4 are done, and M5 comes next. The commit that adds the test for a control changes its status to `done` and names the test.
+**Status:** M1 to M5 are done, and every control has its tests. The commit that adds the test for a control changes its status to `done` and names the test.
 
 ## Trust boundary
 
