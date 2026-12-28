@@ -234,6 +234,7 @@ dependencies = [
  "env_logger",
  "lexopt",
  "log",
+ "proptest",
  "ratatui",
  "tempfile",
  "tokio",

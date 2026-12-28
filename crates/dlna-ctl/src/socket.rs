@@ -181,6 +181,19 @@ async fn answer(request: Request, handle: &Handle) -> Result<String, String> {
     match request {
         Request::Status => Ok(control::status(&handle.snapshot(), Instant::now())),
         Request::Queue => Ok(control::queue(&handle.snapshot())),
+        Request::List(container) => match handle.list(container).await {
+            Ok(Ok(list)) => Ok(control::listing(&list)),
+            Ok(Err(error)) => Err(text::library_error(&error)),
+            Err(_) => Err(ENDED.to_string()),
+        },
+        Request::Add(objects, mode) => match handle.add_objects(objects, mode).await {
+            Ok(Ok(added)) => Ok(control::added(&added)),
+            Ok(Err(error)) => Err(control::add_error(&error)),
+            Err(_) => {
+                handle.settled().await.map_err(|_| ENDED)?;
+                Err("nothing was added: the queue was cleared or replaced before that".to_string())
+            }
+        },
         Request::Player(action) => {
             let command = control::command(action, &handle.snapshot())?;
             let now = run(command, handle).await.ok_or(ENDED)?;
@@ -288,6 +301,11 @@ mod tests {
         let error = send(directory.path(), "remove 5").unwrap_err();
         assert!(error.contains("no entry with the number 5"), "{error}");
         assert!(send(directory.path(), "dance").is_err());
+        // There is no media server.
+        for line in ["list", "add x"] {
+            let error = send(directory.path(), line).unwrap_err();
+            assert!(error.contains("media server"), "{error}");
+        }
     }
 
     #[test]
@@ -366,7 +384,7 @@ mod tests {
     fn a_player_that_ended_gives_no_empty_answer() {
         let (directory, controller, _socket) = program();
         let _ = controller.shutdown();
-        for line in ["clear", "pause"] {
+        for line in ["clear", "pause", "list", "add x"] {
             assert!(send(directory.path(), line).is_err());
         }
     }

@@ -6,10 +6,12 @@
 //!
 //! [`DisplayText`]: dlna_ctl_core::protocol::DisplayText
 
-use std::fmt::Display;
+use std::fmt::{Display, Write};
 use std::time::{Duration, Instant};
 
+use dlna_ctl_core::controller::{AddError, AddMode, Added};
 use dlna_ctl_core::player::Command;
+use dlna_ctl_core::protocol::{DisplayText, Listing, Object, ObjectId};
 use dlna_ctl_core::queue::{Entry, EntryId};
 use dlna_ctl_core::snapshot::{Playback, Snapshot};
 
@@ -17,6 +19,11 @@ use crate::text;
 
 pub const HELP: &str = "\
 Commands for a dlna-ctl that already runs:
+  list [ID]           Print what is in a container: kind, ID, title, artist,
+                      album, and the time or the number of objects
+  add ID...           Add tracks and containers to the queue, in this order
+  next ID...          Add them directly after the current track
+  replace ID...       Replace the queue with them, and play
   status              Print what plays, the position and the volume
   queue               Print the queue: number, mark, title, artist, album, time
   play, pause, toggle, stop, skip, previous
@@ -29,10 +36,15 @@ Commands for a dlna-ctl that already runs:
   clear               Clear the queue, and stop
 ";
 
+/// The most IDs in one request.
+const MAX_IDS: usize = 1000;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
     Status,
     Queue,
+    List(ObjectId),
+    Add(Vec<ObjectId>, AddMode),
     Player(Action),
 }
 
@@ -53,6 +65,12 @@ pub fn parse(words: &[String]) -> Result<Request, String> {
     let action = match words.as_slice() {
         ["status"] => return Ok(Request::Status),
         ["queue"] => return Ok(Request::Queue),
+        ["list"] => return Ok(Request::List(ObjectId::root())),
+        ["list", id] => return Ok(Request::List(read_id(id)?)),
+        ["list", ..] => return Err("list takes only one ID".to_string()),
+        ["add", ids @ ..] => return add(ids, AddMode::Append),
+        ["next", ids @ ..] => return add(ids, AddMode::Next),
+        ["replace", ids @ ..] => return add(ids, AddMode::Replace),
         ["play"] => Action::Send(Command::Play),
         ["pause"] => Action::Send(Command::Pause),
         ["toggle"] => Action::Send(Command::TogglePause),
@@ -78,6 +96,53 @@ pub fn parse(words: &[String]) -> Result<Request, String> {
         [] => return Err("there is no command".to_string()),
     };
     Ok(Request::Player(action))
+}
+
+fn add(ids: &[&str], mode: AddMode) -> Result<Request, String> {
+    match ids.len() {
+        0 => Err("there is no ID. The command list prints them".to_string()),
+        1..=MAX_IDS => {
+            let ids = ids.iter().map(|id| read_id(id)).collect::<Result<_, _>>()?;
+            Ok(Request::Add(ids, mode))
+        }
+        _ => Err(format!("one command can add at most {MAX_IDS} IDs")),
+    }
+}
+
+/// An ID with `%XX` for each byte that is not a letter, a digit, `.`, `_` or
+/// `-`. The IDs of a real server contain `$`, and a shell would replace that
+/// and the text after it.
+fn write_id(id: &ObjectId) -> String {
+    let mut text = String::new();
+    for byte in id.as_str().bytes() {
+        if byte.is_ascii_alphanumeric() || b"._-".contains(&byte) {
+            text.push(char::from(byte));
+        } else {
+            // Writing to a `String` does not fail.
+            let _ = write!(text, "%{byte:02X}");
+        }
+    }
+    text
+}
+
+/// Any other character stands for itself.
+fn read_id(text: &str) -> Result<ObjectId, String> {
+    let wrong = || format!("{text:?} is not an ID from the command list");
+    let mut parts = text.split('%');
+    let mut bytes = parts.next().unwrap_or_default().as_bytes().to_vec();
+    for part in parts {
+        let (code, rest) = part.split_at_checked(2).ok_or_else(wrong)?;
+        // `from_str_radix` alone would also accept a plus sign.
+        let is_code = code.bytes().all(|byte| byte.is_ascii_hexdigit());
+        let byte = u8::from_str_radix(code, 16).ok().filter(|_| is_code);
+        bytes.push(byte.ok_or_else(wrong)?);
+        bytes.extend_from_slice(rest.as_bytes());
+    }
+    let id = String::from_utf8(bytes).map_err(|_| wrong())?;
+    if id.is_empty() {
+        return Err(wrong());
+    }
+    Ok(ObjectId::new(id))
 }
 
 fn seek(place: &str) -> Result<Command, String> {
@@ -204,6 +269,76 @@ fn playback(playback: Playback) -> &'static str {
     }
 }
 
+/// Kind, ID, title, artist, album, and the time or the number of objects. The
+/// kind is `container`, `track`, or `unplayable` for a track that the amp
+/// cannot get.
+pub fn listing(listing: &Listing) -> String {
+    let mut lines: String = listing.objects.iter().map(object_line).collect();
+    if !listing.is_complete {
+        lines += "incomplete\t\tThere is more, but the list has a limit.\t\t\t\n";
+    }
+    lines
+}
+
+fn object_line(object: &Object) -> String {
+    let (kind, id, title, artist, album, size) = match object {
+        Object::Container(container) => (
+            "container",
+            &container.id,
+            &container.title,
+            &container.artist,
+            &None,
+            container.child_count.map(|count| count.to_string()),
+        ),
+        Object::Item(item) => {
+            let resource = item.resource.as_ref().ok();
+            let time = resource.and_then(|resource| resource.duration);
+            (
+                resource.map_or("unplayable", |_| "track"),
+                &item.id,
+                &item.title,
+                &item.artist,
+                &item.album,
+                time.map(text::time),
+            )
+        }
+    };
+    format!(
+        "{kind}\t{}\t{title}\t{}\t{}\t{}\n",
+        write_id(id),
+        field(artist),
+        field(album),
+        size.unwrap_or_default()
+    )
+}
+
+fn field(text: &Option<DisplayText>) -> &str {
+    text.as_ref().map_or("", DisplayText::as_str)
+}
+
+pub fn added(added: &Added) -> String {
+    let mut lines = format!("added\t{}\n", added.tracks);
+    if added.left_out > 0 {
+        lines += &format!("left-out\t{}\n", added.left_out);
+    }
+    if added.is_full {
+        lines += "queue-full\tyes\n";
+    }
+    lines
+}
+
+pub fn add_error(error: &AddError) -> String {
+    match error {
+        AddError::Object(id, error) => {
+            format!("{}: {}", write_id(id), text::library_error(error))
+        }
+        AddError::NothingToAdd => {
+            "there is no track to add. A container inside a container does not count".to_string()
+        }
+        AddError::Player(error) => text::player_error(error),
+    }
+}
+
 /// Number, mark, title, artist, album and time. The mark is `now`, `soon` or
 /// nothing.
 pub fn queue(now: &Snapshot) -> String {
@@ -223,7 +358,6 @@ pub fn queue(now: &Snapshot) -> String {
 
 fn entry_line(entry: &Entry, mark: &str) -> String {
     let item = &entry.track.item;
-    let field = |text: &Option<_>| text.as_ref().map(ToString::to_string).unwrap_or_default();
     let time = entry.track.resource.duration.map(text::time);
     format!(
         "{}\t{mark}\t{}\t{}\t{}\t{}\n",
@@ -238,12 +372,13 @@ fn entry_line(entry: &Entry, mark: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::snapshot;
+    use crate::test_support::{album, container, item, snapshot, unplayable_item};
+    use dlna_ctl_core::library::LibraryError;
     use dlna_ctl_core::player::PlayerError;
-    use dlna_ctl_core::protocol::DisplayText;
     use dlna_ctl_core::queue::{Queue, Track};
     use dlna_ctl_core::snapshot::{CurrentTrack, NextTrack, Position};
     use dlna_ctl_core::stream::Place;
+    use proptest::prelude::*;
     use std::sync::Arc;
 
     const fn seconds(seconds: u64) -> Duration {
@@ -322,6 +457,87 @@ mod tests {
             assert!(read(line).is_err(), "{line:?}");
         }
         assert!(parse(&[]).is_err());
+    }
+
+    #[test]
+    fn tracks_and_containers_are_added_by_their_ids() {
+        let ids = |ids: &[&str]| ids.iter().map(|id| ObjectId::new(*id)).collect();
+        for (line, expected) in [
+            ("list", Request::List(ObjectId::root())),
+            (
+                "list albums%24a%201",
+                Request::List(ObjectId::new("albums$a 1")),
+            ),
+            // A user can also type an ID as it is.
+            ("list albums$a", Request::List(ObjectId::new("albums$a"))),
+            ("add a", Request::Add(ids(&["a"]), AddMode::Append)),
+            ("next b a", Request::Add(ids(&["b", "a"]), AddMode::Next)),
+            ("replace -x", Request::Add(ids(&["-x"]), AddMode::Replace)),
+        ] {
+            assert_eq!(read(line), Ok(expected), "{line}");
+        }
+        for line in [
+            "list a b", "list ", "add", "next", "replace", "add a  b", "add %", "add %2",
+            "add %+1", "add %zz", "add %é", "add %FF", "add a %",
+        ] {
+            assert!(read(line).is_err(), "{line}");
+        }
+        assert!(read(&format!("add{}", " a".repeat(MAX_IDS))).is_ok());
+        assert!(read(&format!("add{}", " a".repeat(MAX_IDS + 1))).is_err());
+    }
+
+    proptest! {
+        #[test]
+        fn every_id_survives_the_way_out_and_back(id in ".{1,40}") {
+            let id = ObjectId::new(id);
+            let text = write_id(&id);
+            prop_assert!(text.bytes().all(|b| b.is_ascii_alphanumeric() || b"%._-".contains(&b)));
+            prop_assert_eq!(read_id(&text), Ok(id));
+        }
+
+        #[test]
+        fn no_text_stops_the_reader(words in proptest::collection::vec(".*", 0..4)) {
+            let _ = parse(&words);
+        }
+    }
+
+    #[test]
+    fn a_list_has_one_line_for_each_object() {
+        let mut list = Listing {
+            objects: vec![
+                container("Albums $1"),
+                album("Blue", "Ann"),
+                Object::Item(item("One")),
+                Object::Item(unplayable_item("Two")),
+            ],
+            is_complete: true,
+        };
+        let expected = "\
+container\tAlbums%20%241\tAlbums $1\t\t\t12
+container\tBlue\tBlue\tAnn\t\t12
+track\tOne\tOne\tThe Artist\tThe Album\t3:20
+unplayable\tTwo\tTwo\tThe Artist\tThe Album\t
+";
+        assert_eq!(listing(&list), expected);
+        list.is_complete = false;
+        let last = listing(&list).lines().last().unwrap().to_string();
+        assert!(last.starts_with("incomplete\t"));
+        assert_eq!(last.matches('\t').count(), 5);
+    }
+
+    #[test]
+    fn the_result_of_an_add_is_described() {
+        let mut result = Added {
+            tracks: 12,
+            left_out: 0,
+            is_full: false,
+        };
+        assert_eq!(added(&result), "added\t12\n");
+        result.left_out = 1;
+        result.is_full = true;
+        assert_eq!(added(&result), "added\t12\nleft-out\t1\nqueue-full\tyes\n");
+        let error = AddError::Object(ObjectId::new("a$b"), LibraryError::Closed);
+        assert_eq!(add_error(&error), "a%24b: The player ended.");
     }
 
     #[test]
@@ -409,7 +625,7 @@ error\tThe queue is full. Some tracks were left out.
 
     #[test]
     fn a_title_cannot_add_a_field_or_a_line() {
-        let mut item = crate::test_support::item("x");
+        let mut item = item("x");
         item.title = DisplayText::new("a\tb\nvolume\t99\r\u{2028}c");
         item.artist = None;
         let mut queue_of_one = Queue::default();

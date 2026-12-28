@@ -37,6 +37,7 @@ pub(crate) enum Message {
     AddObjects(Vec<ObjectId>, AddMode, AddReply),
     Settled(oneshot::Sender<Arc<Snapshot>>),
     Browse(ObjectId, u32, oneshot::Sender<Result<Page, LibraryError>>),
+    List(ObjectId, oneshot::Sender<Result<Listing, LibraryError>>),
 }
 
 type AddReply = oneshot::Sender<Result<Added, AddError>>;
@@ -207,6 +208,12 @@ impl Driver {
                 tokio::spawn(async move {
                     // The frontend may not want it any more.
                     let _ = reply.send(library.page(&container, start).await);
+                });
+            }
+            Message::List(container, reply) => {
+                let library = Arc::clone(&self.library);
+                tokio::spawn(async move {
+                    let _ = reply.send(library.all(&container).await);
                 });
             }
         }

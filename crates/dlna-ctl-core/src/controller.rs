@@ -11,7 +11,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use dlna_ctl_upnp::address::HttpUrl;
-use dlna_ctl_upnp::content_directory::Page;
+use dlna_ctl_upnp::content_directory::{Listing, Page};
 use dlna_ctl_upnp::didl::ObjectId;
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -173,6 +173,13 @@ impl Handle {
         let (reply, page) = oneshot::channel();
         self.message(Message::Browse(container, start, reply));
         page
+    }
+
+    /// Gets everything in a container, up to the size of the queue.
+    pub fn list(&self, container: ObjectId) -> oneshot::Receiver<Result<Listing, LibraryError>> {
+        let (reply, listing) = oneshot::channel();
+        self.message(Message::List(container, reply));
+        listing
     }
 
     /// After the end of the thread, a message has no effect.

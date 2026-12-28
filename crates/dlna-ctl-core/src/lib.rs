@@ -26,7 +26,7 @@ mod test_support;
 /// other crate.
 pub mod protocol {
     pub use dlna_ctl_upnp::address::{AddressPolicy, HttpUrl, UrlError};
-    pub use dlna_ctl_upnp::content_directory::{BrowseError, Page};
+    pub use dlna_ctl_upnp::content_directory::{BrowseError, Listing, Page};
     pub use dlna_ctl_upnp::description::DescriptionError;
     pub use dlna_ctl_upnp::didl::{Container, Item, Object, ObjectId, Resource, Unplayable};
     pub use dlna_ctl_upnp::flac::FlacError;

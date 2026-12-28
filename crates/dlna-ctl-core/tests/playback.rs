@@ -511,6 +511,9 @@ fn the_library_can_be_browsed() {
     };
     assert!(matches!(browse("0").as_slice(), [Object::Container(_)]));
     assert_eq!(browse("album").len(), 2);
+    let list = player.handle.list(ObjectId::new("album"));
+    let list = list.blocking_recv().unwrap().unwrap();
+    assert_eq!((list.objects, list.is_complete), (browse("album"), true));
 
     let empty = ObjectId::new("empty");
     player.handle.add_container(empty, AddMode::Append);

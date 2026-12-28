@@ -144,6 +144,11 @@ While `dlna-ctl` runs in a terminal, the same program sends commands to it
 from another one. Both control the same player:
 
 ```sh
+dlna-ctl list         # the top level of the library
+dlna-ctl list ID      # what is in this container
+dlna-ctl add ID ID    # tracks and containers, in this order
+dlna-ctl next ID      # directly after the current track
+dlna-ctl replace ID   # replace the queue, and play
 dlna-ctl status       # what plays, the position and the volume
 dlna-ctl queue        # number, mark, title, artist, album and time
 dlna-ctl jump 12      # play the entry with the number 12
@@ -155,6 +160,18 @@ dlna-ctl volume 30    # down at once, up by at most 5
 on each line, and a tab between two fields. The command answers after the
 player handled it. If something is wrong, it prints the reason to stderr
 and ends with the exit code 1.
+
+Each line of `list` has the kind (`container`, `track` or `unplayable`), the
+ID, the title, the artist, the album, and the time or the number of objects.
+To play a random album, open the list of albums and choose a line:
+
+```sh
+dlna-ctl list ID | shuf -n 1 | cut -f 2 | xargs dlna-ctl replace
+```
+
+`add`, `next` and `replace` print how many tracks they added. If one ID is
+wrong, they add nothing. A container inside a container does not count, so
+an artist has no tracks to add, but each album has.
 
 An entry keeps its number until it leaves the queue. The mark is `now` for
 the current track, and `soon` for the track that a skip will bring.
