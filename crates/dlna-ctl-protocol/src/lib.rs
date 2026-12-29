@@ -22,6 +22,7 @@ mod message;
 mod percent;
 mod reader;
 mod text;
+mod writer;
 
 use std::time::Duration;
 
@@ -35,6 +36,7 @@ pub use message::{
 pub use percent::{read_id, write_id};
 pub use reader::LineReader;
 pub use text::Text;
+pub use writer::write_line;
 
 /// Raise this for every change that an old program would misread. There is no
 /// support for two protocols at once.
@@ -55,7 +57,7 @@ pub const MAX_TITLE: usize = 500;
 
 /// How long each side can take for its hello.
 pub const HELLO_LIMIT: Duration = Duration::from_secs(5);
-/// How long the other side can take to read a message.
+/// How long the other side can take nothing of a message.
 pub const WRITE_LIMIT: Duration = Duration::from_secs(10);
 /// A client that watches gets a state at least this often.
 pub const SIGN_OF_LIFE: Duration = Duration::from_secs(10);

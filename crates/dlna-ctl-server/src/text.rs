@@ -4,8 +4,8 @@ use dlna_ctl_core::config::ConfigError;
 use dlna_ctl_core::library::LibraryError;
 use dlna_ctl_core::player::PlayerError;
 use dlna_ctl_core::protocol::{
-    BrowseError, DescriptionError, FlacError, FlacTrackError, HttpError, NotUsable, OpenError,
-    PinnedError, SoapError, TrackError, UrlError,
+    BrowseError, DescriptionError, Fault, FlacError, FlacTrackError, HttpError, NotUsable,
+    OpenError, PinnedError, SoapError, TrackError, UrlError,
 };
 
 pub fn player_error(error: &PlayerError) -> String {
@@ -95,6 +95,17 @@ pub fn library_error(error: &LibraryError) -> String {
     }
 }
 
+pub fn search_error(error: &LibraryError) -> String {
+    match error {
+        // "Invalid action", or "optional action not implemented".
+        LibraryError::Browse(BrowseError::Soap(SoapError::Fault(Fault {
+            code: Some(401 | 602),
+            ..
+        }))) => "This media server cannot search.".to_string(),
+        error => library_error(error),
+    }
+}
+
 pub fn config_error(error: &ConfigError) -> String {
     let location = |section: &str, error: &UrlError| {
         let reason = match error {
@@ -123,6 +134,19 @@ pub fn config_error(error: &ConfigError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dlna_ctl_core::protocol::DisplayText;
+
+    #[test]
+    fn a_server_without_a_search_says_so() {
+        let fault = |code| {
+            let description = DisplayText::new("No");
+            let fault = SoapError::Fault(Fault { code, description });
+            search_error(&LibraryError::Browse(BrowseError::Soap(fault)))
+        };
+        assert_eq!(fault(Some(401)), "This media server cannot search.");
+        assert_eq!(fault(Some(602)), "This media server cannot search.");
+        assert_eq!(fault(Some(708)), "The media server says: No");
+    }
 
     #[test]
     fn a_wrong_address_says_what_is_wrong() {

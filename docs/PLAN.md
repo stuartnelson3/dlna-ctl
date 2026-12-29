@@ -239,7 +239,7 @@ The brief is `SPEC-SERVER.md`. It is local and not in git. It splits the program
 - [x] A lock decides which program has the socket
 - [x] `dlna-ctl-protocol`: messages, limits, clean texts, and two fuzz targets
 - [x] Its connection and client
-- [ ] `dlna-ctl-server`: the socket and the saved queue, with the new protocol
+- [x] `dlna-ctl-server`: the config file, the saved queue, and the answers to clients. Nothing connects to them yet
 - [ ] The commands for scripts use the protocol, and print the same as before
 - [ ] The restore of the queue does not give up
 - [ ] `dlna-ctld`, with a user unit for systemd

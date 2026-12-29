@@ -215,7 +215,7 @@ async fn answer(request: Request, handle: &Handle) -> Result<String, String> {
         },
         Request::Search(words) => match handle.search(words).await {
             Ok(Ok(found)) => Ok(control::listing(&found)),
-            Ok(Err(error)) => Err(control::search_error(&error)),
+            Ok(Err(error)) => Err(text::search_error(&error)),
             Err(_) => Err(ENDED.to_string()),
         },
         Request::Add(objects, mode) => match handle.add_objects(objects, mode).await {

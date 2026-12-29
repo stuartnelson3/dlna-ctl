@@ -466,6 +466,14 @@ A reply on the socket must tell the truth. So it uses `Handle::settled()`, which
 - A line that is too long ends the connection while it still arrives.
 - **`dlna-ctl` up to 0.4.0 never says hello.** It waits 5 seconds for the end of the request, and closes. So a client that gets no hello says that the player is too old.
 
+`Service` in `dlna-ctl-server` is the side of the player. It is a frontend with a `Handle`.
+
+- **Requests reach the player in the order in which they arrive.** Then each one waits for its answer on its own, so a slow media server does not hold up a pause.
+- **At most 8 requests for the library are in progress for one client.** The next one gets an error at once. At most 64 commands wait for a reply, and the next one stays in the socket.
+- **A reply has the state at the time of writing**, not at the time of the request. So a slow client never gets an old one, and a client that watches misses the states in between.
+- All clients share the newest queue as one finished line. Its number counts for the whole player.
+- A client that takes nothing for 10 seconds loses its connection.
+
 ## Assumptions
 
 Each of these is a choice. Correct it here if it is wrong.

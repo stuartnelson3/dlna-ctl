@@ -4,13 +4,23 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dlna_ctl_core::protocol::{
-    AddressPolicy, DisplayText, FileType, HttpUrl, Item, ObjectId, Resource, SourceFormat,
+    AddressPolicy, Container, DisplayText, FileType, HttpUrl, Item, Object, ObjectId, Resource,
+    SourceFormat, Unplayable,
 };
 use dlna_ctl_core::queue::{Queue, Track};
 use dlna_ctl_core::snapshot::{NextTrack, Playback, Snapshot};
 
+pub fn container(title: &str) -> Object {
+    Object::Container(Container {
+        id: ObjectId::new(title),
+        title: DisplayText::new(title),
+        child_count: Some(12),
+        artist: None,
+    })
+}
+
 /// A track of 3:20.
-fn item(title: &str) -> Item {
+pub fn item(title: &str) -> Item {
     let url = "http://10.0.0.1/file";
     Item {
         id: ObjectId::new(title),
@@ -29,6 +39,13 @@ fn item(title: &str) -> Item {
                 bits_per_sample: Some(24),
             },
         }),
+    }
+}
+
+pub fn unplayable_item(title: &str) -> Item {
+    Item {
+        resource: Err(Unplayable::NoHttpResource),
+        ..item(title)
     }
 }
 

@@ -6,14 +6,14 @@ use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::timeout;
 
 use crate::{
     Answer, Ask, ClientHello, Failure, HELLO_LIMIT, HelloError, LineReader, MAX_TO_CLIENT,
     MAX_TO_PLAYER, PlayerHello, Queue, Request, SILENCE_LIMIT, State, Text, ToClient, ToPlayer,
-    WRITE_LIMIT, decode, encode, read_hello,
+    decode, encode, read_hello, write_line,
 };
 
 /// After a failed write, how long to wait for the reason from the player.
@@ -90,7 +90,7 @@ impl Client {
         let first = async {
             // If the player already refused, it reads nothing. The reason is
             // in what it sent.
-            let written = output.write_all(&hello).await;
+            let written = write_line(&mut output, &hello).await;
             match reader.next().await {
                 Ok(Some(line)) => Ok(line),
                 Ok(None) => Err(written
@@ -209,10 +209,12 @@ async fn write<W: AsyncWrite + Unpin>(
     mut outbox: mpsc::UnboundedReceiver<Vec<u8>>,
 ) -> Result<(), Lost> {
     while let Some(line) = outbox.recv().await {
-        match timeout(WRITE_LIMIT, output.write_all(&line)).await {
-            Ok(result) => result.map_err(|error| Lost::Io(error.kind()))?,
-            Err(_) => return Err(Lost::Silent),
-        }
+        write_line(&mut output, &line)
+            .await
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::TimedOut => Lost::Silent,
+                kind => Lost::Io(kind),
+            })?;
     }
     Ok(())
 }
@@ -351,7 +353,7 @@ impl Desk {
 mod tests {
     use std::net::Ipv4Addr;
 
-    use tokio::io::{DuplexStream, ReadHalf, WriteHalf};
+    use tokio::io::{AsyncWriteExt, DuplexStream, ReadHalf, WriteHalf};
 
     use super::*;
     use crate::{Command, Entry, NextTrack, PROTOCOL, Playback, Reply};

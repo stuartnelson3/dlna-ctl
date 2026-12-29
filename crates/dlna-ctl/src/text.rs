@@ -5,7 +5,7 @@ use std::time::Duration;
 use dlna_ctl_core::protocol::{SourceFormat, Unplayable};
 use dlna_ctl_core::snapshot::{GapReason, NextTrack};
 use dlna_ctl_core::stream::Place;
-pub use dlna_ctl_server::text::{library_error, player_error};
+pub use dlna_ctl_server::text::{library_error, player_error, search_error};
 
 /// `4:05`, or `1:04:05` from an hour on.
 pub fn time(time: Duration) -> String {

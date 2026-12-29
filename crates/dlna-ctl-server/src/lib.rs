@@ -7,6 +7,8 @@ pub mod lock;
 pub mod memory;
 
 pub mod config;
+mod convert;
+pub mod service;
 pub mod signals;
 #[cfg(test)]
 mod test_support;

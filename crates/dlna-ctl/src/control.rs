@@ -10,11 +10,8 @@ use std::fmt::Display;
 use std::time::{Duration, Instant};
 
 use dlna_ctl_core::controller::{AddError, AddMode, Added};
-use dlna_ctl_core::library::LibraryError;
 use dlna_ctl_core::player::Command;
-use dlna_ctl_core::protocol::{
-    BrowseError, DisplayText, Fault, Listing, Object, ObjectId, SoapError,
-};
+use dlna_ctl_core::protocol::{DisplayText, Listing, Object, ObjectId};
 use dlna_ctl_core::queue::{Entry, EntryId};
 use dlna_ctl_core::snapshot::{Playback, Snapshot};
 
@@ -315,17 +312,6 @@ fn field(text: &Option<DisplayText>) -> &str {
     text.as_ref().map_or("", DisplayText::as_str)
 }
 
-pub fn search_error(error: &LibraryError) -> String {
-    match error {
-        // "Invalid action", or "optional action not implemented".
-        LibraryError::Browse(BrowseError::Soap(SoapError::Fault(Fault {
-            code: Some(401 | 602),
-            ..
-        }))) => "This media server cannot search.".to_string(),
-        error => text::library_error(error),
-    }
-}
-
 pub fn added(added: &Added) -> String {
     let mut lines = format!("added\t{}\n", added.tracks);
     if added.left_out > 0 {
@@ -383,6 +369,7 @@ fn entry_line(entry: &Entry, mark: &str) -> String {
 mod tests {
     use super::*;
     use crate::test_support::{album, container, item, snapshot, unplayable_item};
+    use dlna_ctl_core::library::LibraryError;
     use dlna_ctl_core::player::PlayerError;
     use dlna_ctl_core::queue::{Queue, Track};
     use dlna_ctl_core::snapshot::{CurrentTrack, NextTrack, Position};
@@ -545,18 +532,6 @@ unplayable\tTwo\tTwo\tThe Artist\tThe Album\t
             assert!(read(line).is_err(), "{line}");
         }
         assert!(read(&format!("search{}", " a".repeat(MAX_WORDS + 1))).is_err());
-    }
-
-    #[test]
-    fn a_server_without_a_search_says_so() {
-        let fault = |code| {
-            let description = DisplayText::new("No");
-            let fault = SoapError::Fault(Fault { code, description });
-            search_error(&LibraryError::Browse(BrowseError::Soap(fault)))
-        };
-        assert_eq!(fault(Some(401)), "This media server cannot search.");
-        assert_eq!(fault(Some(602)), "This media server cannot search.");
-        assert_eq!(fault(Some(708)), "The media server says: No");
     }
 
     #[test]
