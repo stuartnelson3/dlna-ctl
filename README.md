@@ -77,9 +77,9 @@ checksums, and never the audio data. No IPv6.
 ## Installing
 
 The [releases](https://github.com/stuartnelson3/dlna-ctl/releases) from
-`v0.5.0` on have the three programs for Linux on x86-64 and on ARM64. Each is one static file, so
-it needs nothing else. Unpack them, and put the ones that you want in a
-directory of your `PATH`. `SHA256SUMS` has the checksums.
+`v0.5.0` on have the three programs for Linux on x86-64 and on ARM64. Each is
+one static file, so it needs nothing else. Unpack them, and put the ones that
+you want in a directory of your `PATH`. `SHA256SUMS` has the checksums.
 
 For any other system, build it from
 [crates.io](https://crates.io/crates/dlna-ctl). This needs Rust 1.90 or
@@ -158,7 +158,8 @@ new one arrives, after 5 to 6 seconds on the SA2. The bottom line shows what
 comes, for example `Soon: 2:20 (+2:00)`, and the bar goes to that place at
 once. Several presses add up. If the new track has another format or is not
 FLAC, or if the music is very quiet, there is a silence of 4 to 8 seconds
-in its place. The end of a pause also has one.
+in its place. The end of a pause also has one. The SA2 wakes by itself from
+standby, and then plays after about 12 seconds.
 
 If the media server goes away, the state is `Waiting`. The queue stays, and
 the music goes on at the same place when the server is back. After two

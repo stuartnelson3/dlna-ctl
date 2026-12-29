@@ -1,10 +1,11 @@
 [package]
 name = "dlna-ctl-web"
-description = "A web page for the player of dlna-ctl"
+description = "A web page for dlna-ctld, to control the music from a phone"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+readme.workspace = true
 repository.workspace = true
 
 [dependencies]

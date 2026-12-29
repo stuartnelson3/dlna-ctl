@@ -245,6 +245,8 @@ Seen on 2026-12-29. `dlna-ctld` ran on the server the whole time, and asked for 
 
 So the player needs no slower questions while nothing plays.
 
+At another start on the same day, without standby, the position began to move about 10 s after the request.
+
 ### Faults
 
 - `SetNextAVTransportURI` with empty metadata returns 402, `Invalid Argument`. With a real URL, `NextURI` changed all the same.

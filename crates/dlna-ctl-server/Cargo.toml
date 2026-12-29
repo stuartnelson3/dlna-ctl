@@ -1,10 +1,11 @@
 [package]
 name = "dlna-ctl-server"
-description = "What each program that plays with dlna-ctl-core needs around the player"
+description = "dlna-ctld, the player of dlna-ctl as a service, and what each program with a player needs"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+readme.workspace = true
 repository.workspace = true
 
 [dependencies]

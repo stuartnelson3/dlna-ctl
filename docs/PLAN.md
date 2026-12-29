@@ -2,7 +2,7 @@
 
 Each milestone has a goal, tasks and an exit criterion that you can check. Tick a task (`[x]`) in the commit that completes it. If the design changes, change this file in the same commit.
 
-M0 and M1 are done. M2 is in detail. M3 to M5 are outlines, because the M2 gate decides whether they happen.
+M0 to M5 made the player with a terminal, up to version 0.4.0. S1 to S5 made the service, its clients and the web page, for version 0.5.0. The open boxes are still to do.
 
 `docs/DESIGN.md` says how the player works. `docs/THREAT_MODEL.md` says what each security control is.
 
@@ -314,7 +314,6 @@ Ideas to consider. Not part of any milestone, and not a promise. Decide on each 
 - **Maybe: events of the amp as a nudge.** The SA2 accepts a subscription to `AVTransport` and `RenderingControl`, and at once sends its state and volume. Tried on 2026-12-28. When an event arrives, ignore its content and poll at once. So a poll still never predates a command. A change from another remote or at the amp then shows sooner than after two seconds. Polls must stay: the amp does not know the tracks inside a joined stream, and a subscription ends when the service of the amp restarts. The cost is a port that is open all the time, which changes the threat model. Event subscriptions are on the "Not in v1" list.
 - **Add a whole artist to the queue.** An artist contains albums and no tracks, so "add container" finds nothing there. This needs a walk through the levels below, with a limit on depth and size, and a question before a very large add. Until then, the program says that the container has no tracks of its own.
 - **Lists of tracks with a name.** A script can already keep a file of IDs and give them to `dlna-ctl replace`. In the terminal this needs a file for each list, and "saved playlists" is on the "Not in v1" list.
-- **A mode without a screen.** The commands for scripts need a `dlna-ctl` in a terminal. To play without a window, use tmux.
 - **An MCP server for agents.** An agent with a shell can use the commands today. One without a shell would need this.
 - **Search in the whole library from the terminal.** `dlna-ctl search` does it from a script. In the terminal, `/` filters only the list on the screen. This needs a place for the results, and a message if the server cannot search.
 - **A setting for the reserve.** The amp holds about 4 to 6 s of loud music. On a weak network, more would help, and a skip would then take longer. Wait until someone has this problem.

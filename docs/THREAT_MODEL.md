@@ -2,7 +2,7 @@
 
 Update this document in the same commit as any behaviour it describes.
 
-**Status:** M1 to M5 are done, and every control has its tests. The commit that adds the test for a control changes its status to `done` and names the test.
+**Status:** M1 to M5 and S1 to S4 are done, and every control has its tests. The commit that adds the test for a control changes its status to `done` and names the test.
 
 ## Trust boundary
 
@@ -23,7 +23,7 @@ The config file and the command line are trusted. The person who runs the progra
 
 | Threat | Control | Milestone | Status |
 |---|---|---|---|
-| Remote connection to this program | One TCP port, and only from the start of a joined stream until the amp plays it. See "Listening port". The only other bound socket is the temporary UDP socket for discovery | M2 | done: tests in `stream_server.rs`, and `discovery.rs` closes its socket after each search. `step` asks for the close, and `playback.rs` tests the whole player. Check with `ss` in M5 |
+| Remote connection to this program | One TCP port, and only from the start of a joined stream until the amp plays it. See "Listening port". The only other bound socket of a player is the temporary UDP socket for discovery. `dlna-ctl-web` has a port of its own, see "Web program" | M2 | done: tests in `stream_server.rs`, and `discovery.rs` closes its socket after each search. `step` asks for the close, and `playback.rs` tests the whole player. Check with `ss` in M5 |
 | Hostile audio file | See "Audio data" | M2 | done: tests in `flac.rs`, `flac_joiner.rs`, `flac_track.rs` and `track_reader.rs`, and the fuzz target `flac` |
 | A device sends us to another host | See "Address policy" | M1 | done: tests in `address.rs`, `description.rs` and `discovery.rs`, redirect test in `http.rs`. No code reads names or proxy settings |
 | Hostile track URL, used by the amp or by this program | The URL must be `http` and on the media server's host. Otherwise the item is shown as unplayable | M1 | done: tests in `didl.rs` |
@@ -208,21 +208,21 @@ The program keeps the queue in `~/.local/state/dlna-ctl/queue`, or in a file tha
 
 - `#![forbid(unsafe_code)]` in every crate.
 - The program never needs root or an extra capability. The README says to run it as a normal user.
-- The program writes no file except the log and the queue.
+- A player writes no file except the log, the queue, and the locks and the socket next to them. `dlna-ctl-web` writes none.
 
 ## Fuzz targets
 
 | Target | Milestone | Last run |
 |---|---|---|
-| `ssdp_response` | M2 | 2026-12-27: 120 s, no crash |
-| `description` | M2 | 2026-12-27: 120 s, no crash |
-| `soap_response` | M2 | 2026-12-27: 120 s, no crash |
-| `didl` | M2 | 2026-12-27: 120 s, no crash |
-| `flac` | M2 | 2026-12-27: 120 s, no crash |
-| `stream_request` | M2 | 2026-12-27: 120 s, no crash |
-| `step` | M3 | 2026-12-27: 120 s, no crash |
-| `to_player` | S1 | 2026-12-29: 50 s, no crash |
-| `to_client` | S1 | 2026-12-29: 50 s, no crash |
+| `ssdp_response` | M2 | 2026-12-29: 120 s, no crash |
+| `description` | M2 | 2026-12-29: 120 s, no crash |
+| `soap_response` | M2 | 2026-12-29: 120 s, no crash |
+| `didl` | M2 | 2026-12-29: 120 s, no crash |
+| `flac` | M2 | 2026-12-29: 120 s, no crash |
+| `stream_request` | M2 | 2026-12-29: 120 s, no crash |
+| `step` | M3 | 2026-12-29: 120 s, no crash |
+| `to_player` | S1 | 2026-12-29: 120 s, no crash |
+| `to_client` | S1 | 2026-12-29: 120 s, no crash |
 
 CI runs each one for 60 seconds. `fuzz/seeds/` has a valid example for each. Before a release, each one runs for 120 seconds.
 
@@ -239,6 +239,8 @@ No UPnP controller can prevent these:
 - Anyone who can read LAN traffic can see and hear what plays.
 - A device that takes over the address of the amp can get the current stream.
 - During discovery, a hostile device can use the name of the real amp. Pin both devices in the config to avoid this.
+
+- `dlna-ctl-web` has no password and no encryption, so everyone in the network can use it. See "Web program".
 
 ## Not in scope
 

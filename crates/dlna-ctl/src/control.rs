@@ -15,7 +15,7 @@ use dlna_ctl_protocol::{
 use crate::text;
 
 pub const HELP: &str = "\
-Commands for a dlna-ctl that already runs:
+Commands for a dlna-ctl or dlna-ctld that already runs:
   list [ID]           Print what is in a container: kind, ID, title, artist,
                       album, and the time or the number of objects
   search WORD...      Find albums and tracks in the whole library, and print
