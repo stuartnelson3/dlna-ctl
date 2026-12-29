@@ -36,6 +36,7 @@ The config file and the command line are trusted. The person who runs the progra
 | Bad numbers | Checked parsing for position, duration, volume, counts and source format. No arithmetic that can overflow | M1 | done: tests in `didl.rs`, `time.rs`, `av_transport.rs` and `rendering_control.rs` |
 | Volume change that nobody asked for | See "Volume" | M3 | done: tests in `player/tests.rs` and `playback.rs`. The random tests check that each write follows one key press |
 | Another user, or a broken client, uses the socket | See "Socket for clients" | After M5, S1 | done: tests in `socket.rs`, `service.rs` and `client.rs`, and the fuzz targets `to_player` and `to_client` |
+| A website, a guest or a broken browser uses the web program | See "Web program" | After M5, S3 | done: tests in `rules.rs`, `server.rs`, `config.rs` and `patient.rs` |
 | Another device takes the place of a pinned one | If a pinned device does not answer, search for it, and accept only a reply from the same address. The port can differ, because the SA2 changes it after a restart. Never use another device | M2 | done: tests in `pinned.rs` |
 | Private data in logs | The terminal program logs only to `--log-file`, and `dlna-ctld` only to stderr. Log titles and addresses only at debug level. One exception is an error in the config file, which can show the wrong line. Remove control characters from logged text. Only the user can read the file, also if it was there before | M4, S1 | done: tests in `logging.rs`, and in `tests/daemon.rs` with the real program |
 | Music that plays on after the program ends | A signal stops the music. The main thread waits for it, and not the thread of the screen, because `crossterm` can hang when the terminal closes | M4, S1 | done: tests in `main.rs`, `signals.rs` and `tests/daemon.rs`. Tried with a real terminal |
@@ -163,6 +164,30 @@ The program opens a Unix socket in `XDG_RUNTIME_DIR`. The same program, started 
 - An error about a message says the place in it, and never repeats its content.
 - **An agent that reads titles reads text from the media server.** A hostile title can contain words that look like orders. The program cannot prevent that. The README says to treat titles as data.
 - Without `XDG_RUNTIME_DIR`, and on Windows, there is no socket, and the program works as before.
+
+### Web program
+
+`dlna-ctl-web` shows the player to every browser in the local network. It has the only permanent port, and it is a program of its own. The player never has one. There is no password: everyone in the network can already control the amp over UPnP, and without HTTPS a password could be read there. **It is never for the internet.**
+
+The main threat is not a guest. It is a website on the internet that someone at home opens. The browser at home can reach the private address, and the website can try to use that.
+
+| Threat | Control |
+|---|---|
+| Another website sends a request | `POST /request` needs the content type `application/json`. A browser asks before it sends that to another site, and this program never says yes. It sends no CORS header. A request with an `Origin` that does not match the `Host` gets `403`, also for reads |
+| A website gives its own name the address of this server (DNS rebinding) | The `Host` of every request must be the address with the port, or a name from `web.toml` with the port. Everything else gets `421`. A second `Host`, or another host in the first line, is refused too |
+| A title that contains HTML | The page may write titles only as text. The policy that comes with the page is the second line of defence: no inline script, no other host for scripts, and covers only from the media server |
+| Access from outside | It listens on one private address. The config file cannot name all addresses, a public one or loopback. A peer that is not in a private range loses its connection before the program reads a byte |
+| Another page shows this page in a frame | `frame-ancestors 'none'` |
+| A path that names a file | The files are a part of the program. It compares the path with the known ones, and never opens a file |
+
+| Item | Limit |
+|---|---|
+| Open connections | 64. The next one is closed at once |
+| Request line and headers | 8 KB |
+| Time to send the request | 5 s. An open connection without a request ends after this time too |
+| Time in which a browser can take nothing of a reply | 10 s |
+
+**Risks that remain.** Every device in the Wi-Fi can see what plays, see the library, and change or clear the queue. Someone who can read the traffic sees the same. A device in the network can use up all connections, and then the page does not work. The music goes on.
 
 ### File with the queue
 

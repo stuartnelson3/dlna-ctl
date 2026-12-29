@@ -342,7 +342,7 @@ To try it without an amplifier, run `scripts/tui.sh fakes` and then
 amplifier that makes no sound. `scripts/tui.sh end` stops them. The script
 needs `tmux`. `scripts/check.sh` runs all checks.
 
-The code is five crates, so that another frontend can reuse everything
+The code is six crates, so that another frontend can reuse everything
 below the terminal UI:
 
 - `dlna-ctl`: the terminal UI.
@@ -353,6 +353,7 @@ below the terminal UI:
 - `dlna-ctl-upnp`: discovery, SOAP and the UPnP services.
 - `dlna-ctl-protocol`: messages between a player and clients in other
   programs, and the client.
+- `dlna-ctl-web`: a web page for the player. It is not ready yet.
 
 ## Docs
 

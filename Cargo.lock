@@ -295,6 +295,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "dlna-ctl-web"
+version = "0.4.0"
+dependencies = [
+ "bytes",
+ "dlna-ctl-protocol",
+ "env_logger",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "lexopt",
+ "log",
+ "proptest",
+ "serde",
+ "tempfile",
+ "tokio",
+ "toml",
+]
+
+[[package]]
 name = "document-features"
 version = "0.2.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"

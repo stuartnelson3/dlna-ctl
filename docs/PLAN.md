@@ -266,6 +266,12 @@ The terminal talks to a player only through the protocol. Without a service, it 
 
 `dlna-ctl-web`, with every control and limit, but no real page.
 
+- [x] The program, its config file, the checks of each request, and the limits
+- [ ] `POST /request` and `GET /events`
+- [ ] Its unit, tried on the server
+
+**Exit criterion:** `curl` can do everything that the page will need, and a restart of `dlna-ctl-web` during an album cannot be heard.
+
 ### S4: The page
 
 For a phone first. Stop here and report.

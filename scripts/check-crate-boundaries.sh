@@ -26,6 +26,7 @@ check dlna-ctl-upnp toml ratatui crossterm
 check dlna-ctl-server ratatui crossterm zbus
 # A client must not need the player, so the messages between them must not.
 check dlna-ctl-protocol dlna-ctl-core dlna-ctl-upnp hyper ratatui crossterm
+check dlna-ctl-web dlna-ctl-core dlna-ctl-upnp dlna-ctl-server ratatui crossterm zbus
 
 # The terminal program is a client. Only the player inside it, and the
 # question for the devices, may know the crates of the player. Tests can too.
