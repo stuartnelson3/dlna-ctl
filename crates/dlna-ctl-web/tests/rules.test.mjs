@@ -119,6 +119,20 @@ test("only the rows on the screen are drawn", () => {
   assert.deepEqual(rules.visible(5_000, 500, 50, 3, 5), [3, 3]);
 });
 
+test("the progress bar is held only in its own track", () => {
+  const held = { entry: 7, time: 50_000 };
+  assert.equal(rules.heldTime(held, { entry }), 50_000);
+  assert.equal(rules.heldTime(held, { entry: { ...entry, number: 8 } }), null);
+  assert.equal(rules.heldTime(held, null), null);
+  assert.equal(rules.heldTime(null, { entry }), null);
+});
+
+test("each arrow key moves the progress bar by some seconds", () => {
+  assert.equal(rules.keyStep("ArrowRight"), 5_000);
+  assert.equal(rules.keyStep("ArrowLeft"), -5_000);
+  assert.equal(rules.keyStep("Tab"), 0);
+});
+
 test("each view has an address, and each address a view", () => {
   for (const view of [
     { view: "library", id: "0" },

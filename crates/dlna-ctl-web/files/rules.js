@@ -25,6 +25,17 @@ export function position(current, elapsed) {
   return Math.min(now, length(current.duration) ?? Infinity);
 }
 
+/**
+ * Where someone holds the progress bar, or null. `held` is `{entry, time}`. A
+ * place in one track means nothing in the next one.
+ */
+export const heldTime = (held, current) =>
+  held && held.entry === current?.entry.number ? held.time : null;
+
+/** How far a key moves the progress bar, or 0. Firefox moves it by only 1 ms. */
+export const keyStep = (key) =>
+  ({ ArrowLeft: -5_000, ArrowDown: -5_000, ArrowRight: 5_000, ArrowUp: 5_000 })[key] ?? 0;
+
 /** Where the music goes on soon. */
 export function coming(place) {
   if (place.position === 0) return `Soon: ${place.entry.title}`;

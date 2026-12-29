@@ -247,6 +247,36 @@ const tests = {
     assert.equal(await phone.run(text("title")), "Rope and Tar");
   },
 
+  async "an arrow key seeks by some seconds"() {
+    await phone.run(`document.getElementById("play").click()`);
+    await phone.until(`${text("status")} === "Paused"`);
+    const position = `document.getElementById("position").valueAsNumber`;
+    const before = await phone.run(position);
+    await phone.run(`document.getElementById("position").focus()`);
+    for (let i = 0; i < 2; i++) await phone.key("ArrowRight");
+    await other.until(`Math.abs(${position} - ${before} - 10_000) < 1_500`);
+    await phone.run(`document.getElementById("play").click()`);
+    await phone.until(`${text("status")} === "Playing"`);
+  },
+
+  async "a drag that began in the track before does nothing"() {
+    const bar = await phone.run(`(({ x, y, width, height }) => ({ x, y: y + height / 2, width }))
+      (document.getElementById("position").getBoundingClientRect())`);
+    const mouse = (type, part) => phone.send("Input.dispatchMouseEvent",
+      { type, x: bar.x + bar.width * part, y: bar.y, button: "left", buttons: 1, clickCount: 1 });
+    await mouse("mousePressed", 0.5);
+    await mouse("mouseMoved", 0.8);
+    assert(await phone.run(`document.getElementById("position").value / document.getElementById("position").max > 0.7`));
+    await other.press(`document.getElementById("previous")`);
+    await phone.until(`${text("title")} === "Slack Water"`);
+    await mouse("mouseMoved", 0.9);
+    await mouse("mouseReleased", 0.9);
+    await sleep(600);
+    assert(await phone.run(`document.getElementById("position").valueAsNumber < 20_000 && !${text("status")}.startsWith("Soon")`));
+    await other.press(`document.getElementById("next")`);
+    await phone.until(`${text("title")} === "Rope and Tar"`);
+  },
+
   async "the library keeps its place during a look at the queue"() {
     await phone.size(360, 420);
     await phone.press(`document.getElementById("tab-library")`);

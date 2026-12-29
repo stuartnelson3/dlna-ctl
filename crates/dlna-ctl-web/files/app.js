@@ -286,27 +286,37 @@ function showPosition() {
   const bar = $("position");
   bar.disabled = now === null || length === null;
   bar.max = length ?? 1;
-  if (held === null) bar.value = now ?? 0;
-  set("time", now === null ? "" : rules.time(held ?? now));
+  const place = bar.matches(":disabled") ? null : rules.heldTime(held, state.current);
+  if (place === null) {
+    held = null;
+    clearTimeout(seekTimer);
+  }
+  bar.value = place ?? now ?? 0;
+  set("time", now === null ? "" : rules.time(place ?? now));
   set("length", length === null ? "" : rules.time(length));
-  const text = `${rules.time(held ?? now ?? 0)} of ${rules.time(length ?? 0)}`;
+  const text = `${rules.time(place ?? now ?? 0)} of ${rules.time(length ?? 0)}`;
   // A screen reader must not read each second.
-  if (held !== null || document.activeElement !== bar) bar.setAttribute("aria-valuetext", text);
+  if (place !== null || document.activeElement !== bar) bar.setAttribute("aria-valuetext", text);
 }
 setInterval(() => {
   if (link.is === "here" && state.current?.position?.is_moving) showPosition();
 }, 500);
 
-$("position").addEventListener("input", (event) => {
+function hold(time) {
   clearTimeout(seekTimer);
-  held = event.target.valueAsNumber;
+  const entry = state.current?.entry.number;
+  // The track changed under the finger. It must let go first.
+  held = grip === null || grip === entry ? { entry, time } : null;
   showPosition();
 });
 $("position").addEventListener("change", () => {
   // The arrow keys change it many times.
   clearTimeout(seekTimer);
   seekTimer = setTimeout(() => {
-    if (held !== null) command({ seek_to: Math.round(held) });
+/** The track in which a finger took the bar. */
+let grip = null;
+    const time = rules.heldTime(held, state.current);
+    if (time !== null) command({ seek_to: Math.round(time) });
     held = null;
     showPosition();
   }, 300);
@@ -339,6 +349,19 @@ const queueRows = new Rows(document.querySelector("#queue .scroller"), {
     row.querySelector(".more").setAttribute("aria-label", `More for ${entry.title}`);
     const isCurrent = index === state.queue_index;
     row.toggleAttribute("aria-current", isCurrent);
+}
+
+$("position").addEventListener("pointerdown", () => (grip = state.current?.entry.number ?? null));
+for (const end of ["pointerup", "pointercancel"]) addEventListener(end, () => (grip = null));
+$("position").addEventListener("input", (event) => hold(event.target.valueAsNumber));
+$("position").addEventListener("change", letGo);
+$("position").addEventListener("keydown", (event) => {
+  const step = rules.keyStep(event.key);
+  if (!step || event.altKey || event.ctrlKey || event.metaKey) return;
+  event.preventDefault();
+  const bar = event.target;
+  hold(Math.min(Math.max(bar.valueAsNumber + step, 0), Number(bar.max)));
+  letGo();
     const isComing = !isCurrent && entry.number === state.coming?.entry.number;
     row.querySelector(".badge").textContent = isComing ? "Soon" : "";
   },
