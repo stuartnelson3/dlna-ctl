@@ -370,7 +370,9 @@ impl Current {
         if position.is_moving {
             time = time.saturating_add(elapsed);
         }
-        Some(self.duration.map_or(time, |end| time.min(end.into())))
+        // Zero means that the media server does not know the length.
+        let end = self.duration.filter(|end| *end != Millis(0));
+        Some(end.map_or(time, |end| time.min(end.into())))
     }
 }
 
@@ -425,6 +427,31 @@ pub enum GapReason {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_length_of_zero_does_not_hold_the_position() {
+        let mut current = Current {
+            entry: Entry {
+                number: 0,
+                title: Text::new("track"),
+                artist: None,
+                album: None,
+                duration: Some(Millis(0)),
+            },
+            position: Some(Position {
+                time: Millis(60_000),
+                is_moving: true,
+            }),
+            duration: Some(Millis(0)),
+            source: SourceFormat::default(),
+            cover: None,
+        };
+        let after = |current: &Current| current.position_after(Duration::from_secs(5));
+        // Some media servers give zero for a length that they do not know.
+        assert_eq!(after(&current), Some(Duration::from_secs(65)));
+        current.duration = Some(Millis(62_000));
+        assert_eq!(after(&current), Some(Duration::from_secs(62)));
+    }
 
     fn ids(count: usize) -> Vec<ObjectId> {
         vec![ObjectId::root(); count]
