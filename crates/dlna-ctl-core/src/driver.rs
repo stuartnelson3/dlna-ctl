@@ -4,7 +4,6 @@
 //! It decides nothing about the music itself.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc as blocking;
 use std::time::Duration;
 
@@ -100,11 +99,13 @@ pub(crate) struct Driver {
     /// One job after the other, so that everything arrives in order.
     line: mpsc::UnboundedSender<(u64, Job)>,
     jobs: Option<mpsc::UnboundedReceiver<(u64, Job)>>,
-    /// The number of the line. A clear starts a new one, and then the results
-    /// of the old one have no use. A long job looks at it too.
-    line_number: Arc<AtomicU64>,
+    /// The number of the line. A clear and "play now" start a new one. The job
+    /// that runs then ends, and nobody wants the results of the old one.
+    line_number: watch::Sender<u64>,
     /// How many jobs are in the line.
     adding: usize,
+    /// How often the user cleared or replaced the queue.
+    clears: u64,
     pace: watch::Sender<Pace>,
     snapshots: watch::Sender<Arc<Snapshot>>,
     result: Option<StopResult>,
@@ -135,8 +136,9 @@ impl Driver {
             incoming,
             line,
             jobs: Some(jobs),
-            line_number: Arc::default(),
+            line_number: watch::Sender::default(),
             adding: 0,
+            clears: 0,
             pace: watch::Sender::new(Pace::default()),
             snapshots,
             result: None,
@@ -153,7 +155,7 @@ impl Driver {
         if let Some(jobs) = self.jobs.take() {
             tokio::spawn(run_line(
                 Arc::clone(&self.library),
-                Arc::clone(&self.line_number),
+                self.line_number.subscribe(),
                 jobs,
                 self.events.clone(),
             ));
@@ -201,15 +203,16 @@ impl Driver {
             }
             Message::Command(command) => {
                 if matches!(command, Command::Clear | Command::Replace(_)) {
-                    self.line_number.fetch_add(1, Ordering::Relaxed);
-                    self.adding = 0;
+                    self.begin_line();
                 }
                 self.step(Input::Command(command));
             }
             Message::AddContainer(container, mode) => {
+                self.begin_line_for(mode);
                 self.enqueue(Job::Container(container, mode));
             }
             Message::AddObjects(objects, mode, reply) => {
+                self.begin_line_for(mode);
                 self.enqueue(Job::Objects(objects, mode, reply));
             }
             Message::Restore(saved, reply) => self.enqueue(Job::Saved(saved, reply)),
@@ -244,6 +247,18 @@ impl Driver {
         }
     }
 
+    fn begin_line(&mut self) {
+        self.line_number.send_modify(|number| *number += 1);
+        self.adding = 0;
+    }
+
+    /// "Play now" does not wait for what it will replace.
+    fn begin_line_for(&mut self, mode: AddMode) {
+        if mode == AddMode::Replace {
+            self.begin_line();
+        }
+    }
+
     fn enqueue(&mut self, job: Job) {
         self.adding += 1;
         // The other end lives as long as the runtime.
@@ -252,7 +267,7 @@ impl Driver {
     }
 
     fn line(&self) -> u64 {
-        self.line_number.load(Ordering::Relaxed)
+        *self.line_number.borrow()
     }
 
     fn event(&mut self, event: Event) {
@@ -329,6 +344,9 @@ impl Driver {
         if input != Input::Tick {
             log::debug!("input: {}", describe(&input));
         }
+        if matches!(input, Input::Command(Command::Clear | Command::Replace(_))) {
+            self.clears += 1;
+        }
         let (state, effects) = step(self.state.clone(), self.start.elapsed(), input);
         self.state = state;
         for effect in effects {
@@ -339,7 +357,7 @@ impl Driver {
     }
 
     fn publish(&self) {
-        let new = snapshot(&self.state, self.start.into_std(), self.adding, self.line());
+        let new = snapshot(&self.state, self.start.into_std(), self.adding, self.clears);
         self.snapshots.send_if_modified(|old| {
             let has_changed = **old != new;
             if has_changed {
@@ -409,24 +427,15 @@ impl Driver {
 
 async fn run_line(
     library: Arc<Library>,
-    line_number: Arc<AtomicU64>,
+    mut line_number: watch::Receiver<u64>,
     mut jobs: mpsc::UnboundedReceiver<(u64, Job)>,
     events: mpsc::UnboundedSender<Event>,
 ) {
     while let Some((line, job)) = jobs.recv().await {
-        let arrival = match job {
-            Job::Container(container, mode) => {
-                Arrival::Inputs(add_listing(mode, library.all(&container).await))
-            }
-            Job::Objects(objects, mode, reply) => {
-                Arrival::Objects(tracks_of(&library, objects).await, mode, reply)
-            }
-            Job::Saved(saved, reply) => {
-                let is_wanted = || line_number.load(Ordering::Relaxed) == line;
-                let found = find_saved(&library, &saved, is_wanted).await;
-                Arrival::Saved(found, saved, reply)
-            }
-            Job::Tracks(command) => Arrival::Inputs(vec![Input::Command(command)]),
+        let arrival = tokio::select! {
+            biased;
+            _ = line_number.wait_for(|now| *now != line) => continue,
+            arrival = work(&library, job) => arrival,
         };
         if events.send(Event::Arrived(line, arrival)).is_err() {
             return;
@@ -434,13 +443,21 @@ async fn run_line(
     }
 }
 
-/// Asks the media server for each track of a saved queue. This ends early if
-/// nobody wants the queue any more.
-async fn find_saved(
-    library: &Library,
-    saved: &SavedQueue,
-    is_wanted: impl Fn() -> bool,
-) -> Result<Found, RestoreError> {
+async fn work(library: &Library, job: Job) -> Arrival {
+    match job {
+        Job::Container(container, mode) => {
+            Arrival::Inputs(add_listing(mode, library.all(&container).await))
+        }
+        Job::Objects(objects, mode, reply) => {
+            Arrival::Objects(tracks_of(library, objects).await, mode, reply)
+        }
+        Job::Saved(saved, reply) => Arrival::Saved(find_saved(library, &saved).await, saved, reply),
+        Job::Tracks(command) => Arrival::Inputs(vec![Input::Command(command)]),
+    }
+}
+
+/// Asks the media server for each track of a saved queue.
+async fn find_saved(library: &Library, saved: &SavedQueue) -> Result<Found, RestoreError> {
     let server = library.identity().await;
     let server = server.map_err(|_| RestoreError::NotReady)?;
     if !server.is_same(&saved.server) {
@@ -449,9 +466,6 @@ async fn find_saved(
     let mut found = Vec::new();
     // One after the other. `dlna-rs` is slower with four at the same time.
     for track in &saved.tracks {
-        if !is_wanted() {
-            return Err(RestoreError::NotReady);
-        }
         found.push(match library.object(&track.id).await {
             Ok(Object::Item(item)) => Track::new(item).ok().filter(|found| track.is(found)),
             // It answers, but not with this track.

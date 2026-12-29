@@ -16,7 +16,7 @@ use dlna_ctl_core::protocol as upnp;
 use dlna_ctl_core::queue;
 use dlna_ctl_core::snapshot::Snapshot;
 use dlna_ctl_protocol::{
-    Answer, Ask, Command, Failure, HELLO_LIMIT, HelloError, LineReader, MAX_TO_CLIENT,
+    AddMode, Answer, Ask, Command, Failure, HELLO_LIMIT, HelloError, LineReader, MAX_TO_CLIENT,
     MAX_TO_PLAYER, PROTOCOL, PlayerHello, Queue, Reply, SIGN_OF_LIFE, State, Text, ToClient,
     ToPlayer, decode, encode, read_hello, write_line,
 };
@@ -31,9 +31,12 @@ use crate::{convert, text};
 /// How many requests for the library can be in progress for one client.
 const MAX_LIBRARY: usize = 8;
 /// How many commands can wait for their reply to one client. The next one
-/// waits in the socket. An addition counts here, because the player does one
-/// after the other.
+/// waits in the socket, which is short, because no command needs the library.
 const MAX_COMMANDS: usize = 64;
+/// How many additions can wait. The player does one after the other, so this
+/// is more than for the library. A slow media server must not hold up a pause,
+/// so the next one gets an error.
+const MAX_ADDITIONS: usize = 64;
 /// How long to wait for the amp to confirm a volume.
 const VOLUME_LIMIT: Duration = Duration::from_secs(1);
 
@@ -166,6 +169,7 @@ impl Service {
         mail: mpsc::UnboundedSender<Mail>,
     ) -> Result<(), &'static str> {
         let library = Arc::new(Semaphore::new(MAX_LIBRARY));
+        let additions = Arc::new(Semaphore::new(MAX_ADDITIONS));
         let commands = Arc::new(Semaphore::new(MAX_COMMANDS));
         // These end with the connection.
         let mut jobs = JoinSet::new();
@@ -184,21 +188,27 @@ impl Service {
                 return Err("the message is not a request");
             };
             let number = request.number;
-            let is_for_library = matches!(
-                request.ask,
-                Ask::Browse { .. } | Ask::List { .. } | Ask::Search { .. }
-            );
-            let place = if is_for_library {
-                Arc::clone(&library).try_acquire_owned().ok()
-            } else {
-                Arc::clone(&commands).acquire_owned().await.ok()
+            let now = |places: &Arc<Semaphore>, error| {
+                let place = Arc::clone(places).try_acquire_owned();
+                place.map_err(|_| convert::failure(error))
             };
-            let checked = match request.ask.check() {
-                Err(reason) => Err(convert::failure(reason)),
-                Ok(()) if place.is_none() => Err(convert::failure(
-                    "too many requests for the library at once",
-                )),
-                Ok(()) => Ok(()),
+            let place = match &request.ask {
+                Ask::Browse { .. } | Ask::List { .. } | Ask::Search { .. } => {
+                    now(&library, "too many requests for the library at once")
+                }
+                Ask::Add { mode, .. } if *mode != AddMode::Replace => {
+                    now(&additions, "too many additions wait for the media server")
+                }
+                // A replace ends all additions before it, so only one waits.
+                Ask::Add { .. } | Ask::Command(_) | Ask::State | Ask::Watch => {
+                    let place = Arc::clone(&commands).acquire_owned().await;
+                    place.map_err(|_| convert::failure(ENDED))
+                }
+            };
+            let checked = request.ask.check().map_err(convert::failure);
+            let (place, checked) = match place {
+                Ok(place) => (Some(place), checked),
+                Err(failure) => (None, checked.and(Err(failure))),
             };
             // This part runs here, so that the player gets it in this order.
             let work = checked.and_then(|()| self.begin(request.ask));
@@ -453,7 +463,7 @@ mod tests {
     use dlna_ctl_core::protocol::{AddressPolicy, HttpUrl};
     use dlna_ctl_core::queue::Track;
     use dlna_ctl_protocol::{
-        AddMode, AskError, Client, ConnectError, EntryRef, Lost, ObjectId, Playback, WRITE_LIMIT,
+        AskError, Client, ConnectError, EntryRef, Lost, ObjectId, Playback, WRITE_LIMIT,
     };
     use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 
@@ -465,7 +475,7 @@ mod tests {
     struct Player {
         service: Service,
         controller: Controller,
-        media_server: TcpListener,
+        _media_server: TcpListener,
     }
 
     impl Player {
@@ -480,7 +490,7 @@ mod tests {
             Self {
                 service: Service::new(controller.handle(), host).unwrap(),
                 controller,
-                media_server,
+                _media_server: media_server,
             }
         }
 
@@ -611,11 +621,48 @@ mod tests {
         let ids = vec![ObjectId::new("x")];
         let mode = AddMode::Append;
         let add = client.ask(Ask::Add { ids, mode });
+        // The media server still says nothing.
         client.ask(Ask::Command(Command::Clear)).await.unwrap();
-        // The add notices it only when the media server answers or goes away.
-        drop(player.media_server);
         let error = failure(add.await);
         assert!(error.starts_with("nothing was added"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn play_now_does_not_wait_for_older_additions() {
+        let player = Player::new();
+        let client = player.client().await;
+        let add = |mode| {
+            let ids = vec![ObjectId::new("x")];
+            client.ask(Ask::Add { ids, mode })
+        };
+        // The media server says nothing, so these would wait for a long time.
+        let older = [add(AddMode::Append), add(AddMode::Next)];
+        let mut now = Box::pin(add(AddMode::Replace));
+        for add in older {
+            let error = failure(add.await);
+            assert!(error.starts_with("nothing was added"), "{error}");
+        }
+        assert_eq!(client.view().await.unwrap().state.adding, 1);
+        assert!(timeout(Duration::ZERO, &mut now).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn additions_that_wait_do_not_block_a_command() {
+        let player = Player::new();
+        let client = player.client().await;
+        let add = |mode| {
+            let ids = vec![ObjectId::new("x")];
+            client.ask(Ask::Add { ids, mode })
+        };
+        let _waiting: Vec<_> = (0..MAX_ADDITIONS).map(|_| add(AddMode::Append)).collect();
+        let error = failure(add(AddMode::Append).await);
+        assert!(error.contains("too many additions"), "{error}");
+        let pause = client.ask(Ask::Command(Command::Pause)).await;
+        assert!(matches!(pause, Ok(Answer::State(_))), "{pause:?}");
+        // This one ends the others, so it needs no place among them.
+        let now = Box::pin(add(AddMode::Replace));
+        assert!(timeout(Duration::from_millis(50), now).await.is_err());
+        assert_eq!(client.view().await.unwrap().state.adding, 1);
     }
 
     #[tokio::test]

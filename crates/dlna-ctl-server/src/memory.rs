@@ -217,7 +217,8 @@ async fn restore(handle: &Handle, saved: SavedQueue) -> Restore {
 }
 
 /// Tries until the queue is back, or until nobody wants it any more. A try
-/// gives nothing if the user cleared the queue during it.
+/// gives nothing if something else took its place: a clear, or a "play now"
+/// that can still fail.
 async fn keep_trying<F>(
     mut changes: watch::Receiver<Arc<Snapshot>>,
     mut attempt: impl FnMut() -> F,
@@ -230,8 +231,7 @@ where
     loop {
         let begin = start.elapsed();
         match attempt().await {
-            None => return Restore::Cancelled,
-            Some(Err(RestoreError::NotReady)) => {}
+            None | Some(Err(RestoreError::NotReady)) => {}
             Some(result) => {
                 log::info!("the queue from last time: {result:?}");
                 return Restore::Done;
@@ -579,6 +579,21 @@ mod tests {
         // A long queue, and a server that has nothing of it.
         let (tries, _) = tries(600 * MINUTE, 10 * MINUTE, changes).await;
         assert_eq!(tries, [0, 210 * 60, 420 * 60, 630 * 60]);
+    }
+
+    /// Otherwise a "play now" without a track would lose the saved queue.
+    #[tokio::test(start_paused = true)]
+    async fn a_try_that_was_pushed_aside_is_not_the_last_one() {
+        let (_player, changes) = watch::channel(Arc::new(snapshot(0)));
+        let mut tries = 0;
+        let result = keep_trying(changes, || {
+            tries += 1;
+            let is_second = tries == 2;
+            let (tracks, missing) = (1, 0);
+            async move { is_second.then_some(Ok(Restored { tracks, missing })) }
+        });
+        assert_eq!(result.await, Restore::Done);
+        assert_eq!(tries, 2);
     }
 
     #[tokio::test(start_paused = true)]

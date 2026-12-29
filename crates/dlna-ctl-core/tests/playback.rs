@@ -680,12 +680,21 @@ fn new_tracks_come_after_the_restored_ones() {
     assert_eq!(titles, strings(&["one", "two", "three"]));
     // A clear also counts for what is on its way.
     player.handle.send(Command::Clear);
-    let result = player.handle.restore(saved);
+    let result = player.handle.restore(saved.clone());
     player.handle.send(Command::Clear);
     assert!(result.blocking_recv().is_err());
     let now = player.handle.settled().blocking_recv().unwrap();
     assert_eq!((now.queue.len(), now.adding), (0, 0));
     // A frontend that waits with an old queue sees this.
     assert_eq!(now.clears, 2);
+    // "Play now" ends the wait too, but it counts only when it has a track.
+    // Otherwise a wrong ID would lose the old queue.
+    let result = player.handle.restore(saved);
+    let (wrong, _) = add(&player, &["nothing"], AddMode::Replace);
+    assert!(wrong.is_err());
+    assert!(result.blocking_recv().is_err());
+    assert_eq!(player.handle.snapshot().clears, 2);
+    assert_eq!(add(&player, &["three"], AddMode::Replace).0, added(1));
+    assert_eq!(player.handle.snapshot().clears, 3);
     player.quit();
 }

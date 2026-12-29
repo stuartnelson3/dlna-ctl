@@ -350,7 +350,7 @@ A zero position is a real value at the start of a stream. Only a zero duration b
 - **Pause and play a direct track in quick succession:** the second command waits until 2.5 s after the first. The screen shows the last wish at once. The SA2 accepts an earlier one and does nothing. See `docs/SA2.md`.
 - **Stop just after a `Play`** waits until 0.5 s after it, also at a quit. The SA2 accepts an earlier one, and then plays anyway. See `docs/SA2.md`.
 - **Stop after a `Stop` that failed:** send it again, also if we show `Stopped`. The amp can still play a direct track. The same is true for a quit.
-- **Add a track while an album is on its way:** the track waits for the album, so that the order is that of the key presses. A clear also drops what is still on its way.
+- **Add a track while an album is on its way:** the track waits for the album, so that the order is that of the key presses. A clear also drops what is still on its way. So does "play now", because it replaces the queue. If it finds no track, the queue stays as it is, but what was on its way is gone. A saved queue then tries again.
 - **Add several objects by their IDs** (`Handle::add_objects`): an ID does not say whether it is a track, so the player asks the server about each one. All of them go in as one change, or none if one cannot be read. The caller gets the result, and the screen shows no error.
 - **Next on the last track:** stop. The queue is then over.
 - **A skip or a seek in a joined stream** waits 300 ms for the next press, so that a held key is one change and not ten. If the presses are further apart, a short piece of each track can play.
@@ -491,6 +491,7 @@ A reply on the socket must tell the truth. So it uses `Handle::settled()`, which
 
 - **Requests reach the player in the order in which they arrive.** Then each one waits for its answer on its own, so a slow media server does not hold up a pause.
 - **At most 8 requests for the library are in progress for one client.** The next one gets an error at once. At most 64 commands wait for a reply, and the next one stays in the socket.
+- **At most 64 additions wait**, and the next one gets an error at once. They have their own places, so a slow media server does not hold up a pause.
 - **A reply has the state at the time of writing**, not at the time of the request. So a slow client never gets an old one, and a client that watches misses the states in between.
 - All clients share the newest queue as one finished line. Its number counts for the whole player.
 - A client that takes nothing for 10 seconds loses its connection.
