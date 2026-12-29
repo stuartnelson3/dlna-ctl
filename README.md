@@ -285,6 +285,37 @@ The key `socket` under `[client]` in the config file does the same, with the
 full path. With either of them, `dlna-ctl` never starts a player on your
 computer. If nobody answers, it ends with an error.
 
+## The web page
+
+This part is not ready. `dlna-ctl-web` runs next to `dlna-ctld`, and shows a
+placeholder where the page will be. Other programs in your network can
+already use it to control the player.
+
+It needs its own file, `~/.config/dlna-ctl/web.toml`:
+
+```toml
+address = "192.168.1.10"  # the address of this computer. Required
+port = 8203               # this is the default
+names = ["music.local"]   # other names that people type in the browser
+```
+
+[`systemd/dlna-ctl-web.service`](systemd/dlna-ctl-web.service) starts it as a
+service. A restart of it does not touch the music.
+
+`POST /request` takes one request as JSON, and `GET /events` sends the queue
+and the state after each change:
+
+```sh
+curl -H 'Content-Type: application/json' -d '{"command":"pause"}' \
+  http://192.168.1.10:8203/request
+curl -N http://192.168.1.10:8203/events
+```
+
+**There is no password.** Everyone in your network can control the player, see
+the library and clear the queue. Never make the port available from the
+internet, also not with a tunnel or a port forward. It answers only private
+addresses, and refuses requests from other websites.
+
 ## Quitting
 
 When you quit, the music stops. The same happens when you close the
@@ -320,7 +351,8 @@ audio files. The program talks only to private IPv4 addresses. When a
 joined stream starts, it opens one TCP port that answers only the
 amplifier. It closes the port again as soon as the amplifier plays.
 If you use a firewall, it must allow that connection. Commands
-for scripts use a local socket that only you can open. The program never
+for scripts use a local socket that only you can open. Only `dlna-ctl-web`,
+if you start it, has a port that stays open. The program never
 needs root, so run it as a normal user.
 [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) lists each threat, what
 stops it, and the tests for that.

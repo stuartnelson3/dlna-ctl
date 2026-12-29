@@ -1,0 +1,60 @@
+# The web page for the player of dlna-ctl, as a service of the same user as
+# dlna-ctld. Everyone in the local network can use it, without a password.
+#
+# Install, from a clone of the repository, after dlna-ctld:
+#   cargo install --locked --path crates/dlna-ctl-web
+#   # Write ~/.config/dlna-ctl/web.toml. See "The web page" in the README.
+#   cp systemd/dlna-ctl-web.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now dlna-ctl-web
+#
+# Log: journalctl --user -u dlna-ctl-web
+
+[Unit]
+Description=Web page for the dlna-ctl player
+Documentation=https://github.com/stuartnelson3/dlna-ctl
+# Never Requires=, BindsTo= or PartOf=. A restart of this program must not
+# touch the player.
+Wants=dlna-ctld.service
+After=dlna-ctld.service
+
+[Service]
+# Change this if the program is in another place.
+ExecStart=%h/.cargo/bin/dlna-ctl-web
+
+# It ends with 1 if the address of the computer is not there yet, for example
+# at the start of the computer. It ends with 78 if the config file is wrong,
+# and a new start does not help then.
+Restart=on-failure
+RestartSec=10
+RestartPreventExitStatus=78
+
+# Many browsers with long lists need the most.
+MemoryMax=512M
+
+# It writes no file.
+#
+# A user unit needs user namespaces for these lines. Ubuntu 24.04 forbids
+# them, and then systemd ignores the lines and writes no message.
+UMask=0077
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+
+# These work there too. See dlna-ctld.service for some that do not.
+NoNewPrivileges=true
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+
+# The browsers, and the socket of the player.
+RestrictAddressFamilies=AF_INET AF_UNIX
+
+[Install]
+WantedBy=default.target

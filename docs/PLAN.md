@@ -268,7 +268,8 @@ The terminal talks to a player only through the protocol. Without a service, it 
 
 - [x] The program, its config file, the checks of each request, and the limits
 - [x] `POST /request` and `GET /events`. Tried with `curl` and the fake devices on 2026-12-29: every request that the page will need, and a restart of each program while the music plays
-- [ ] Its unit, tried on the server
+- [x] Its unit. Each hardening line works on systemd 262, and on the server with Ubuntu 24.04. A restart of it did not change the player there
+- [ ] A restart of it during an album on the real amp
 
 **Exit criterion:** `curl` can do everything that the page will need, and a restart of `dlna-ctl-web` during an album cannot be heard.
 
