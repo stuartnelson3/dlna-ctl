@@ -469,6 +469,7 @@ A reply on the socket must tell the truth. So it uses `Handle::settled()`, which
 - **Only the current track has a cover.** A queue of 10,000 entries with the longest texts then fits into 32 MB. A test checks this.
 - **Each start of the player is a run with its own name.** The numbers of the entries begin again at 0, so a request that names an entry also names the run.
 - **An error is a finished text.** Everything else is typed, and each client chooses its own words. The error of an object also has its ID, because a shell needs another spelling of the ID than a browser.
+- **Only one kind of request can take long:** one that needs the library. Everything else must get an answer within the same 30 seconds, so a script does not wait for a dead tunnel.
 - **`Text` removes control characters when it reads a message.** So a client is also safe with a broken player.
 
 `Client` is the side of a client. It works over any stream, such as a socket or a pipe in memory.

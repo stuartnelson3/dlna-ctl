@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot, watch};
-use tokio::time::timeout;
+use tokio::time::{Instant as Moment, timeout, timeout_at};
 
 use crate::{
     Answer, Ask, ClientHello, Failure, HELLO_LIMIT, HelloError, LineReader, MAX_TO_CLIENT,
@@ -158,9 +158,10 @@ impl Client {
         // The lock also keeps the lines in the order of their numbers.
         let mut desk = lock(&self.desk);
         let number = desk.next_number;
+        let is_prompt = matches!(ask, Ask::Command(_) | Ask::State | Ask::Watch);
         match encode(&ToPlayer::Request(Request { number, ask })) {
             Ok(line) if line.len() <= MAX_TO_PLAYER => {
-                desk.wait(waiting(reply));
+                desk.wait(waiting(reply), is_prompt);
                 // Without a task, the desk already told the reason.
                 let _ = self.lines.send(line);
             }
@@ -220,23 +221,27 @@ async fn write<W: AsyncWrite + Unpin>(
 }
 
 async fn read<R: AsyncRead + Unpin>(mut reader: LineReader<R>, desk: &Mutex<Desk>) -> Lost {
+    let mut heard = Moment::now();
     loop {
         let line = match reader.take() {
             Ok(Some(line)) => line,
             Ok(None) => {
-                // Only a player that a client watches must say something.
-                let is_watching = lock(desk).views.is_some();
-                let limit = if is_watching {
-                    SILENCE_LIMIT
-                } else {
-                    Duration::MAX
-                };
-                match timeout(limit, reader.fill()).await {
-                    Ok(Ok(true)) => continue,
+                // A request can come during the wait. Its limit cannot end
+                // before this, so it is early enough to look then.
+                let look = Moment::now() + SILENCE_LIMIT;
+                let silent_at = lock(desk).silent_at(heard);
+                match timeout_at(silent_at.unwrap_or(look), reader.fill()).await {
+                    Ok(Ok(true)) => heard = Moment::now(),
                     Ok(Ok(false)) => return Lost::Closed,
                     Ok(Err(error)) => return Lost::Io(error.kind()),
-                    Err(_) => return Lost::Silent,
+                    Err(_) => {
+                        let silent_at = lock(desk).silent_at(heard);
+                        if silent_at.is_some_and(|at| at <= Moment::now()) {
+                            return Lost::Silent;
+                        }
+                    }
                 }
+                continue;
             }
             Err(_) => return Lost::NotValid,
         };
@@ -254,6 +259,9 @@ async fn read<R: AsyncRead + Unpin>(mut reader: LineReader<R>, desk: &Mutex<Desk
 struct Desk {
     next_number: u64,
     waiting: HashMap<u64, Waiting>,
+    /// When the requests left that a player answers at once, because they do
+    /// not need the library.
+    prompt: HashMap<u64, Moment>,
     queue: Arc<Queue>,
     /// Exists while the client watches.
     views: Option<watch::Sender<View>>,
@@ -281,13 +289,28 @@ impl Waiting {
 
 impl Desk {
     /// Waits for the reply to the request with the next number.
-    fn wait(&mut self, waiting: Waiting) {
+    fn wait(&mut self, waiting: Waiting, is_prompt: bool) {
         if let Some(lost) = &self.lost {
             waiting.fail(AskError::Lost(lost.clone()));
             return;
         }
         self.waiting.insert(self.next_number, waiting);
+        if is_prompt {
+            self.prompt.insert(self.next_number, Moment::now());
+        }
         self.next_number += 1;
+    }
+
+    /// When the player counts as silent, if nothing more comes. `None` if it
+    /// has no reason to say something.
+    fn silent_at(&self, heard: Moment) -> Option<Moment> {
+        let oldest = self.prompt.values().min().copied();
+        let since = if self.views.is_some() {
+            heard
+        } else {
+            heard.max(oldest?)
+        };
+        Some(since + SILENCE_LIMIT)
     }
 
     fn close(&mut self, lost: Lost) {
@@ -310,6 +333,7 @@ impl Desk {
             }
             ToClient::Reply(reply) => {
                 let waiting = self.waiting.remove(&reply.number).ok_or(Lost::NotValid)?;
+                self.prompt.remove(&reply.number);
                 self.answer(waiting, reply.answer, at)?;
             }
             ToClient::Refused(reason) => return Err(Lost::Refused(reason)),
@@ -586,8 +610,10 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_silent_player_is_lost_only_for_a_client_that_watches() {
+        // The library can need a long time.
         let (_player, client) = Player::connected().await;
-        let answer = client.ask(Ask::Command(Command::Pause));
+        let container = crate::ObjectId::root();
+        let answer = client.ask(Ask::List { container });
         assert!(timeout(10 * SILENCE_LIMIT, answer).await.is_err());
         assert_eq!(client.lost(), None);
 
@@ -599,6 +625,20 @@ mod tests {
         }
         assert!(views.changed().await.is_err());
         assert_eq!(client.lost(), Some(Lost::Silent));
+    }
+
+    /// The network can fail just after the hello.
+    #[tokio::test(start_paused = true)]
+    async fn a_player_must_answer_what_needs_no_library() {
+        for ask in [Ask::State, Ask::Watch, Ask::Command(Command::Pause)] {
+            let (_player, client) = Player::connected().await;
+            // The limit counts from the request, and not from the hello.
+            tokio::time::sleep(SILENCE_LIMIT / 2).await;
+            let start = tokio::time::Instant::now();
+            let answer = timeout(10 * SILENCE_LIMIT, client.ask(ask)).await;
+            assert_eq!(answer, Ok(Err(AskError::Lost(Lost::Silent))));
+            assert_eq!(start.elapsed().as_secs(), SILENCE_LIMIT.as_secs());
+        }
     }
 
     #[tokio::test(start_paused = true)]
