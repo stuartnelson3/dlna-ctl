@@ -5,17 +5,11 @@
 mod app;
 mod args;
 mod choice;
-mod config;
 #[cfg(unix)]
 mod control;
-#[cfg(unix)]
-mod lock;
 mod logfile;
-#[cfg(unix)]
-mod memory;
 #[cfg(target_os = "linux")]
 mod mpris;
-mod signals;
 #[cfg(unix)]
 mod socket;
 #[cfg(test)]
@@ -35,6 +29,9 @@ use std::time::Duration;
 use dlna_ctl_core::config::Settings;
 use dlna_ctl_core::controller::Controller;
 use dlna_ctl_core::player::StopResult;
+use dlna_ctl_server::{config, signals};
+#[cfg(unix)]
+use dlna_ctl_server::{lock, memory};
 
 use crate::args::{Arguments, Task};
 

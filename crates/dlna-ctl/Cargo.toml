@@ -9,12 +9,13 @@ repository.workspace = true
 
 [dependencies]
 dlna-ctl-core.workspace = true
+dlna-ctl-protocol.workspace = true
+dlna-ctl-server.workspace = true
 env_logger.workspace = true
 lexopt.workspace = true
 log.workspace = true
 ratatui.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "signal", "sync", "time"] }
-toml.workspace = true
 
 # MPRIS exists only on Linux and other free desktops.
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -23,6 +24,7 @@ zbus.workspace = true
 [dev-dependencies]
 proptest.workspace = true
 tempfile.workspace = true
+toml.workspace = true
 
 [lints]
 workspace = true

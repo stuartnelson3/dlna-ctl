@@ -19,6 +19,7 @@
 mod client;
 mod line;
 mod message;
+mod percent;
 mod reader;
 mod text;
 
@@ -31,6 +32,7 @@ pub use message::{
     GapReason, Listing, Millis, NextTrack, Object, ObjectId, Page, Playback, PlayerHello, Position,
     Queue, Reply, Request, SourceFormat, State, ToClient, ToPlayer, Unplayable,
 };
+pub use percent::{read_id, write_id};
 pub use reader::LineReader;
 pub use text::Text;
 

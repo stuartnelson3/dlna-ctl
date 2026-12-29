@@ -231,6 +231,8 @@ name = "dlna-ctl"
 version = "0.4.0"
 dependencies = [
  "dlna-ctl-core",
+ "dlna-ctl-protocol",
+ "dlna-ctl-server",
  "env_logger",
  "lexopt",
  "log",
@@ -261,6 +263,19 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "dlna-ctl-server"
+version = "0.4.0"
+dependencies = [
+ "dlna-ctl-core",
+ "dlna-ctl-protocol",
+ "log",
+ "proptest",
+ "tempfile",
+ "tokio",
+ "toml",
 ]
 
 [[package]]

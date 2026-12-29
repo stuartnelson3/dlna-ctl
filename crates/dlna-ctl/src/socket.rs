@@ -19,13 +19,13 @@ use std::time::{Duration, Instant};
 use dlna_ctl_core::controller::Handle;
 use dlna_ctl_core::player::Command;
 use dlna_ctl_core::snapshot::Snapshot;
+use dlna_ctl_server::lock::{Lock, LockError};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::Semaphore;
 use tokio::time::timeout;
 
 use crate::control::{self, Request};
-use crate::lock::{Lock, LockError};
 use crate::text;
 
 const NAME: &str = "dlna-ctl.sock";

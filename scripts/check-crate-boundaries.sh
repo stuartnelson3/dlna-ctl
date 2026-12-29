@@ -23,6 +23,7 @@ check() {
 
 check dlna-ctl-core ratatui crossterm
 check dlna-ctl-upnp toml ratatui crossterm
+check dlna-ctl-server ratatui crossterm zbus
 # A client must not need the player, so the messages between them must not.
 check dlna-ctl-protocol dlna-ctl-core dlna-ctl-upnp hyper ratatui crossterm
 

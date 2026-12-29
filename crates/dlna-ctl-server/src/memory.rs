@@ -21,12 +21,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use dlna_ctl_core::controller::Handle;
-use dlna_ctl_core::protocol::HttpUrl;
+use dlna_ctl_core::protocol::{HttpUrl, ObjectId};
 use dlna_ctl_core::queue::{Cursor, Entry, MAX_ENTRIES};
 use dlna_ctl_core::saved::{self, RestoreError, SavedQueue, SavedTrack, ServerIdentity};
 use dlna_ctl_core::snapshot::Snapshot;
+use dlna_ctl_protocol::{read_id, write_id};
 
-use crate::control::{read_id, write_id};
 use crate::lock::{Lock, LockError};
 
 const HEADER: &str = "dlna-ctl queue 1";
@@ -262,7 +262,7 @@ fn write(queue: &SavedQueue) -> String {
         Cursor::Before(index) => writeln!(text, "before\t{index}"),
     };
     for track in tracks {
-        let id = write_id(&track.id);
+        let id = write_id(track.id.as_str());
         let duration = track.duration.map(|time| time.as_millis().to_string());
         let duration = duration.unwrap_or_default();
         let _ = writeln!(text, "track\t{id}\t{duration}\t{}", track.title);
@@ -306,7 +306,7 @@ fn read(text: &str) -> Option<SavedQueue> {
             duration => Some(millis(duration)?),
         };
         Some(SavedTrack {
-            id: read_id(id).ok()?,
+            id: ObjectId::new(read_id(id)?),
             title: title.clone(),
             duration,
         })
@@ -330,7 +330,6 @@ fn millis(text: &str) -> Option<Duration> {
 mod tests {
     use super::*;
     use crate::test_support::snapshot;
-    use dlna_ctl_core::protocol::ObjectId;
     use proptest::prelude::*;
     use std::os::unix::fs::PermissionsExt;
 

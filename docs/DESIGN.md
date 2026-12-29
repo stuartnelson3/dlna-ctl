@@ -403,7 +403,7 @@ The player also checks the volume by itself. **The check waits until our next so
 
 ### The queue from the last time
 
-`memory.rs` in the terminal crate keeps the queue in a file. It is a frontend with its own `Handle`, like the media controls. `saved.rs` in the core has the rules, without I/O.
+`memory.rs` in `dlna-ctl-server` keeps the queue in a file. It is a frontend with its own `Handle`, like the media controls. `saved.rs` in the core has the rules, without I/O.
 
 1. **Write.** It looks at the snapshot once a second, and writes the file if the queue or its cursor changed. A new position alone is written every 30 s. A quit writes the exact position, before the `Stop`.
 2. **Read.** At the next start, `Handle::restore` goes into the line of additions, so everything that the user adds comes after it. A clear ends it.

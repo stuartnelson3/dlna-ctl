@@ -6,7 +6,7 @@
 //!
 //! [`DisplayText`]: dlna_ctl_core::protocol::DisplayText
 
-use std::fmt::{Display, Write};
+use std::fmt::Display;
 use std::time::{Duration, Instant};
 
 use dlna_ctl_core::controller::{AddError, AddMode, Added};
@@ -132,40 +132,15 @@ fn add(ids: &[&str], mode: AddMode) -> Result<Request, String> {
     }
 }
 
-/// An ID with `%XX` for each byte that is not a letter, a digit, `.`, `_` or
-/// `-`. The IDs of a real server contain `$`, and a shell would replace that
-/// and the text after it.
-pub fn write_id(id: &ObjectId) -> String {
-    let mut text = String::new();
-    for byte in id.as_str().bytes() {
-        if byte.is_ascii_alphanumeric() || b"._-".contains(&byte) {
-            text.push(char::from(byte));
-        } else {
-            // Writing to a `String` does not fail.
-            let _ = write!(text, "%{byte:02X}");
-        }
-    }
-    text
+/// An ID as a word that a shell does not change.
+fn write_id(id: &ObjectId) -> String {
+    dlna_ctl_protocol::write_id(id.as_str())
 }
 
-/// Any other character stands for itself.
-pub fn read_id(text: &str) -> Result<ObjectId, String> {
-    let wrong = || format!("{text:?} is not an ID from the command list");
-    let mut parts = text.split('%');
-    let mut bytes = parts.next().unwrap_or_default().as_bytes().to_vec();
-    for part in parts {
-        let (code, rest) = part.split_at_checked(2).ok_or_else(wrong)?;
-        // `from_str_radix` alone would also accept a plus sign.
-        let is_code = code.bytes().all(|byte| byte.is_ascii_hexdigit());
-        let byte = u8::from_str_radix(code, 16).ok().filter(|_| is_code);
-        bytes.push(byte.ok_or_else(wrong)?);
-        bytes.extend_from_slice(rest.as_bytes());
-    }
-    let id = String::from_utf8(bytes).map_err(|_| wrong())?;
-    if id.is_empty() {
-        return Err(wrong());
-    }
-    Ok(ObjectId::new(id))
+fn read_id(text: &str) -> Result<ObjectId, String> {
+    dlna_ctl_protocol::read_id(text)
+        .map(ObjectId::new)
+        .ok_or(format!("{text:?} is not an ID from the command list"))
 }
 
 fn seek(place: &str) -> Result<Command, String> {
