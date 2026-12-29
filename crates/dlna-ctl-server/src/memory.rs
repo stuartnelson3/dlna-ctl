@@ -122,13 +122,13 @@ pub struct Memory(Arc<Mutex<Keeper>>);
 
 #[derive(Debug)]
 struct Keeper {
-    store: Store,
+    /// `None` after the end. The next program can have the file then.
+    store: Option<Store>,
     server: ServerIdentity,
     /// An empty queue is not what the user wants, so the file stays. This is
     /// so until there was something in the queue, or until a clear.
     is_untouched: bool,
     written: Option<Written>,
-    is_finished: bool,
 }
 
 /// What the file has.
@@ -147,14 +147,13 @@ impl Memory {
             .build()?;
         let saved = store.saved.take();
         let memory = Self(Arc::new(Mutex::new(Keeper {
-            store,
+            store: Some(store),
             server: ServerIdentity {
                 location: server.as_str().to_string(),
                 udn: None,
             },
             is_untouched: true,
             written: None,
-            is_finished: false,
         })));
         let own = memory.clone();
         std::thread::Builder::new()
@@ -163,12 +162,12 @@ impl Memory {
         Ok(memory)
     }
 
-    /// Writes the last state. Call this before the player ends, because a stop
-    /// forgets the position.
+    /// Writes the last state, and gives the file back. Call this before the
+    /// player ends, because a stop forgets the position.
     pub fn finish(&self, now: &Snapshot) {
         self.with(|keeper| {
             keeper.keep(now, true);
-            keeper.is_finished = true;
+            keeper.store = None;
         });
     }
 
@@ -230,17 +229,19 @@ where
     let start = tokio::time::Instant::now();
     loop {
         let begin = start.elapsed();
-        match attempt().await {
-            None | Some(Err(RestoreError::NotReady)) => {}
+        let took = match attempt().await {
+            Some(Err(RestoreError::NotReady)) => start.elapsed() - begin,
+            // This says nothing about the media server.
+            None => Duration::ZERO,
             Some(result) => {
                 log::info!("the queue from last time: {result:?}");
                 return Restore::Done;
             }
-        }
+        };
         if begin.is_zero() {
             log::info!("the queue from last time waits for the media server");
         }
-        let pause = pause(start.elapsed(), start.elapsed() - begin);
+        let pause = pause(start.elapsed(), took);
         let news = changes.wait_for(|now| now.clears != clears || !now.queue.is_empty());
         match timeout(pause, news).await {
             Err(_) => {}
@@ -264,7 +265,10 @@ fn pause(since_start: Duration, took: Duration) -> Duration {
 impl Keeper {
     /// Writes the queue if it is another one than in the file.
     fn keep(&mut self, now: &Snapshot, is_last: bool) {
-        if self.is_finished || (now.queue.is_empty() && self.is_untouched) {
+        let Some(store) = &self.store else {
+            return;
+        };
+        if now.queue.is_empty() && self.is_untouched {
             return;
         }
         self.is_untouched = false;
@@ -279,7 +283,7 @@ impl Keeper {
             return;
         }
         let queue = SavedQueue::new(self.server.clone(), now);
-        if let Err(error) = self.store.write(&queue) {
+        if let Err(error) = store.write(&queue) {
             log::warn!("the queue is not saved: {error}");
         }
         // Also after an error, so that the next try is not at once.
@@ -396,11 +400,10 @@ mod tests {
 
     fn keeper(path: &Path) -> Keeper {
         Keeper {
-            store: Store::open(path).unwrap(),
+            store: Some(Store::open(path).unwrap()),
             server: queue().server,
             is_untouched: true,
             written: None,
-            is_finished: false,
         }
     }
 
@@ -504,9 +507,13 @@ mod tests {
         keeper.keep(&snapshot(0), false);
         assert_eq!(content().tracks.len(), 0);
 
-        // After the end, a stop must not change it.
-        keeper.is_finished = true;
-        keeper.keep(&snapshot(2), true);
+        // After the end, a stop must not change it, and the file is free also
+        // while the thread still looks at the player.
+        let memory = Memory(Arc::new(Mutex::new(keeper)));
+        assert!(matches!(Store::open(&path), Err(LockError::Taken)));
+        memory.finish(&snapshot(0));
+        assert!(Store::open(&path).is_ok());
+        memory.with(|keeper| keeper.keep(&snapshot(2), true));
         assert_eq!(content().tracks.len(), 0);
     }
 
@@ -590,10 +597,16 @@ mod tests {
             tries += 1;
             let is_second = tries == 2;
             let (tracks, missing) = (1, 0);
-            async move { is_second.then_some(Ok(Restored { tracks, missing })) }
+            async move {
+                tokio::time::sleep(4 * MINUTE).await;
+                is_second.then_some(Ok(Restored { tracks, missing }))
+            }
         });
+        let start = tokio::time::Instant::now();
         assert_eq!(result.await, Restore::Done);
         assert_eq!(tries, 2);
+        // The next try is soon, also if the queue is long.
+        assert_eq!(start.elapsed(), 8 * MINUTE + TRY_AGAIN);
     }
 
     #[tokio::test(start_paused = true)]

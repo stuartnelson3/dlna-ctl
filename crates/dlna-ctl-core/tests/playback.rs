@@ -12,7 +12,7 @@ use dlna_ctl_core::player::{Command, PlayerError, StopResult};
 use dlna_ctl_core::queue::{Cursor, Track};
 use dlna_ctl_core::saved::{RestoreError, Restored, SavedQueue};
 use dlna_ctl_core::snapshot::{GapReason, NextTrack, Playback, Snapshot};
-use dlna_ctl_upnp::address::AddressPolicy;
+use dlna_ctl_upnp::address::{AddressPolicy, HttpUrl};
 use dlna_ctl_upnp::didl::{Object, ObjectId};
 use support::flac::{BLOCK, file, file_at, loud, numbers, other};
 use support::{Fakes, File, Files, Mode};
@@ -666,6 +666,26 @@ fn a_queue_of_another_server_does_not_come_back() {
     assert_eq!(restored(&player, saved), Err(RestoreError::NotReady));
     let now = player.handle.settled().blocking_recv().unwrap();
     assert_eq!(now.error, Some(PlayerError::SavedQueueWaits));
+    player.quit();
+}
+
+/// The file with the last queue goes only when this number changes.
+#[test]
+fn a_refused_play_now_does_not_count_as_a_new_queue() {
+    let mut fakes = Fakes::start(two_tracks(), Mode::Normal);
+    // Nobody is there.
+    let policy = AddressPolicy::PrivateLanAndLoopback;
+    fakes.renderer = HttpUrl::parse("http://127.0.0.1:9/", policy).unwrap();
+    let mut player = Player::on(fakes);
+    player.wait("the end of the first try", |now| now.is_offline);
+    let (result, titles) = add(&player, &["one"], AddMode::Replace);
+    assert_eq!(result, Err(AddError::Player(PlayerError::Offline)));
+    assert_eq!(titles, [""; 0]);
+    assert_eq!(player.handle.snapshot().clears, 0);
+    // A clear works also without an amp.
+    player.handle.send(Command::Clear);
+    let now = player.handle.settled().blocking_recv().unwrap();
+    assert_eq!(now.clears, 1);
     player.quit();
 }
 

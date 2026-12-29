@@ -344,11 +344,16 @@ impl Driver {
         if input != Input::Tick {
             log::debug!("input: {}", describe(&input));
         }
-        if matches!(input, Input::Command(Command::Clear | Command::Replace(_))) {
-            self.clears += 1;
-        }
+        let is_clear = matches!(input, Input::Command(Command::Clear));
+        let is_replace = matches!(input, Input::Command(Command::Replace(_)));
+        let before = Arc::clone(self.state.queue.entries());
         let (state, effects) = step(self.state.clone(), self.start.elapsed(), input);
         self.state = state;
+        // The player refuses "play now" while the amp is away.
+        let has_changed = !Arc::ptr_eq(&before, self.state.queue.entries());
+        if is_clear || (is_replace && has_changed) {
+            self.clears += 1;
+        }
         for effect in effects {
             self.run_effect(effect);
         }
