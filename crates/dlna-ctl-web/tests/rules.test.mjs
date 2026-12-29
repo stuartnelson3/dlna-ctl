@@ -1,4 +1,4 @@
-// Run with: node --test crates/dlna-ctl-web/tests/
+// Run with: node --test crates/dlna-ctl-web/tests/rules.test.mjs
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
