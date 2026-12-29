@@ -168,7 +168,7 @@ The program keeps the queue in `~/.local/state/dlna-ctl/queue`, or in a file tha
 
 ## Process hardening
 
-- `#![forbid(unsafe_code)]` in all three crates.
+- `#![forbid(unsafe_code)]` in every crate.
 - The program never needs root or an extra capability. The README says to run it as a normal user.
 - The program writes no file except the log and the queue.
 
@@ -183,6 +183,8 @@ The program keeps the queue in `~/.local/state/dlna-ctl/queue`, or in a file tha
 | `flac` | M2 | 2026-12-27: 120 s, no crash |
 | `stream_request` | M2 | 2026-12-27: 120 s, no crash |
 | `step` | M3 | 2026-12-27: 120 s, no crash |
+| `to_player` | S1 | 2026-12-29: 50 s, no crash |
+| `to_client` | S1 | 2026-12-29: 50 s, no crash |
 
 CI runs each one for 60 seconds. `fuzz/seeds/` has a valid example for each. Before a release, each one runs for 120 seconds.
 

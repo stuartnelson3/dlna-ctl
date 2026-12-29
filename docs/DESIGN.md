@@ -447,6 +447,18 @@ A `Handle` is cheap to clone. Several frontends can use one player at the same t
 
 A reply on the socket must tell the truth. So it uses `Handle::settled()`, which gives the snapshot after the player handled all earlier commands of that handle. The amp can still refuse the command after that, and then `status` has the error. A change of the volume waits up to 1 s for the new value, because the amp is the one who knows it.
 
+## The protocol
+
+`dlna-ctl-protocol` has the messages between a player and its clients. Nothing uses them yet. See S1 in `docs/PLAN.md`.
+
+- **One JSON object on each line**, on a connection that stays open. The first message of each side is a hello with the number of the protocol.
+- **The core types do not appear in a message.** So the core can change, and old clients still work.
+- **A queue comes before the first state that belongs to it**, also when the client asks only once. A client needs only this one rule to show both together. A state has the current track and the next one in full, so most clients do not need the queue.
+- **Only the current track has a cover.** A queue of 10,000 entries with the longest texts then fits into 32 MB. A test checks this.
+- **Each start of the player is a run with its own name.** The numbers of the entries begin again at 0, so a request that names an entry also names the run.
+- **An error is a finished text.** Everything else is typed, and each client chooses its own words. The error of an object also has its ID, because a shell needs another spelling of the ID than a browser.
+- **`Text` removes control characters when it reads a message.** So a client is also safe with a broken player.
+
 ## Assumptions
 
 Each of these is a choice. Correct it here if it is wrong.

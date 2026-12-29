@@ -33,7 +33,7 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
       - uses: Swatinem/rust-cache@v2
-      - run: cargo check --locked -p dlna-ctl-upnp -p dlna-ctl-core --target x86_64-pc-windows-msvc
+      - run: cargo check --locked -p dlna-ctl-upnp -p dlna-ctl-core -p dlna-ctl-protocol --target x86_64-pc-windows-msvc
 
   msrv:
     name: build (MSRV)
@@ -101,7 +101,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [ssdp_response, description, soap_response, didl, flac, stream_request, step]
+        target: [ssdp_response, description, soap_response, didl, flac, stream_request, step, to_player, to_client]
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@nightly
