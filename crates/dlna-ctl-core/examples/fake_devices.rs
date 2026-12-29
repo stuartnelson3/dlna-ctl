@@ -100,9 +100,23 @@ fn library() -> Vec<Album> {
         ("7", "Seven Small Machines"),
         ("8", "Songs for an Empty Pool"),
         ("9", "The Long Way to Work"),
-        ("10", "Winter Bicycle"),
     ];
     let empty = more.map(|(id, title)| album(id, title, "Various", CD, Vec::<File>::new()));
     albums.extend(empty);
+    albums.push(album(
+        "10",
+        "Winter Bicycle",
+        "Various",
+        CD,
+        vec![
+            // Every client must show this as text.
+            file("<img src=x onerror=alert(1)>", 8, 2300),
+            file(
+                "A Title That Is Much Too Long for the Screen of a Small Phone, and Goes On",
+                9,
+                2300,
+            ),
+        ],
+    ));
     albums
 }

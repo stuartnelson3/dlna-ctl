@@ -281,14 +281,16 @@ fn library_reply(albums: &[Album], state: Files, request: &Request) -> Reply {
             let arguments = format!("<Result>{list}</Result><TotalMatches>{total}</TotalMatches>");
             soap("Browse", &arguments)
         }
+        path if path.starts_with("/cover/") => {
+            let id = &path["/cover/".len()..];
+            let index = albums.iter().position(|album| album.id == id);
+            index.map_or_else(not_found, cover)
+        }
         path => {
             let mut files = albums.iter().flat_map(|album| &album.files);
             let file = files.find(|file| path == file.path());
             let Some(file) = file else {
-                return Reply {
-                    head: "HTTP/1.1 404 Not Found".to_string(),
-                    ..ok("")
-                };
+                return not_found();
             };
             let start = request.range.unwrap_or(0);
             if state == Files::NotReady && start >= file.breaks_at {
@@ -311,6 +313,26 @@ fn library_reply(albums: &[Album], state: Files, request: &Request) -> Reply {
                 breaks_at: (state != Files::Ready).then(|| file.breaks_at.saturating_sub(start)),
             }
         }
+    }
+}
+
+fn not_found() -> Reply {
+    Reply {
+        head: "HTTP/1.1 404 Not Found".to_string(),
+        ..ok("")
+    }
+}
+
+/// A picture with another colour for each album.
+fn cover(index: usize) -> Reply {
+    let hue = index * 67 % 360;
+    Reply {
+        head: "HTTP/1.1 200 OK\r\nContent-Type: image/svg+xml".to_string(),
+        ..ok(format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 60 60\">\
+             <rect width=\"60\" height=\"60\" fill=\"hsl({hue} 45% 35%)\"/>\
+             <circle cx=\"38\" cy=\"24\" r=\"13\" fill=\"hsl({hue} 60% 70%)\"/></svg>"
+        ))
     }
 }
 
@@ -367,7 +389,7 @@ fn one_object(albums: &[Album], id: &str, host: &str) -> Reply {
 
 impl File {
     fn path(&self) -> String {
-        format!("/{}", self.name.replace(' ', "_"))
+        format!("/{}", self.name.replace([' ', '<', '>', '='], "_"))
     }
 }
 
@@ -384,17 +406,18 @@ fn container(album: &Album) -> String {
 
 fn item(album: &Album, file: &File, host: &str) -> String {
     let Album {
+        id,
         title,
         artist,
         format,
         ..
     } = album;
-    let File { name, mime, .. } = file;
+    let (name, mime) = (escape(file.name), file.mime);
     let (path, time) = (file.path(), clock(file.duration));
     let millis = file.duration.subsec_millis();
     format!(
         "<item id=\"{name}\"><title>{name}</title><artist>{artist}</artist>\
-         <album>{title}</album><res protocolInfo=\"http-get:*:{mime}:*\" \
+         <album>{title}</album><albumArtURI>http://{host}/cover/{id}</albumArtURI><res protocolInfo=\"http-get:*:{mime}:*\" \
          duration=\"{time}.{millis:03}\" {format}>http://{host}{path}</res></item>"
     )
 }
