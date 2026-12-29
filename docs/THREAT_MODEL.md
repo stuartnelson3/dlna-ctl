@@ -35,7 +35,7 @@ The config file and the command line are trusted. The person who runs the progra
 | Panic on bad input | Parsers return `Result`. No `unwrap`, `expect` or unchecked indexing on network data. Clippy enforces this in `dlna-ctl-upnp` | M1 | done for each parser so far: the lint, and tests of bad input in each module |
 | Bad numbers | Checked parsing for position, duration, volume, counts and source format. No arithmetic that can overflow | M1 | done: tests in `didl.rs`, `time.rs`, `av_transport.rs` and `rendering_control.rs` |
 | Volume change that nobody asked for | See "Volume" | M3 | done: tests in `player/tests.rs` and `playback.rs`. The random tests check that each write follows one key press |
-| Another user, or a broken client, uses the socket for scripts | See "Socket for scripts" | After M5 | done: tests in `socket.rs` and `control.rs` |
+| Another user, or a broken client, uses the socket | See "Socket for clients" | After M5, S1 | done: tests in `socket.rs`, `service.rs` and `client.rs`, and the fuzz targets `to_player` and `to_client` |
 | Another device takes the place of a pinned one | If a pinned device does not answer, search for it, and accept only a reply from the same address. The port can differ, because the SA2 changes it after a restart. Never use another device | M2 | done: tests in `pinned.rs` |
 | Private data in logs | Log only to `--log-file`. Log titles and addresses only at debug level. Remove control characters from logged text. Only the user can read the file, also if it was there before | M4 | done: tests in `logfile.rs` |
 | Music that plays on after the program ends | A signal stops the music. The main thread waits for it, and not the thread of the screen, because `crossterm` can hang when the terminal closes | M4 | done: tests in `main.rs` and `signals.rs`. Tried with a real terminal |
@@ -143,17 +143,21 @@ On Linux, the program puts itself on the session D-Bus, with the MPRIS interface
 - The program passes on the address of the cover, and never loads the picture. The address must be on the media server, by the rule for the music files. The widget of the desktop then loads it. So a hostile server can give that widget a bad picture, or a redirect to another host. This program cannot prevent that.
 - Without a D-Bus, the program works as before.
 
-### Socket for scripts
+### Socket for clients
 
-The program opens a Unix socket in `XDG_RUNTIME_DIR`. The same program, started with a command, talks to it.
+The program opens a Unix socket in `XDG_RUNTIME_DIR`. The same program, started with a command, is a client of it. Both sides speak the protocol in `docs/DESIGN.md`.
 
 - Only the user can open it. Its mode is 0600, and the program refuses a directory that other users can enter. Nothing is on the network.
 - Every program of the same user can do what the keys do, which includes the queue. It cannot quit the program, change the config or play a URL. The volume has the limits above.
-- A request has at most 64 KB and 1,000 IDs, and must arrive within 5 s. A reply must leave within 5 s. At most 8 clients talk to the program at the same time, and the others wait.
+- **Each side limits a message before it is in memory.** A message to the player has at most 64 KB and 1,000 IDs, and one to a client has at most 32 MB. A line that is too long, or that makes no sense, ends the connection.
+- At most 16 clients are connected, and the next one hears that. A client must say hello within 5 s. It loses its connection if it takes nothing for 10 s.
+- One client has at most 8 requests for the library in progress, and at most 64 commands. So it cannot fill the memory with replies that it does not read.
+- A request that names an entry of the queue also names the run of the player. After a restart, an old number does nothing, and cannot remove another track.
 - A search has at most 10 words with 300 bytes. Their quotes and backslashes are escaped, so a word cannot change the rest of the criteria for the media server.
 - A lock on `dlna-ctl.lock` decides which program has the socket. So two programs that start together after a crash cannot both take it. The system frees the lock when a program ends.
 - The program with the lock replaces an old file only if it is a socket. A program without a lock, from version 0.4.0 or before, keeps its socket while it answers. At the end, the program removes only its own file.
-- The text of a reply has no control characters except the tab and the line break that separate the fields. A title cannot contain them, so it cannot add a field.
+- **A client removes control characters from each text that it reads.** So it is also safe with a player on another computer that is broken or hostile. The text output has only the tab and the line break that separate the fields, so a title cannot add a field.
+- An error about a message says the place in it, and never repeats its content.
 - **An agent that reads titles reads text from the media server.** A hostile title can contain words that look like orders. The program cannot prevent that. The README says to treat titles as data.
 - Without `XDG_RUNTIME_DIR`, and on Windows, there is no socket, and the program works as before.
 

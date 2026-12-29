@@ -361,6 +361,19 @@ pub struct Current {
     pub cover: Option<String>,
 }
 
+impl Current {
+    /// An estimate for this time after the message. It does not go past the
+    /// end of the track.
+    pub fn position_after(&self, elapsed: Duration) -> Option<Duration> {
+        let position = self.position?;
+        let mut time = Duration::from(position.time);
+        if position.is_moving {
+            time = time.saturating_add(elapsed);
+        }
+        Some(self.duration.map_or(time, |end| time.min(end.into())))
+    }
+}
+
 /// A position at the time of the message. A client notes when the message
 /// arrived, and goes on from there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -442,6 +455,41 @@ mod tests {
         assert!(!search(&["", " "]));
         assert!(!search(&["a"; MAX_WORDS + 1]));
         assert!(!search(&["a".repeat(MAX_WORDS_LEN + 1).as_str()]));
+    }
+
+    #[test]
+    fn a_position_moves_on_until_the_end() {
+        let mut current = Current {
+            entry: Entry {
+                number: 0,
+                title: Text::new("A Song"),
+                artist: None,
+                album: None,
+                duration: None,
+            },
+            position: Some(Position {
+                time: Millis(1500),
+                is_moving: true,
+            }),
+            duration: Some(Millis(4000)),
+            source: SourceFormat::default(),
+            cover: None,
+        };
+        let after = |current: &Current, seconds| {
+            let position = current.position_after(Duration::from_secs(seconds));
+            position.map(|position| position.as_millis())
+        };
+        assert_eq!(after(&current, 2), Some(3500));
+        assert_eq!(after(&current, 9), Some(4000));
+        current.duration = None;
+        assert_eq!(after(&current, 9), Some(10_500));
+        current.position = current.position.map(|position| Position {
+            is_moving: false,
+            ..position
+        });
+        assert_eq!(after(&current, 9), Some(1500));
+        current.position = None;
+        assert_eq!(after(&current, 9), None);
     }
 
     #[test]

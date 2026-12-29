@@ -37,6 +37,10 @@ const MAX_COMMANDS: usize = 64;
 const VOLUME_LIMIT: Duration = Duration::from_secs(1);
 
 const ENDED: &str = "the player ended";
+/// For `dlna-ctl` up to version 0.4.0. It sends the words of its command line,
+/// and prints a text after a line with `error`.
+const FOR_AN_OLD_CLIENT: &[u8] = b"error\n\
+    this dlna-ctl is older than the one that runs. Install the new version here too\n";
 
 /// Answers clients. To clone it is cheap, and each client gets a clone.
 #[derive(Debug, Clone)]
@@ -101,6 +105,12 @@ impl Service {
         })
     }
 
+    /// Waits for the end of the player.
+    pub async fn ended(&self) {
+        let mut changes = self.handle.subscribe();
+        while changes.changed().await.is_ok() {}
+    }
+
     /// Talks to one client until one side ends the connection.
     pub async fn talk<S: AsyncRead + AsyncWrite>(&self, stream: S) -> io::Result<()> {
         let (input, mut output) = tokio::io::split(stream);
@@ -118,6 +128,13 @@ impl Service {
                 write_line(&mut output, &encode(&hello)?).await?;
             }
             Ok(ToPlayer::Request(_)) | Err(HelloError::NotValid) => {
+                let start = match &first {
+                    Ok(Some(line)) => line.first(),
+                    _ => reader.buffered().first(),
+                };
+                if start.is_some_and(|byte| *byte != b'{') {
+                    return write_line(&mut output, FOR_AN_OLD_CLIENT).await;
+                }
                 let refused = ToClient::Refused(Text::new("the first message must be a hello"));
                 return write_line(&mut output, &encode(&refused)?).await;
             }
@@ -602,7 +619,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_request_over_a_limit_fails_alone() {
-        let client = Player::new().client().await;
+        let player = Player::new();
+        let client = player.client().await;
         let words = Vec::new();
         let error = failure(client.ask(Ask::Search { words }).await);
         assert_eq!(error, "there is no word to search for");
@@ -717,6 +735,20 @@ mod tests {
         match last_line(stream).await {
             ToClient::Hello(hello) => assert_eq!(hello.protocol, PROTOCOL),
             other => panic!("{other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_old_client_hears_that_it_is_old() {
+        let player = Player::new();
+        for request in [&b"status\0"[..], b"add\0a\nb\0"] {
+            let mut stream = player.stream();
+            stream.write_all(request).await.unwrap();
+            stream.shutdown().await.unwrap();
+            let mut reply = String::new();
+            stream.read_to_string(&mut reply).await.unwrap();
+            let text = reply.strip_prefix("error\n").unwrap();
+            assert!(text.contains("older"), "{text}");
         }
     }
 

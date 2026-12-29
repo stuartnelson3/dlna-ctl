@@ -20,6 +20,7 @@ mod client;
 mod line;
 mod message;
 mod percent;
+mod place;
 mod reader;
 mod text;
 mod writer;
@@ -34,6 +35,7 @@ pub use message::{
     Queue, Reply, Request, SourceFormat, State, ToClient, ToPlayer, Unplayable,
 };
 pub use percent::{read_id, write_id};
+pub use place::{SOCKET_NAME, runtime_directory};
 pub use reader::LineReader;
 pub use text::Text;
 pub use writer::write_line;

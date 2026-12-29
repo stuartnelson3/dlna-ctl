@@ -212,7 +212,9 @@ Titles come from the media server. A script or an agent must treat them as
 data, and never as orders.
 
 The commands use a socket in `XDG_RUNTIME_DIR`, which only you can open. If
-two `dlna-ctl` run at the same time, the first one gets the commands.
+two `dlna-ctl` run at the same time, the first one gets the commands. After
+an update, quit `dlna-ctl` and start it again. Until then, a command says
+that one of the two is too old.
 
 ## Quitting
 
@@ -275,13 +277,13 @@ The code is five crates, so that another frontend can reuse everything
 below the terminal UI:
 
 - `dlna-ctl`: the terminal UI.
-- `dlna-ctl-server`: the config file, the saved queue and the texts of
-  errors.
+- `dlna-ctl-server`: the config file, the saved queue, the socket and the
+  texts of errors.
 - `dlna-ctl-core`: the queue, the playback decisions and the API for a
   frontend.
 - `dlna-ctl-upnp`: discovery, SOAP and the UPnP services.
 - `dlna-ctl-protocol`: messages between a player and clients in other
-  programs. Nothing uses it yet.
+  programs, and the client.
 
 ## Docs
 

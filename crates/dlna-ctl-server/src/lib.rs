@@ -5,6 +5,8 @@
 pub mod lock;
 #[cfg(unix)]
 pub mod memory;
+#[cfg(unix)]
+pub mod socket;
 
 pub mod config;
 mod convert;

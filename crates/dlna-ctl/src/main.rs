@@ -11,7 +11,7 @@ mod logfile;
 #[cfg(target_os = "linux")]
 mod mpris;
 #[cfg(unix)]
-mod socket;
+mod remote;
 #[cfg(test)]
 mod test_support;
 mod text;
@@ -29,9 +29,11 @@ use std::time::Duration;
 use dlna_ctl_core::config::Settings;
 use dlna_ctl_core::controller::Controller;
 use dlna_ctl_core::player::StopResult;
+#[cfg(unix)]
+use dlna_ctl_protocol::{SOCKET_NAME, runtime_directory};
 use dlna_ctl_server::{config, signals};
 #[cfg(unix)]
-use dlna_ctl_server::{lock, memory};
+use dlna_ctl_server::{lock, memory, service::Service, socket};
 
 use crate::args::{Arguments, Task};
 
@@ -105,7 +107,9 @@ fn run(arguments: &Arguments) -> Result<(), String> {
         }
         #[cfg(unix)]
         if let Some(seat) = seat.take() {
-            match socket::start(seat, controller.handle()) {
+            let started = Service::new(controller.handle(), server.host())
+                .and_then(|service| socket::start(seat, service));
+            match started {
                 Ok(new) => socket = Some(new),
                 Err(error) => log::warn!("no socket for commands: {error}"),
             }
@@ -183,7 +187,7 @@ fn queue_store(
 /// The program works also without it, but then no command reaches it.
 #[cfg(unix)]
 fn take_seat() -> Option<socket::Seat> {
-    let Some(directory) = socket::directory() else {
+    let Some(directory) = runtime_directory() else {
         log::info!("no socket for commands: XDG_RUNTIME_DIR is not set");
         return None;
     };
@@ -199,9 +203,10 @@ fn take_seat() -> Option<socket::Seat> {
 #[cfg(unix)]
 fn control(words: &[String]) -> Result<(), String> {
     // A mistake is one also without a program that runs.
-    control::parse(words).map_err(|error| format!("{error}\nTry dlna-ctl --help."))?;
-    let directory = socket::directory().ok_or("XDG_RUNTIME_DIR is not set")?;
-    let reply = socket::ask(&directory, words)?;
+    let request =
+        control::parse(words).map_err(|error| format!("{error}\nTry dlna-ctl --help."))?;
+    let directory = runtime_directory().ok_or("XDG_RUNTIME_DIR is not set")?;
+    let reply = remote::ask(&directory.join(SOCKET_NAME), request)?;
     match io::stdout().write_all(reply.as_bytes()) {
         // The reader has enough, for example `head`.
         Err(error) if error.kind() != io::ErrorKind::BrokenPipe => Err(error.to_string()),

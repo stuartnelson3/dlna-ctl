@@ -11,13 +11,13 @@ repository.workspace = true
 dlna-ctl-core.workspace = true
 dlna-ctl-protocol.workspace = true
 log.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "rt", "signal", "sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "signal", "sync", "time"] }
 toml.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["net", "test-util"] }
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

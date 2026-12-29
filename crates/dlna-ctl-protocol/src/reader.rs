@@ -45,6 +45,11 @@ impl<R: AsyncRead + Unpin> LineReader<R> {
         }
     }
 
+    /// The bytes that are here, and that no line has.
+    pub fn buffered(&self) -> &[u8] {
+        &self.buffer
+    }
+
     /// A line that is already here.
     pub(crate) fn take(&mut self) -> io::Result<Option<Vec<u8>>> {
         let new = self.buffer.iter().skip(self.searched);

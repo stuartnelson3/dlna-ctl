@@ -1,19 +1,16 @@
-//! The commands that a script or an agent sends to a program that runs, and
-//! the replies. This part has no I/O. See `socket.rs`.
+//! The commands that a script or an agent sends to a player that runs, and
+//! the replies as text. This part has no I/O. See `remote.rs`.
 //!
 //! A reply is plain text: one record on each line, and a tab between two
-//! fields. No title contains one of them, because [`DisplayText`] removes both.
-//!
-//! [`DisplayText`]: dlna_ctl_core::protocol::DisplayText
+//! fields. No title contains one of them, because [`Text`] removes both.
 
 use std::fmt::Display;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use dlna_ctl_core::controller::{AddError, AddMode, Added};
-use dlna_ctl_core::player::Command;
-use dlna_ctl_core::protocol::{DisplayText, Listing, Object, ObjectId};
-use dlna_ctl_core::queue::{Entry, EntryId};
-use dlna_ctl_core::snapshot::{Playback, Snapshot};
+use dlna_ctl_protocol::{
+    AddMode, Added, Ask, Command, Entry, EntryRef, Failure, GapReason, Listing, MAX_IDS, MAX_WORDS,
+    MAX_WORDS_LEN, Millis, NextTrack, Object, ObjectId, Playback, Queue, SourceFormat, State, Text,
+};
 
 use crate::text;
 
@@ -38,12 +35,6 @@ Commands for a dlna-ctl that already runs:
   up N, down N        Move it by one place
   clear               Clear the queue, and stop
 ";
-
-/// The most IDs in one request.
-const MAX_IDS: usize = 1000;
-/// The most words and bytes of a search. A media server also has a limit.
-const MAX_WORDS: usize = 10;
-const MAX_WORDS_LEN: usize = 300;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
@@ -81,7 +72,7 @@ pub fn parse(words: &[String]) -> Result<Request, String> {
         ["replace", ids @ ..] => return add(ids, AddMode::Replace),
         ["play"] => Action::Send(Command::Play),
         ["pause"] => Action::Send(Command::Pause),
-        ["toggle"] => Action::Send(Command::TogglePause),
+        ["toggle"] => Action::Send(Command::Toggle),
         ["stop"] => Action::Send(Command::Stop),
         ["skip"] => Action::Send(Command::Next),
         ["previous"] => Action::Send(Command::Previous),
@@ -141,7 +132,11 @@ fn read_id(text: &str) -> Result<ObjectId, String> {
 }
 
 fn seek(place: &str) -> Result<Command, String> {
-    let time = |text| read_time(text).ok_or(format!("{place:?} is not a time such as 1:15"));
+    let time = |text| {
+        read_time(text)
+            .map(Millis::from)
+            .ok_or(format!("{place:?} is not a time such as 1:15"))
+    };
     if let Some(step) = place.strip_prefix('+') {
         time(step).map(Command::SeekForward)
     } else if let Some(step) = place.strip_prefix('-') {
@@ -189,26 +184,32 @@ fn entry_number(text: &str) -> Result<u64, String> {
     number(text).ok_or(format!("{text:?} is not the number of an entry"))
 }
 
-/// The command for the player, if its entry is still in the queue.
-pub fn command(action: Action, now: &Snapshot) -> Result<Command, String> {
-    let entry = |number: u64| -> Result<EntryId, String> {
-        let mut entries = now.queue.iter();
-        let entry = entries.find(|entry| entry.id.number() == number);
-        entry
-            .map(|entry| entry.id)
-            .ok_or(format!("the queue has no entry with the number {number}"))
+/// The request for the player. `run` is the name of its run, because a number
+/// belongs only to one run.
+pub fn ask(request: Request, run: &str) -> Ask {
+    let entry = |entry| EntryRef {
+        run: run.to_string(),
+        entry,
     };
-    Ok(match action {
+    let action = match request {
+        Request::Status | Request::Queue => return Ask::State,
+        Request::List(container) => return Ask::List { container },
+        Request::Search(words) => return Ask::Search { words },
+        Request::Add(ids, mode) => return Ask::Add { ids, mode },
+        Request::Player(action) => action,
+    };
+    Ask::Command(match action {
         Action::Send(command) => command,
-        Action::Jump(number) => Command::Jump(entry(number)?),
-        Action::Remove(number) => Command::Remove(entry(number)?),
-        Action::Up(number) => Command::MoveUp(entry(number)?),
-        Action::Down(number) => Command::MoveDown(entry(number)?),
+        Action::Jump(number) => Command::Jump(entry(number)),
+        Action::Remove(number) => Command::Remove(entry(number)),
+        Action::Up(number) => Command::MoveUp(entry(number)),
+        Action::Down(number) => Command::MoveDown(entry(number)),
     })
 }
 
 /// One name and one value on each line. A value that nobody knows is left out.
-pub fn status(now: &Snapshot, time: Instant) -> String {
+/// `elapsed` is the time since the state arrived.
+pub fn status(now: &State, elapsed: Duration) -> String {
     let mut lines = String::new();
     let mut line = |name: &str, value: Option<&dyn Display>| {
         if let Some(value) = value {
@@ -220,37 +221,56 @@ pub fn status(now: &Snapshot, time: Instant) -> String {
         line("offline", Some(&"yes"));
     }
     if let Some(current) = &now.current {
-        let position = current.position.map(|position| {
-            let position = position.estimate(time);
-            text::time(current.duration.map_or(position, |end| position.min(end)))
-        });
-        let duration = current.duration.map(text::time);
-        let item = &current.entry.track.item;
-        line("entry", Some(&current.entry.id.number()));
-        line("title", Some(&item.title));
-        line("artist", item.artist.as_ref().map(|text| text as _));
-        line("album", item.album.as_ref().map(|text| text as _));
+        let position = current.position_after(elapsed).map(text::time);
+        let duration = current.duration.map(|time| text::time(time.into()));
+        let entry = &current.entry;
+        line("entry", Some(&entry.number));
+        line("title", Some(&entry.title));
+        line("artist", entry.artist.as_ref().map(|text| text as _));
+        line("album", entry.album.as_ref().map(|text| text as _));
         line("position", position.as_ref().map(|text| text as _));
         line("duration", duration.as_ref().map(|text| text as _));
-        let source = text::source_format(&current.entry.track.resource.source_format);
+        let source = source(&current.source);
         line("source", source.as_ref().map(|text| text as _));
     }
     if let Some(place) = &now.coming {
-        line("soon-entry", Some(&place.entry.id.number()));
-        line("soon-title", Some(&place.entry.track.item.title));
-        line("soon-position", Some(&text::time(place.position)));
+        line("soon-entry", Some(&place.entry.number));
+        line("soon-title", Some(&place.entry.title));
+        line("soon-position", Some(&text::time(place.position.into())));
     }
-    line(
-        "next",
-        text::follows(now.next).as_ref().map(|text| text as _),
-    );
+    line("next", follows(now.next).as_ref().map(|text| text as _));
     line("volume", now.volume.as_ref().map(|volume| volume as _));
     if now.adding > 0 {
         line("adding", Some(&now.adding));
     }
-    let error = now.error.as_ref().map(text::player_error);
-    line("error", error.as_ref().map(|text| text as _));
+    line("error", now.error.as_ref().map(|text| text as _));
     lines
+}
+
+fn source(source: &SourceFormat) -> Option<String> {
+    let file_type = source.file_type.as_ref().map(Text::as_str);
+    let SourceFormat {
+        bits_per_second,
+        sample_frequency_hz,
+        bits_per_sample,
+        ..
+    } = *source;
+    text::format(
+        file_type,
+        bits_per_sample,
+        sample_frequency_hz,
+        bits_per_second,
+    )
+}
+
+fn follows(next: NextTrack) -> Option<&'static str> {
+    match next {
+        NextTrack::Nothing => None,
+        NextTrack::NoGap => Some("no gap"),
+        NextTrack::Gap(GapReason::OtherFormat) => Some("gap, other format"),
+        NextTrack::Gap(GapReason::NotFlac) => Some("gap, not FLAC"),
+        NextTrack::Gap(GapReason::ChangedTooLate) => Some("gap, changed too late"),
+    }
 }
 
 fn playback(playback: Playback) -> &'static str {
@@ -278,25 +298,26 @@ pub fn listing(listing: &Listing) -> String {
 
 fn object_line(object: &Object) -> String {
     let (kind, id, title, artist, album, size) = match object {
-        Object::Container(container) => (
-            "container",
-            &container.id,
-            &container.title,
-            &container.artist,
-            &None,
-            container.child_count.map(|count| count.to_string()),
-        ),
-        Object::Item(item) => {
-            let resource = item.resource.as_ref().ok();
-            let time = resource.and_then(|resource| resource.duration);
-            (
-                resource.map_or("unplayable", |_| "track"),
-                &item.id,
-                &item.title,
-                &item.artist,
-                &item.album,
-                time.map(text::time),
-            )
+        Object::Container {
+            id,
+            title,
+            artist,
+            child_count,
+        } => {
+            let count = child_count.map(|count| count.to_string());
+            ("container", id, title, artist, &None, count)
+        }
+        Object::Track {
+            id,
+            title,
+            artist,
+            album,
+            duration,
+            unplayable,
+        } => {
+            let kind = unplayable.map_or("track", |_| "unplayable");
+            let time = duration.map(|time| text::time(time.into()));
+            (kind, id, title, artist, album, time)
         }
     };
     format!(
@@ -308,8 +329,8 @@ fn object_line(object: &Object) -> String {
     )
 }
 
-fn field(text: &Option<DisplayText>) -> &str {
-    text.as_ref().map_or("", DisplayText::as_str)
+fn field(text: &Option<Text>) -> &str {
+    text.as_ref().map_or("", Text::as_str)
 }
 
 pub fn added(added: &Added) -> String {
@@ -323,26 +344,21 @@ pub fn added(added: &Added) -> String {
     lines
 }
 
-pub fn add_error(error: &AddError) -> String {
-    match error {
-        AddError::Object(id, error) => {
-            format!("{}: {}", write_id(id), text::library_error(error))
-        }
-        AddError::NothingToAdd => {
-            "there is no track to add. A container inside a container does not count".to_string()
-        }
-        AddError::Player(error) => text::player_error(error),
+pub fn failure(failure: &Failure) -> String {
+    match &failure.object {
+        Some(id) => format!("{}: {}", write_id(id), failure.text),
+        None => failure.text.to_string(),
     }
 }
 
 /// Number, mark, title, artist, album and time. The mark is `now`, `soon` or
 /// nothing.
-pub fn queue(now: &Snapshot) -> String {
-    let coming = now.coming.as_ref().map(|place| place.entry.id);
-    let rows = now.queue.iter().enumerate().map(|(index, entry)| {
+pub fn queue(now: &State, queue: &Queue) -> String {
+    let coming = now.coming.as_ref().map(|place| place.entry.number);
+    let rows = queue.entries.iter().enumerate().map(|(index, entry)| {
         let mark = if now.queue_index == Some(index) {
             "now"
-        } else if coming == Some(entry.id) {
+        } else if coming == Some(entry.number) {
             "soon"
         } else {
             ""
@@ -353,14 +369,13 @@ pub fn queue(now: &Snapshot) -> String {
 }
 
 fn entry_line(entry: &Entry, mark: &str) -> String {
-    let item = &entry.track.item;
-    let time = entry.track.resource.duration.map(text::time);
+    let time = entry.duration.map(|time| text::time(time.into()));
     format!(
         "{}\t{mark}\t{}\t{}\t{}\t{}\n",
-        entry.id.number(),
-        item.title,
-        field(&item.artist),
-        field(&item.album),
+        entry.number,
+        entry.title,
+        field(&entry.artist),
+        field(&entry.album),
         time.unwrap_or_default()
     )
 }
@@ -368,17 +383,67 @@ fn entry_line(entry: &Entry, mark: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{album, container, item, snapshot, unplayable_item};
-    use dlna_ctl_core::library::LibraryError;
-    use dlna_ctl_core::player::PlayerError;
-    use dlna_ctl_core::queue::{Queue, Track};
-    use dlna_ctl_core::snapshot::{CurrentTrack, NextTrack, Position};
-    use dlna_ctl_core::stream::Place;
+    use dlna_ctl_protocol::{Coming, Current, Position, Unplayable};
     use proptest::prelude::*;
-    use std::sync::Arc;
 
-    const fn seconds(seconds: u64) -> Duration {
-        Duration::from_secs(seconds)
+    const fn seconds(seconds: u64) -> Millis {
+        Millis(seconds * 1000)
+    }
+
+    fn entry(number: u64, title: &str) -> Entry {
+        Entry {
+            number,
+            title: Text::new(title),
+            artist: Some(Text::new("The Artist")),
+            album: Some(Text::new("The Album")),
+            duration: Some(seconds(200)),
+        }
+    }
+
+    fn queue_of(tracks: u64) -> Queue {
+        let entries = (0..tracks).map(|number| entry(number, &format!("track {}", number + 1)));
+        Queue {
+            revision: 0,
+            entries: entries.collect(),
+        }
+    }
+
+    /// A player that does nothing yet.
+    fn state() -> State {
+        State {
+            queue: 0,
+            playback: Playback::Idle,
+            is_offline: false,
+            current: None,
+            queue_index: None,
+            coming: None,
+            next: NextTrack::Nothing,
+            volume: None,
+            amp_max_volume: Some(100),
+            error: None,
+            adding: 0,
+        }
+    }
+
+    fn container(title: &str, artist: Option<&str>) -> Object {
+        Object::Container {
+            id: ObjectId::new(title),
+            title: Text::new(title),
+            artist: artist.map(Text::new),
+            child_count: Some(12),
+        }
+    }
+
+    fn track(title: &str, unplayable: Option<Unplayable>) -> Object {
+        let entry = entry(0, title);
+        Object::Track {
+            id: ObjectId::new(title),
+            title: entry.title,
+            artist: entry.artist,
+            album: entry.album,
+            duration: entry.duration.filter(|_| unplayable.is_none()),
+            unplayable,
+        }
     }
 
     fn read(line: &str) -> Result<Request, String> {
@@ -393,7 +458,7 @@ mod tests {
         for (line, command) in [
             ("play", Command::Play),
             ("pause", Command::Pause),
-            ("toggle", Command::TogglePause),
+            ("toggle", Command::Toggle),
             ("stop", Command::Stop),
             ("skip", Command::Next),
             ("previous", Command::Previous),
@@ -501,10 +566,10 @@ mod tests {
     fn a_list_has_one_line_for_each_object() {
         let mut list = Listing {
             objects: vec![
-                container("Albums $1"),
-                album("Blue", "Ann"),
-                Object::Item(item("One")),
-                Object::Item(unplayable_item("Two")),
+                container("Albums $1", None),
+                container("Blue", Some("Ann")),
+                track("One", None),
+                track("Two", Some(Unplayable::NoFile)),
             ],
             is_complete: true,
         };
@@ -545,52 +610,64 @@ unplayable\tTwo\tTwo\tThe Artist\tThe Album\t
         result.left_out = 1;
         result.is_full = true;
         assert_eq!(added(&result), "added\t12\nleft-out\t1\nqueue-full\tyes\n");
-        let error = AddError::Object(ObjectId::new("a$b"), LibraryError::Closed);
-        assert_eq!(add_error(&error), "a%24b: The player ended.");
+        let mut error = Failure {
+            text: Text::new("The player ended."),
+            object: Some(ObjectId::new("a$b")),
+        };
+        assert_eq!(failure(&error), "a%24b: The player ended.");
+        error.object = None;
+        assert_eq!(failure(&error), "The player ended.");
     }
 
     #[test]
-    fn a_number_names_an_entry_of_the_queue() {
-        let now = snapshot(3);
-        let id = now.queue[1].id;
+    fn a_number_names_an_entry_of_this_run() {
+        let entry = || EntryRef {
+            run: "run".to_string(),
+            entry: 1,
+        };
         for (action, expected) in [
-            (Action::Jump(1), Command::Jump(id)),
-            (Action::Remove(1), Command::Remove(id)),
-            (Action::Up(1), Command::MoveUp(id)),
-            (Action::Down(1), Command::MoveDown(id)),
+            (Action::Jump(1), Command::Jump(entry())),
+            (Action::Remove(1), Command::Remove(entry())),
+            (Action::Up(1), Command::MoveUp(entry())),
+            (Action::Down(1), Command::MoveDown(entry())),
+            (Action::Send(Command::Clear), Command::Clear),
         ] {
-            assert_eq!(command(action, &now), Ok(expected));
+            assert_eq!(ask(Request::Player(action), "run"), Ask::Command(expected));
         }
-        assert!(command(Action::Remove(3), &now).is_err());
-        assert!(command(Action::Send(Command::Clear), &now).is_ok());
     }
 
     #[test]
     fn the_status_says_what_plays_and_what_comes() {
-        let time = Instant::now();
-        let mut now = snapshot(3);
-        now.volume = None;
-        assert_eq!(status(&now, time), "state\tidle\n");
+        let entries = queue_of(3).entries;
+        let mut now = state();
+        assert_eq!(status(&now, Duration::ZERO), "state\tidle\n");
 
         now.playback = Playback::Playing;
         now.volume = Some(20);
-        now.current = Some(CurrentTrack {
-            entry: now.queue[0].clone(),
+        now.current = Some(Current {
+            entry: entries[0].clone(),
             position: Some(Position {
-                reported: seconds(60),
-                at: time,
+                time: seconds(60),
                 is_moving: true,
             }),
             duration: Some(seconds(200)),
+            source: SourceFormat {
+                file_type: Some(Text::new("FLAC")),
+                bits_per_second: Some(5_204_000),
+                sample_frequency_hz: Some(192_000),
+                bits_per_sample: Some(24),
+            },
+            cover: None,
         });
-        now.coming = Some(Place {
-            entry: now.queue[1].clone(),
+        now.coming = Some(Coming {
+            entry: entries[1].clone(),
             position: seconds(5),
+            seek_from: None,
         });
         now.next = NextTrack::NoGap;
         now.adding = 1;
         now.is_offline = true;
-        now.error = Some(PlayerError::QueueFull);
+        now.error = Some(Text::new("The queue is full. Some tracks were left out."));
         let expected = "\
 state\tplaying
 offline\tyes
@@ -609,39 +686,39 @@ volume\t20
 adding\t1
 error\tThe queue is full. Some tracks were left out.
 ";
-        assert_eq!(status(&now, time + seconds(15)), expected);
+        assert_eq!(status(&now, Duration::from_secs(15)), expected);
         // An estimate does not go past the end.
-        let late = status(&now, time + seconds(900));
+        let late = status(&now, Duration::from_secs(900));
         assert!(late.contains("position\t3:20\n"));
     }
 
     #[test]
     fn the_queue_has_one_line_for_each_entry() {
-        let mut now = snapshot(3);
+        let three = queue_of(3);
+        let mut now = state();
         now.queue_index = Some(1);
-        now.coming = Some(Place {
-            entry: now.queue[2].clone(),
-            position: Duration::ZERO,
+        now.coming = Some(Coming {
+            entry: three.entries[2].clone(),
+            position: Millis(0),
+            seek_from: None,
         });
         let expected = "\
 0\t\ttrack 1\tThe Artist\tThe Album\t3:20
 1\tnow\ttrack 2\tThe Artist\tThe Album\t3:20
 2\tsoon\ttrack 3\tThe Artist\tThe Album\t3:20
 ";
-        assert_eq!(queue(&now), expected);
-        assert_eq!(queue(&snapshot(0)), "");
+        assert_eq!(queue(&now, &three), expected);
+        assert_eq!(queue(&state(), &queue_of(0)), "");
     }
 
     #[test]
     fn a_title_cannot_add_a_field_or_a_line() {
-        let mut item = item("x");
-        item.title = DisplayText::new("a\tb\nvolume\t99\r\u{2028}c");
-        item.artist = None;
-        let mut queue_of_one = Queue::default();
-        queue_of_one.add(vec![Track::new(item).unwrap()]);
-        let mut now = snapshot(0);
-        now.queue = Arc::clone(queue_of_one.entries());
-        let text = queue(&now);
+        let mut one = queue_of(1);
+        one.entries[0] = Entry {
+            artist: None,
+            ..entry(0, "a\tb\nvolume\t99\r\u{2028}c")
+        };
+        let text = queue(&state(), &one);
         assert_eq!(text.lines().count(), 1);
         assert_eq!(text.matches('\t').count(), 5);
         assert!(text.contains("\t\tThe Album\t"), "{text:?}");

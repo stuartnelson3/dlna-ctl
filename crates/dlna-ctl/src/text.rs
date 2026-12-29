@@ -2,10 +2,10 @@
 
 use std::time::Duration;
 
-use dlna_ctl_core::protocol::{SourceFormat, Unplayable};
+use dlna_ctl_core::protocol::{FileType, SourceFormat, Unplayable};
 use dlna_ctl_core::snapshot::{GapReason, NextTrack};
 use dlna_ctl_core::stream::Place;
-pub use dlna_ctl_server::text::{library_error, player_error, search_error};
+pub use dlna_ctl_server::text::{library_error, player_error};
 
 /// `4:05`, or `1:04:05` from an hour on.
 pub fn time(time: Duration) -> String {
@@ -23,24 +23,31 @@ pub fn time(time: Duration) -> String {
 /// This is the file on the server. The amp can convert it, so never call it
 /// the output.
 pub fn source(format: &SourceFormat) -> Option<String> {
-    source_format(format).map(|format| format!("source: {format}"))
+    self::format(
+        format.file_type.map(FileType::name),
+        format.bits_per_sample,
+        format.sample_frequency_hz,
+        format.bits_per_second,
+    )
+    .map(|format| format!("source: {format}"))
 }
 
 /// The same, without the first word.
-pub fn source_format(format: &SourceFormat) -> Option<String> {
-    let bits = format.bits_per_sample.map(|bits| format!("{bits}-bit"));
-    let rate = format
-        .sample_frequency_hz
-        .map(|hertz| format!("{} kHz", f64::from(hertz) / 1000.0));
+pub fn format(
+    file_type: Option<&str>,
+    bits_per_sample: Option<u32>,
+    sample_frequency_hz: Option<u32>,
+    bits_per_second: Option<u64>,
+) -> Option<String> {
+    let bits = bits_per_sample.map(|bits| format!("{bits}-bit"));
+    let rate = sample_frequency_hz.map(|hertz| format!("{} kHz", f64::from(hertz) / 1000.0));
     let quality: Vec<String> = bits.into_iter().chain(rate).collect();
-    let file_type = format.file_type.map(|file| file.name().to_string());
     let words: Vec<String> = file_type
+        .map(ToString::to_string)
         .into_iter()
         .chain((!quality.is_empty()).then(|| quality.join(" / ")))
         .collect();
-    let bitrate = format
-        .bits_per_second
-        .map(|bits| format!("{} kbps", (bits + 500) / 1000));
+    let bitrate = bits_per_second.map(|bits| format!("{} kbps", (bits + 500) / 1000));
     let parts: Vec<String> = (!words.is_empty())
         .then(|| words.join(" "))
         .into_iter()
@@ -91,7 +98,6 @@ pub fn unplayable(reason: Unplayable) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dlna_ctl_core::protocol::FileType;
 
     #[test]
     fn times_are_short() {

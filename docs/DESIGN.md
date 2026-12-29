@@ -443,13 +443,13 @@ It describes the file on the server. The amp may resample, so no name and no tex
 | Driver | `dlna-ctl-core` | It runs the effects of `step` on its own thread, and sends the results back. It decides nothing |
 | `Controller` and `Handle` | `dlna-ctl-core` | The controller starts and ends the player. A handle sends commands and reads snapshots |
 
-A `Handle` is cheap to clone. Several frontends can use one player at the same time. The program has four: the terminal, the media controls of the desktop (`mpris.rs`), a socket for scripts (`socket.rs`), and the file with the queue (`memory.rs`).
+A `Handle` is cheap to clone. Several frontends can use one player at the same time. The program has four: the terminal, the media controls of the desktop (`mpris.rs`), the clients of the socket (`service.rs`), and the file with the queue (`memory.rs`).
 
 A reply on the socket must tell the truth. So it uses `Handle::settled()`, which gives the snapshot after the player handled all earlier commands of that handle. The amp can still refuse the command after that, and then `status` has the error. A change of the volume waits up to 1 s for the new value, because the amp is the one who knows it.
 
 ## The protocol
 
-`dlna-ctl-protocol` has the messages between a player and its clients. Nothing uses them yet. See S1 in `docs/PLAN.md`.
+`dlna-ctl-protocol` has the messages between a player and its clients. The commands for scripts are the first client. The terminal still uses a `Handle`. See S1 and S2 in `docs/PLAN.md`.
 
 - **One JSON object on each line**, on a connection that stays open. The first message of each side is a hello with the number of the protocol.
 - **The core types do not appear in a message.** So the core can change, and old clients still work.
