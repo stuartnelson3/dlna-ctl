@@ -290,7 +290,7 @@ Documents, the release of all three programs, and version 0.5.0.
 - [x] README for the three programs, `docs/DESIGN.md`, the skill, and new pictures
 - [x] The release workflow builds and packs the three programs and the units
 - [x] Each fuzz target for 120 seconds, on 2026-12-29. No failure
-- [ ] The release, when the user asks for it. `dlna-ctl-protocol`, `dlna-ctl-server` and `dlna-ctl-web` are new on crates.io
+- [x] The release of version 0.5.0, on 2026-12-30. `dlna-ctl-protocol`, `dlna-ctl-server` and `dlna-ctl-web` are new on crates.io
 
 ---
 
