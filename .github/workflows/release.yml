@@ -48,18 +48,21 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - run: cargo test --locked --workspace --target "$TARGET"
-      - run: cargo build --locked --release --bin dlna-ctl --target "$TARGET"
-      - name: the program starts, and is static
+      - run: cargo build --locked --release --bins --target "$TARGET"
+      - name: the programs start, and are static
         run: |
-          program=target/$TARGET/release/dlna-ctl
-          "$program" --version
-          file "$program"
-          if readelf --program-headers "$program" | grep INTERP; then exit 1; fi
+          for program in dlna-ctl dlna-ctld dlna-ctl-web; do
+            program=target/$TARGET/release/$program
+            "$program" --version
+            file "$program"
+            if readelf --program-headers "$program" | grep INTERP; then exit 1; fi
+          done
       - name: pack
         run: |
           name=dlna-ctl-$TARGET
           mkdir -p "$name" dist
-          cp "target/$TARGET/release/dlna-ctl" README.md LICENSE-MIT LICENSE-APACHE "$name"
+          cp "target/$TARGET/release/"{dlna-ctl,dlna-ctld,dlna-ctl-web} "$name"
+          cp -r systemd README.md LICENSE-MIT LICENSE-APACHE "$name"
           tar -czf "dist/$name.tar.gz" "$name"
       - uses: actions/upload-artifact@v6
         with:
