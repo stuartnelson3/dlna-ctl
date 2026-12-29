@@ -16,18 +16,22 @@
 // A message must never cause a panic. `clippy.toml` allows these in tests.
 #![warn(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
+mod client;
 mod line;
 mod message;
+mod reader;
 mod text;
 
 use std::time::Duration;
 
+pub use client::{AskError, Client, ConnectError, Lost, View};
 pub use line::{HelloError, decode, encode, read_hello};
 pub use message::{
     AddMode, Added, Answer, Ask, ClientHello, Coming, Command, Current, Entry, EntryRef, Failure,
     GapReason, Listing, Millis, NextTrack, Object, ObjectId, Page, Playback, PlayerHello, Position,
     Queue, Reply, Request, SourceFormat, State, ToClient, ToPlayer, Unplayable,
 };
+pub use reader::LineReader;
 pub use text::Text;
 
 /// Raise this for every change that an old program would misread. There is no
@@ -49,6 +53,8 @@ pub const MAX_TITLE: usize = 500;
 
 /// How long each side can take for its hello.
 pub const HELLO_LIMIT: Duration = Duration::from_secs(5);
+/// How long the other side can take to read a message.
+pub const WRITE_LIMIT: Duration = Duration::from_secs(10);
 /// A client that watches gets a state at least this often.
 pub const SIGN_OF_LIFE: Duration = Duration::from_secs(10);
 /// A client that watches and gets nothing for this time lost its player.

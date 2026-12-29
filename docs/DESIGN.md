@@ -459,6 +459,13 @@ A reply on the socket must tell the truth. So it uses `Handle::settled()`, which
 - **An error is a finished text.** Everything else is typed, and each client chooses its own words. The error of an object also has its ID, because a shell needs another spelling of the ID than a browser.
 - **`Text` removes control characters when it reads a message.** So a client is also safe with a broken player.
 
+`Client` is the side of a client. It works over any stream, such as a socket or a pipe in memory.
+
+- A request leaves in the moment of the call, so two calls keep their order. The replies can come in another order.
+- **A client that watches must hear something every 30 seconds**, because a dead SSH tunnel looks like a quiet player. The player sends a state every 10 seconds for this. Each piece of a long message counts, so a slow network is no silence.
+- A line that is too long ends the connection while it still arrives.
+- **`dlna-ctl` up to 0.4.0 never says hello.** It waits 5 seconds for the end of the request, and closes. So a client that gets no hello says that the player is too old.
+
 ## Assumptions
 
 Each of these is a choice. Correct it here if it is wrong.
