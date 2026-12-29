@@ -1,14 +1,14 @@
 //! Sends a command to a player that runs, and gives its reply as text.
 //! `control.rs` says what the words mean.
 
-use std::io;
 use std::path::Path;
 use std::time::Instant;
 
-use dlna_ctl_protocol::{Answer, AskError, Client, ConnectError, Lost, PROTOCOL};
+use dlna_ctl_protocol::{Answer, AskError, Client, Lost};
 use tokio::net::UnixStream;
 
 use crate::control::{self, Request};
+use crate::text;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -21,13 +21,14 @@ pub fn ask(socket: &Path, request: Request) -> Result<String, String> {
     runtime.block_on(async {
         let stream = UnixStream::connect(socket)
             .await
-            .map_err(|error| no_player(&error))?;
+            .map_err(|error| text::no_player(&error))?;
         let client = Client::connect(stream, VERSION)
             .await
-            .map_err(|error| connect_error(&error))?;
-        answer(&client, request)
-            .await
-            .map_err(|error| ask_error(&error))
+            .map_err(|error| text::connect_error(&error))?;
+        answer(&client, request).await.map_err(|error| match error {
+            AskError::Failed(failure) => control::failure(&failure),
+            error => text::ask_error(&error),
+        })
     })
 }
 
@@ -56,73 +57,25 @@ async fn answer(client: &Client, request: Request) -> Result<String, AskError> {
     }
 }
 
-fn no_player(error: &io::Error) -> String {
-    match error.kind() {
-        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => {
-            "no dlna-ctl runs. Start one in a terminal first".to_string()
-        }
-        _ => format!("socket: {error}"),
-    }
-}
-
-fn connect_error(error: &ConnectError) -> String {
-    match error {
-        ConnectError::NoHello => {
-            "the dlna-ctl that runs is too old for this one, or it does not answer. Quit it, and \
-             start it again"
-                .to_string()
-        }
-        ConnectError::OtherProtocol { protocol, version } if *protocol < PROTOCOL => format!(
-            "the dlna-ctl that runs has the older version {version}, and this one has {VERSION}. \
-             Quit it, and start it again"
-        ),
-        ConnectError::OtherProtocol { version, .. } => format!(
-            "this dlna-ctl has the older version {VERSION}, and the one that runs has {version}. \
-             Install the new version here too"
-        ),
-        ConnectError::Refused(reason) => reason.to_string(),
-        ConnectError::Io(error) => format!("socket: {error}"),
-    }
-}
-
-fn ask_error(error: &AskError) -> String {
-    match error {
-        AskError::Failed(failure) => control::failure(failure),
-        AskError::TooLong => "the command is too long".to_string(),
-        AskError::Lost(Lost::Refused(reason)) => reason.to_string(),
-        AskError::Lost(Lost::NotValid) => "the player sent a reply that is not valid".to_string(),
-        AskError::Lost(Lost::Closed | Lost::Silent | Lost::Io(_)) => {
-            "the player ended before it answered".to_string()
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dlna_ctl_core::config::Config;
-    use dlna_ctl_core::controller::Controller;
-    use dlna_ctl_core::protocol::{AddressPolicy, HttpUrl};
-    use dlna_ctl_protocol::{SOCKET_NAME, Text};
-    use dlna_ctl_server::service::Service;
+    use crate::test_support::TestPlayer;
+    use dlna_ctl_protocol::SOCKET_NAME;
     use dlna_ctl_server::socket::{self, Seat, Socket};
     use std::os::unix::fs::PermissionsExt;
 
     /// A player without devices, and its socket.
-    fn program() -> (tempfile::TempDir, Controller, Socket) {
-        let policy = AddressPolicy::PrivateLanAndLoopback;
-        let nobody = HttpUrl::parse("http://127.0.0.1:9/", policy).unwrap();
-        let settings = Config::default().check(policy).unwrap();
-        let host = nobody.host();
-        let controller = Controller::spawn(nobody.clone(), nobody, &settings).unwrap();
+    fn program() -> (tempfile::TempDir, TestPlayer, Socket) {
         let mode = std::fs::Permissions::from_mode(0o700);
         let directory = tempfile::Builder::new()
             .permissions(mode)
             .tempdir()
             .unwrap();
-        let service = Service::new(controller.handle(), host).unwrap();
-        let socket = socket::start(Seat::take(directory.path()).unwrap(), service).unwrap();
-        (directory, controller, socket)
+        let player = TestPlayer::new();
+        let seat = Seat::take(directory.path()).unwrap();
+        let socket = socket::start(seat, player.service.clone()).unwrap();
+        (directory, player, socket)
     }
 
     fn send(directory: &tempfile::TempDir, line: &str) -> Result<String, String> {
@@ -133,7 +86,7 @@ mod tests {
 
     #[test]
     fn a_command_gets_an_answer() {
-        let (directory, _controller, socket) = program();
+        let (directory, _player, socket) = program();
         let status = send(&directory, "status").unwrap();
         assert!(status.starts_with("state\tidle\n"), "{status}");
         assert_eq!(send(&directory, "queue"), Ok(String::new()));
@@ -153,22 +106,10 @@ mod tests {
 
     #[test]
     fn a_player_that_ended_gives_no_empty_answer() {
-        let (directory, controller, _socket) = program();
-        let _ = controller.shutdown();
+        let (directory, player, _socket) = program();
+        player.end();
         for line in ["clear", "pause", "list", "add x"] {
             assert!(send(&directory, line).is_err());
         }
-    }
-
-    #[test]
-    fn the_user_learns_which_program_is_old() {
-        let other = |protocol| {
-            let version = Text::new("9.9.9");
-            connect_error(&ConnectError::OtherProtocol { protocol, version })
-        };
-        assert!(
-            other(PROTOCOL - 1).starts_with("the dlna-ctl that runs has the older version 9.9.9")
-        );
-        assert!(other(PROTOCOL + 1).starts_with("this dlna-ctl has the older version"));
     }
 }

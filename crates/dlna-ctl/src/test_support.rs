@@ -1,87 +1,147 @@
-//! Values for the tests.
+//! Values for the tests, and a player without devices.
 
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
-use dlna_ctl_core::protocol::{
-    AddressPolicy, Container, DisplayText, FileType, HttpUrl, Item, Object, ObjectId, Resource,
-    SourceFormat, Unplayable,
+use dlna_ctl_core::config::Config;
+use dlna_ctl_core::controller::Controller;
+use dlna_ctl_core::protocol::{AddressPolicy, HttpUrl};
+use dlna_ctl_protocol::{
+    Entry, Millis, NextTrack, Object, ObjectId, Playback, Queue, SourceFormat, State, Text,
+    Unplayable, View,
 };
-use dlna_ctl_core::queue::{Queue, Track};
-use dlna_ctl_core::snapshot::{NextTrack, Playback, Snapshot};
+use dlna_ctl_server::service::Service;
+
+use crate::link::{Now, Player};
 
 pub fn container(title: &str) -> Object {
-    Object::Container(Container {
+    Object::Container {
         id: ObjectId::new(title),
-        title: DisplayText::new(title),
+        title: Text::new(title),
         child_count: Some(12),
         artist: None,
-    })
-}
-
-pub fn album(title: &str, artist: &str) -> Object {
-    let Object::Container(container) = container(title) else {
-        unreachable!()
-    };
-    Object::Container(Container {
-        artist: Some(DisplayText::new(artist)),
-        ..container
-    })
-}
-
-/// A track of 3:20.
-pub fn item(title: &str) -> Item {
-    let url = "http://10.0.0.1/file";
-    Item {
-        id: ObjectId::new(title),
-        title: DisplayText::new(title),
-        artist: Some(DisplayText::new("The Artist")),
-        album: Some(DisplayText::new("The Album")),
-        cover: Some(HttpUrl::parse("http://10.0.0.1/cover", AddressPolicy::PrivateLan).unwrap()),
-        resource: Ok(Resource {
-            url: HttpUrl::parse(url, AddressPolicy::PrivateLan).unwrap(),
-            protocol_info: "http-get:*:audio/flac:*".to_string(),
-            duration: Some(Duration::from_secs(200)),
-            source_format: SourceFormat {
-                file_type: Some(FileType::Flac),
-                bits_per_second: Some(5_204_000),
-                sample_frequency_hz: Some(192_000),
-                bits_per_sample: Some(24),
-            },
-        }),
     }
 }
 
-pub fn unplayable_item(title: &str) -> Item {
-    Item {
-        resource: Err(Unplayable::NoHttpResource),
-        ..item(title)
+pub fn album(title: &str, artist: &str) -> Object {
+    Object::Container {
+        id: ObjectId::new(title),
+        title: Text::new(title),
+        child_count: Some(12),
+        artist: Some(Text::new(artist)),
+    }
+}
+
+/// A track of 3:20.
+pub fn track(title: &str) -> Object {
+    let entry = entry(0, title);
+    Object::Track {
+        id: ObjectId::new(title),
+        title: entry.title,
+        artist: entry.artist,
+        album: entry.album,
+        duration: entry.duration,
+        unplayable: None,
+    }
+}
+
+pub fn unplayable_track(title: &str) -> Object {
+    Object::Track {
+        id: ObjectId::new(title),
+        title: Text::new(title),
+        artist: None,
+        album: None,
+        duration: None,
+        unplayable: Some(Unplayable::NoFile),
+    }
+}
+
+pub fn entry(number: u64, title: &str) -> Entry {
+    Entry {
+        number,
+        title: Text::new(title),
+        artist: Some(Text::new("The Artist")),
+        album: Some(Text::new("The Album")),
+        duration: Some(Millis(200_000)),
+    }
+}
+
+pub fn flac() -> SourceFormat {
+    SourceFormat {
+        file_type: Some(Text::new("FLAC")),
+        bits_per_second: Some(5_204_000),
+        sample_frequency_hz: Some(192_000),
+        bits_per_sample: Some(24),
     }
 }
 
 /// A player that does nothing yet, with tracks in its queue.
-pub fn snapshot(tracks: usize) -> Snapshot {
-    let mut queue = Queue::default();
-    let titles = (1..=tracks).map(|number| format!("track {number}"));
-    queue.add(
-        titles
-            .map(|title| Track::new(item(&title)).unwrap())
-            .collect(),
-    );
-    Snapshot {
+pub fn idle(tracks: u64) -> Now {
+    let entries = (0..tracks).map(|number| entry(number, &format!("track {}", number + 1)));
+    let state = State {
+        queue: 0,
         playback: Playback::Idle,
         is_offline: false,
         current: None,
-        queue: Arc::clone(queue.entries()),
         queue_index: None,
-        cursor: queue.cursor(),
         coming: None,
-        seek_from: None,
         next: NextTrack::Nothing,
         volume: Some(24),
         amp_max_volume: Some(100),
         error: None,
         adding: 0,
-        clears: 0,
+    };
+    Now {
+        view: View {
+            state,
+            queue: Arc::new(Queue {
+                revision: 0,
+                entries: entries.collect(),
+            }),
+            at: Instant::now(),
+        },
+        run: "run".into(),
+        problem: None,
+        lost: None,
+    }
+}
+
+/// A real player. Nobody answers at the addresses of its devices.
+pub struct TestPlayer {
+    pub service: Service,
+    controller: Mutex<Option<Controller>>,
+}
+
+impl TestPlayer {
+    pub fn new() -> Self {
+        let policy = AddressPolicy::PrivateLanAndLoopback;
+        let nobody = HttpUrl::parse("http://127.0.0.1:9/", policy).unwrap();
+        let mut config = Config::default();
+        // The player searches for a device that does not answer.
+        config.discovery.timeout = Some("1s".to_string());
+        let settings = config.check(policy).unwrap();
+        let host = nobody.host();
+        let controller = Controller::spawn(nobody.clone(), nobody, &settings).unwrap();
+        Self {
+            service: Service::new(controller.handle(), host).unwrap(),
+            controller: Mutex::new(Some(controller)),
+        }
+    }
+
+    /// The way to it for a link.
+    pub fn own(&self) -> Player {
+        let service = self.service.clone();
+        Player::Own(Box::new(move || {
+            let (ours, theirs) = tokio::io::duplex(1024);
+            let service = service.clone();
+            tokio::spawn(async move { service.talk(ours).await });
+            theirs
+        }))
+    }
+
+    pub fn end(&self) {
+        if let Some(controller) = self.controller.lock().unwrap().take() {
+            let _ = controller.shutdown();
+        }
     }
 }

@@ -8,8 +8,8 @@ use std::fmt::Display;
 use std::time::Duration;
 
 use dlna_ctl_protocol::{
-    AddMode, Added, Ask, Command, Entry, EntryRef, Failure, GapReason, Listing, MAX_IDS, MAX_WORDS,
-    MAX_WORDS_LEN, Millis, NextTrack, Object, ObjectId, Playback, Queue, SourceFormat, State, Text,
+    AddMode, Added, Ask, Command, Entry, EntryRef, Failure, Listing, MAX_IDS, MAX_WORDS,
+    MAX_WORDS_LEN, Millis, Object, ObjectId, Playback, Queue, State, Text,
 };
 
 use crate::text;
@@ -230,7 +230,7 @@ pub fn status(now: &State, elapsed: Duration) -> String {
         line("album", entry.album.as_ref().map(|text| text as _));
         line("position", position.as_ref().map(|text| text as _));
         line("duration", duration.as_ref().map(|text| text as _));
-        let source = source(&current.source);
+        let source = text::source(&current.source);
         line("source", source.as_ref().map(|text| text as _));
     }
     if let Some(place) = &now.coming {
@@ -238,39 +238,16 @@ pub fn status(now: &State, elapsed: Duration) -> String {
         line("soon-title", Some(&place.entry.title));
         line("soon-position", Some(&text::time(place.position.into())));
     }
-    line("next", follows(now.next).as_ref().map(|text| text as _));
+    line(
+        "next",
+        text::follows(now.next).as_ref().map(|text| text as _),
+    );
     line("volume", now.volume.as_ref().map(|volume| volume as _));
     if now.adding > 0 {
         line("adding", Some(&now.adding));
     }
     line("error", now.error.as_ref().map(|text| text as _));
     lines
-}
-
-fn source(source: &SourceFormat) -> Option<String> {
-    let file_type = source.file_type.as_ref().map(Text::as_str);
-    let SourceFormat {
-        bits_per_second,
-        sample_frequency_hz,
-        bits_per_sample,
-        ..
-    } = *source;
-    text::format(
-        file_type,
-        bits_per_sample,
-        sample_frequency_hz,
-        bits_per_second,
-    )
-}
-
-fn follows(next: NextTrack) -> Option<&'static str> {
-    match next {
-        NextTrack::Nothing => None,
-        NextTrack::NoGap => Some("no gap"),
-        NextTrack::Gap(GapReason::OtherFormat) => Some("gap, other format"),
-        NextTrack::Gap(GapReason::NotFlac) => Some("gap, not FLAC"),
-        NextTrack::Gap(GapReason::ChangedTooLate) => Some("gap, changed too late"),
-    }
 }
 
 fn playback(playback: Playback) -> &'static str {
@@ -383,7 +360,7 @@ fn entry_line(entry: &Entry, mark: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dlna_ctl_protocol::{Coming, Current, Position, Unplayable};
+    use dlna_ctl_protocol::{Coming, Current, NextTrack, Position, SourceFormat, Unplayable};
     use proptest::prelude::*;
 
     const fn seconds(seconds: u64) -> Millis {

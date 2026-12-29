@@ -1,22 +1,20 @@
 //! The loop of the terminal: keys, pages of the library, and the screen.
 //!
-//! It uses the player only through a [`Handle`]. Another frontend, such as the
-//! media controls of a desktop, can use its own clone of it at the same time.
+//! It uses the player only through a [`Link`].
 
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use dlna_ctl_core::controller::Handle;
-use dlna_ctl_core::library::LibraryError;
-use dlna_ctl_core::protocol::Page;
+use dlna_ctl_protocol::Page;
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event};
 use tokio::sync::oneshot::Receiver;
 use tokio::sync::oneshot::error::TryRecvError;
 
 use crate::app::{Action, App};
-use crate::view;
+use crate::link::Link;
+use crate::{text, view};
 
 /// How often to look for news of the player. A key press does not wait.
 const LOOK_AGAIN: Duration = Duration::from_millis(100);
@@ -24,22 +22,21 @@ const LOOK_AGAIN: Duration = Duration::from_millis(100);
 const LOOK_AGAIN_SOON: Duration = Duration::from_millis(15);
 
 /// A page that the program asked for, and the number of its level.
-type Request = (u64, Receiver<Result<Page, LibraryError>>);
+type Request = (u64, Receiver<Result<Page, String>>);
 
 /// Runs until the user quits, or until `must_quit` is set.
-pub fn run(
-    terminal: &mut DefaultTerminal,
-    handle: &Handle,
-    must_quit: &AtomicBool,
-) -> io::Result<()> {
+pub fn run(terminal: &mut DefaultTerminal, link: &Link, must_quit: &AtomicBool) -> io::Result<()> {
     let mut app = App::new();
     let mut requests: Vec<Request> = Vec::new();
     while !must_quit.load(Ordering::Relaxed) {
         receive(&mut requests, &mut app);
-        if let Some(action) = app.wanted_page() {
-            act(action, handle, &mut requests);
+        let now = link.now();
+        // After a break, the list goes on where it was.
+        if now.lost.is_none()
+            && let Some(action) = app.wanted_page()
+        {
+            act(action, link, &mut requests);
         }
-        let now = handle.snapshot();
         terminal.draw(|frame| view::draw(frame, &app, &now, Instant::now()))?;
 
         let wait = if requests.is_empty() {
@@ -51,9 +48,9 @@ pub fn run(
             continue;
         }
         if let Event::Key(key) = event::read()? {
-            match app.key(key, &handle.snapshot()) {
+            match app.key(key, &link.now()) {
                 Some(Action::Quit) => return Ok(()),
-                Some(action) => act(action, handle, &mut requests),
+                Some(action) => act(action, link, &mut requests),
                 None => {}
             }
         }
@@ -61,15 +58,15 @@ pub fn run(
     Ok(())
 }
 
-fn act(action: Action, handle: &Handle, requests: &mut Vec<Request>) {
+fn act(action: Action, link: &Link, requests: &mut Vec<Request>) {
     match action {
-        Action::Send(command) => handle.send(command),
-        Action::AddContainer(container, mode) => handle.add_container(container, mode),
+        Action::Send(command) => link.send(command),
+        Action::Add(object, mode) => link.add(object, mode),
         Action::Browse {
             level,
             container,
             start,
-        } => requests.push((level, handle.browse(container, start))),
+        } => requests.push((level, link.browse(container, start))),
         // The loop does this.
         Action::Quit => {}
     }
@@ -81,7 +78,7 @@ fn receive(requests: &mut Vec<Request>, app: &mut App) {
         let page = match page.try_recv() {
             Ok(page) => page,
             Err(TryRecvError::Empty) => return true,
-            Err(TryRecvError::Closed) => Err(LibraryError::Closed),
+            Err(TryRecvError::Closed) => Err(text::NOT_CONNECTED.to_string()),
         };
         app.page(*level, page);
         false

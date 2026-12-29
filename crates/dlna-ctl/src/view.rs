@@ -5,9 +5,7 @@
 
 use std::time::{Duration, Instant};
 
-use dlna_ctl_core::protocol::{DisplayText, Object};
-use dlna_ctl_core::queue::Track;
-use dlna_ctl_core::snapshot::{CurrentTrack, Playback, Snapshot};
+use dlna_ctl_protocol::{Current, Millis, Object, Playback, State, Text};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
@@ -15,6 +13,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Cell, Clear, Paragraph, Row, Table};
 
 use crate::app::{App, Level, Load, Pane};
+use crate::link::Now;
 use crate::text;
 
 /// The width of `1:02:05`.
@@ -51,7 +50,7 @@ const HELP: [(&str, &str); 22] = [
     ("q", "Stop the music and quit"),
 ];
 
-pub fn draw(frame: &mut Frame, app: &App, now: &Snapshot, time: Instant) {
+pub fn draw(frame: &mut Frame, app: &App, now: &Now, time: Instant) {
     let [panes, status] =
         Layout::vertical([Constraint::Min(0), Constraint::Length(4)]).areas(frame.area());
     let [library, queue] = Layout::horizontal([Constraint::Fill(1); 2]).areas(panes);
@@ -165,10 +164,7 @@ fn library_message(level: &Level) -> Option<String> {
         Load::Loading if level.rows.is_empty() => Some("Loading...".to_string()),
         Load::Complete if level.objects.is_empty() => Some("Nothing is here.".to_string()),
         Load::Complete if level.rows.is_empty() => Some("Nothing matches.".to_string()),
-        Load::Failed(error) => Some(format!(
-            "{} Press [r] to try again.",
-            text::library_error(error)
-        )),
+        Load::Failed(error) => Some(format!("{error} Press [r] to try again.")),
         Load::Partial | Load::Loading | Load::Complete => None,
     }
 }
@@ -176,31 +172,36 @@ fn library_message(level: &Level) -> Option<String> {
 /// The text on the left and on the right of a row.
 fn library_cells<'a>(object: &'a Object, list_title: &str) -> (Line<'a>, String) {
     match object {
-        Object::Container(container) => {
-            let mut title = Line::from(container.title.as_str());
+        Object::Container {
+            title,
+            artist,
+            child_count,
+            ..
+        } => {
+            let mut title = Line::from(title.as_str());
             // In the list of an artist, each row would say the same.
-            let artist = container.artist.as_ref().map(DisplayText::as_str);
+            let artist = artist.as_ref().map(Text::as_str);
             if let Some(artist) = artist.filter(|artist| *artist != list_title) {
                 title.push_span(" · ".dim());
                 title.push_span(artist.dim());
             }
-            let count = container.child_count;
-            let count = count.map_or(String::new(), |count| count.to_string());
+            let count = child_count.map_or(String::new(), |count| count.to_string());
             (title, format!("{count} >"))
         }
-        Object::Item(item) => match &item.resource {
-            Ok(resource) => {
-                let duration = resource.duration.map(text::time).unwrap_or_default();
-                (Line::from(item.title.as_str()), duration)
-            }
-            Err(_) => (Line::from(item.title.as_str()).dim(), "no file".to_string()),
-        },
+        Object::Track {
+            title,
+            duration,
+            unplayable: None,
+            ..
+        } => (Line::from(title.as_str()), time(*duration)),
+        Object::Track { title, .. } => (Line::from(title.as_str()).dim(), "no file".to_string()),
     }
 }
 
-fn draw_queue(frame: &mut Frame, area: Rect, app: &App, now: &Snapshot) {
+fn draw_queue(frame: &mut Frame, area: Rect, app: &App, now: &Now) {
     let has_focus = app.focus == Pane::Queue;
-    let count = now.queue.len();
+    let (queue, now) = (&now.view.queue.entries, &now.view.state);
+    let count = queue.len();
     let title = match now.queue_index {
         Some(index) => format!(" Queue, {} of {count} ", index + 1),
         None => format!(" Queue, {count} "),
@@ -214,7 +215,7 @@ fn draw_queue(frame: &mut Frame, area: Rect, app: &App, now: &Snapshot) {
         return;
     }
 
-    let row = app.queue_row(&now.queue);
+    let row = app.queue_row(queue);
     // Without the focus, follow the music.
     let shown = if has_focus {
         row
@@ -222,23 +223,21 @@ fn draw_queue(frame: &mut Frame, area: Rect, app: &App, now: &Snapshot) {
         now.queue_index.unwrap_or(row)
     };
     let first = first_row(shown, inner.height.into(), count);
-    let coming = now.coming.as_ref().map(|place| place.entry.id);
+    let coming = now.coming.as_ref().map(|place| place.entry.number);
     let rows = (first..)
-        .zip(now.queue.iter().skip(first))
+        .zip(queue.iter().skip(first))
         .take(inner.height.into())
         .map(|(index, entry)| {
             let is_current = now.queue_index == Some(index);
-            let is_coming = !is_current && coming == Some(entry.id);
-            let Track { item, resource } = &*entry.track;
-            let duration = resource.duration.map(text::time).unwrap_or_default();
+            let is_coming = !is_current && coming == Some(entry.number);
             let table_row = Row::new([
                 Cell::from(match () {
                     () if is_current => ">",
                     () if is_coming => "»",
                     () => "",
                 }),
-                Cell::from(item.title.as_str()),
-                Cell::from(Line::from(duration).right_aligned().dim()),
+                Cell::from(entry.title.as_str()),
+                Cell::from(Line::from(time(entry.duration)).right_aligned().dim()),
             ]);
             let style = if has_focus && index == row {
                 selected(has_focus)
@@ -255,10 +254,11 @@ fn draw_queue(frame: &mut Frame, area: Rect, app: &App, now: &Snapshot) {
     frame.render_widget(Table::new(rows, widths), inner);
 }
 
-fn draw_status(frame: &mut Frame, area: Rect, app: &App, now: &Snapshot, time: Instant) {
+fn draw_status(frame: &mut Frame, area: Rect, app: &App, now: &Now, time: Instant) {
     let [track, progress, format, message] =
         Layout::vertical([Constraint::Length(1); 4]).areas(area);
-    let volume = match now.volume {
+    let state = &now.view.state;
+    let volume = match state.volume {
         Some(volume) => format!("  volume {volume}"),
         None => "  volume ?".to_string(),
     };
@@ -267,16 +267,20 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App, now: &Snapshot, time: I
         Layout::horizontal([Constraint::Fill(1), Constraint::Length(width)]).areas(progress);
     frame.render_widget(Line::from(volume), right);
 
-    frame.render_widget(track_line(now), track);
-    if let Some(current) = &now.current {
-        let position = shown_position(now, current, time);
-        let line = progress_line(position, current.duration, progress.width);
+    frame.render_widget(track_line(state), track);
+    if let Some(current) = &state.current {
+        let elapsed = time.saturating_duration_since(now.view.at);
+        let position = shown_position(state, current, elapsed);
+        let duration = current.duration.map(Duration::from);
+        let line = progress_line(position, duration, progress.width);
         frame.render_widget(line, progress);
-        if let Some(source) = text::source(&current.entry.track.resource.source_format) {
+        if let Some(source) = text::source(&current.source) {
+            let source = format!("source: {source}");
             frame.render_widget(Line::from(source).dim(), format);
         }
     }
-    if let Some(next) = text::next(now.next) {
+    if let Some(follows) = text::follows(state.next) {
+        let next = format!("next: {follows}");
         // It lies over the format if there is not enough room for both.
         let width = u16::try_from(next.len() + 2).unwrap_or(0);
         let [_, right] =
@@ -287,7 +291,7 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App, now: &Snapshot, time: I
     frame.render_widget(message_line(app, now, message.width), message);
 }
 
-fn track_line(now: &Snapshot) -> Line<'_> {
+fn track_line(now: &State) -> Line<'_> {
     let state = match now.playback {
         Playback::Idle => return "Nothing plays".dim().into(),
         Playback::OtherApp => return "Another app uses the amplifier".yellow().into(),
@@ -299,7 +303,7 @@ fn track_line(now: &Snapshot) -> Line<'_> {
     };
     let mut line = Line::from(state.bold());
     if let Some(current) = &now.current {
-        let item = &current.entry.track.item;
+        let item = &current.entry;
         line.push_span(Span::from(item.title.as_str()).bold());
         for part in [&item.artist, &item.album].into_iter().flatten() {
             line.push_span(" - ".dim());
@@ -309,12 +313,17 @@ fn track_line(now: &Snapshot) -> Line<'_> {
     line
 }
 
+/// Nothing if nobody knows it.
+fn time(time: Option<Millis>) -> String {
+    time.map_or(String::new(), |time| text::time(time.into()))
+}
+
 /// During a seek this is the target, although the old sound plays on. So a key
 /// press has an effect at once.
-fn shown_position(now: &Snapshot, current: &CurrentTrack, time: Instant) -> Option<Duration> {
-    match (&now.coming, now.seek_from) {
-        (Some(place), Some(_)) => Some(place.position),
-        _ => current.position.map(|position| position.estimate(time)),
+fn shown_position(now: &State, current: &Current, elapsed: Duration) -> Option<Duration> {
+    match &now.coming {
+        Some(place) if place.seek_from.is_some() => Some(place.position.into()),
+        _ => current.position_after(elapsed),
     }
 }
 
@@ -343,12 +352,19 @@ fn progress_line(
 }
 
 /// The most important thing to say now, or a reminder of some keys.
-fn message_line(app: &App, now: &Snapshot, width: u16) -> Line<'static> {
+fn message_line(app: &App, now: &Now, width: u16) -> Line<'static> {
     if let Some(note) = app.note {
         return note.yellow().into();
     }
-    if let Some(error) = &now.error {
-        return text::player_error(error).red().into();
+    if let Some(reason) = &now.lost {
+        return reason.clone().red().into();
+    }
+    let queue = &now.view.queue.entries;
+    let problem = now.problem.as_ref();
+    let now = &now.view.state;
+    let error = now.error.as_ref().map(ToString::to_string);
+    if let Some(error) = error.or(problem.cloned()) {
+        return error.red().into();
     }
     if now.is_offline {
         return "The amplifier does not answer.".red().into();
@@ -362,14 +378,14 @@ fn message_line(app: &App, now: &Snapshot, width: u16) -> Line<'static> {
             .into();
     }
     if let Some(place) = &now.coming {
-        return text::coming(place, now.seek_from).yellow().into();
+        return text::coming(place).yellow().into();
     }
-    key_line(app, now, width)
+    key_line(app, now, queue.is_empty(), width)
 }
 
 /// The keys that are useful on this side. The help has all of them, so it
 /// stays when there is not enough room.
-fn key_line(app: &App, now: &Snapshot, width: u16) -> Line<'static> {
+fn key_line(app: &App, now: &State, is_empty: bool, width: u16) -> Line<'static> {
     let space = match now.playback {
         Playback::Starting | Playback::Waiting | Playback::Playing => "pause",
         _ => "play",
@@ -389,7 +405,7 @@ fn key_line(app: &App, now: &Snapshot, width: u16) -> Line<'static> {
             &[("a", "add"), ("i", "play next"), ("A", "play now")],
             "queue",
         ),
-        Pane::Queue if now.queue.is_empty() => (&[], "library"),
+        Pane::Queue if is_empty => (&[], "library"),
         Pane::Queue => (
             &[("d", "remove"), ("D", "clear"), ("J K", "move")],
             "library",
@@ -444,17 +460,13 @@ fn draw_help(frame: &mut Frame) {
 mod tests {
     use super::*;
     use crate::app::Action;
-    use crate::test_support::{album, container, item, snapshot, unplayable_item};
-    use dlna_ctl_core::library::LibraryError;
-    use dlna_ctl_core::player::PlayerError;
-    use dlna_ctl_core::protocol::Page;
-    use dlna_ctl_core::snapshot::{GapReason, NextTrack, Position};
-    use dlna_ctl_core::stream::Place;
+    use crate::test_support::{album, container, flac, idle, track, unplayable_track};
+    use dlna_ctl_protocol::{Coming, GapReason, NextTrack, Page, Position};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
-    fn screen(app: &App, now: &Snapshot, time: Instant, size: (u16, u16)) -> Vec<String> {
+    fn screen(app: &App, now: &Now, time: Instant, size: (u16, u16)) -> Vec<String> {
         let mut terminal = Terminal::new(TestBackend::new(size.0, size.1)).unwrap();
         terminal.draw(|frame| draw(frame, app, now, time)).unwrap();
         let buffer = terminal.backend().buffer();
@@ -463,7 +475,7 @@ mod tests {
             .collect()
     }
 
-    fn text_of(app: &App, now: &Snapshot) -> String {
+    fn text_of(app: &App, now: &Now) -> String {
         screen(app, now, Instant::now(), (80, 24)).join("\n")
     }
 
@@ -481,20 +493,22 @@ mod tests {
     }
 
     /// Track 2 of 3 plays, one minute from its start.
-    fn playing(time: Instant) -> Snapshot {
-        let mut now = snapshot(3);
-        now.playback = Playback::Playing;
-        now.queue_index = Some(1);
-        now.next = NextTrack::NoGap;
-        now.current = Some(CurrentTrack {
-            entry: now.queue[1].clone(),
+    fn playing(time: Instant) -> Now {
+        let mut now = idle(3);
+        now.view.state.playback = Playback::Playing;
+        now.view.state.queue_index = Some(1);
+        now.view.state.next = NextTrack::NoGap;
+        now.view.state.current = Some(Current {
+            entry: now.view.queue.entries[1].clone(),
             position: Some(Position {
-                reported: Duration::from_secs(60),
-                at: time,
+                time: Millis(60_000),
                 is_moving: true,
             }),
-            duration: Some(Duration::from_secs(200)),
+            duration: Some(Millis(200_000)),
+            source: flac(),
+            cover: None,
         });
+        now.view.at = time;
         now
     }
 
@@ -503,8 +517,8 @@ mod tests {
         let time = Instant::now();
         let app = app(vec![
             container("Albums"),
-            Object::Item(item("A Track")),
-            Object::Item(unplayable_item("Broken")),
+            track("A Track"),
+            unplayable_track("Broken"),
         ]);
         let now = playing(time);
         let rows = screen(&app, &now, time + Duration::from_secs(2), (80, 24));
@@ -536,7 +550,7 @@ mod tests {
             container("No Artist"),
         ]);
         let list = |app: &App| {
-            let rows = screen(app, &snapshot(0), Instant::now(), (80, 24));
+            let rows = screen(app, &idle(0), Instant::now(), (80, 24));
             let left = |row: &String| row.chars().take(40).collect::<String>();
             rows[1..5].iter().map(left).collect::<Vec<_>>()
         };
@@ -561,18 +575,18 @@ mod tests {
     fn each_side_shows_its_own_keys() {
         let mut app = app(vec![]);
         app.focus = Pane::Queue;
-        let last_row = |now: &Snapshot| {
+        let last_row = |now: &Now| {
             let rows = screen(&app, now, Instant::now(), (90, 24));
             rows[23].trim_end().to_string()
         };
         assert_eq!(
-            last_row(&snapshot(1)),
+            last_row(&idle(1)),
             "[d] remove  [D] clear  [J K] move  [tab] library  [space] play  [?] help  [q] quit"
         );
         assert!(last_row(&playing(Instant::now())).contains("[space] pause"));
         // There is nothing to remove.
         assert_eq!(
-            last_row(&snapshot(0)),
+            last_row(&idle(0)),
             "[tab] library  [space] play  [?] help  [q] quit"
         );
     }
@@ -607,11 +621,11 @@ mod tests {
         app.level.load = Load::Complete;
         let type_in = |app: &mut App, text: &str| {
             for key in text.chars() {
-                app.key(KeyEvent::from(KeyCode::Char(key)), &snapshot(0));
+                app.key(KeyEvent::from(KeyCode::Char(key)), &idle(0));
             }
         };
         let rows = |app: &App| {
-            let rows = screen(app, &snapshot(0), Instant::now(), (80, 24));
+            let rows = screen(app, &idle(0), Instant::now(), (80, 24));
             let left = |row: &String| row.chars().take(40).collect::<String>();
             let list: Vec<_> = rows[1..5].iter().map(left).collect();
             (list, left(&rows[19]), rows[23].trim_end().to_string())
@@ -638,29 +652,29 @@ mod tests {
         assert!(list[1].contains("Nothing matches."), "{list:?}");
         assert!(!bottom.contains("of"));
 
-        app.key(KeyEvent::from(KeyCode::Enter), &snapshot(0));
+        app.key(KeyEvent::from(KeyCode::Enter), &idle(0));
         assert!(rows(&app).2.starts_with("[esc] show all  [a] add"));
-        app.key(KeyEvent::from(KeyCode::Esc), &snapshot(0));
+        app.key(KeyEvent::from(KeyCode::Esc), &idle(0));
         assert!(rows(&app).0[1].contains("Night Bus"));
     }
 
     #[test]
     fn a_long_list_shows_where_you_are() {
         let mut app = app((0..100).map(|_| container("x")).collect());
-        app.key(KeyEvent::from(KeyCode::PageDown), &snapshot(0));
-        assert!(text_of(&app, &snapshot(0)).contains("─ 11 of 100 ╯"));
+        app.key(KeyEvent::from(KeyCode::PageDown), &idle(0));
+        assert!(text_of(&app, &idle(0)).contains("─ 11 of 100 ╯"));
         app.level.total = Some(1028);
-        assert!(text_of(&app, &snapshot(0)).contains("─ 11 of 1028 ╯"));
+        assert!(text_of(&app, &idle(0)).contains("─ 11 of 1028 ╯"));
         let short = super::tests::app(vec![container("x")]);
-        assert!(!text_of(&short, &snapshot(0)).contains(" of "));
+        assert!(!text_of(&short, &idle(0)).contains(" of "));
     }
 
     #[test]
     fn the_longest_words_fit_too() {
         let time = Instant::now();
         let mut now = playing(time);
-        now.next = NextTrack::Gap(GapReason::ChangedTooLate);
-        now.volume = Some(100);
+        now.view.state.next = NextTrack::Gap(GapReason::ChangedTooLate);
+        now.view.state.volume = Some(100);
         let text = text_of(&app(vec![]), &now);
         assert!(text.contains("source: FLAC 24-bit / 192 kHz, 5204 kbps"));
         assert!(text.contains("next: gap, changed too late"));
@@ -676,11 +690,11 @@ mod tests {
     #[test]
     fn the_bar_shows_the_part_that_played() {
         let time = Instant::now();
-        let mut current = playing(time).current.unwrap();
-        let line = |current: &CurrentTrack, later: u64| {
-            let time = time + Duration::from_secs(later);
-            let position = shown_position(&snapshot(0), current, time);
-            progress_line(position, current.duration, 30).to_string()
+        let mut current = playing(time).view.state.current.unwrap();
+        let line = |current: &Current, later: u64| {
+            let later = Duration::from_secs(later);
+            let position = shown_position(&idle(0).view.state, current, later);
+            progress_line(position, current.duration.map(Into::into), 30).to_string()
         };
         // 20 columns for 200 seconds.
         assert_eq!(line(&current, 0), "1:00 ━━━━━━────────────── 3:20");
@@ -689,9 +703,9 @@ mod tests {
         assert_eq!(line(&current, 900), "3:20 ━━━━━━━━━━━━━━━━━━━━ 3:20");
         current.duration = None;
         assert_eq!(line(&current, 0), "1:00");
-        current.duration = Some(Duration::ZERO);
+        current.duration = Some(Millis(0));
         assert_eq!(line(&current, 0), "1:00");
-        current.duration = Some(Duration::from_secs(200));
+        current.duration = Some(Millis(200_000));
         current.position = None;
         assert_eq!(line(&current, 0), "-:-- ──────────────────── 3:20");
     }
@@ -720,68 +734,68 @@ mod tests {
 
         let mut app = app((0..100).map(|n| container(&format!("album {n}"))).collect());
         for _ in 0..50 {
-            app.key(KeyEvent::from(KeyCode::Down), &snapshot(0));
+            app.key(KeyEvent::from(KeyCode::Down), &idle(0));
             let selected = format!("album {} ", app.level.selected);
-            assert!(text_of(&app, &snapshot(0)).contains(&selected));
+            assert!(text_of(&app, &idle(0)).contains(&selected));
         }
     }
 
     #[test]
     fn a_long_queue_follows_the_music() {
-        let mut now = snapshot(100);
-        now.queue_index = Some(70);
+        let mut now = idle(100);
+        now.view.state.queue_index = Some(70);
         assert!(text_of(&app(vec![]), &now).contains("> track 71 "));
     }
 
     #[test]
     fn a_skip_shows_what_comes() {
-        let mut now = playing(Instant::now());
-        let place = |index: usize, position| Place {
-            entry: now.queue[index].clone(),
-            position: Duration::from_secs(position),
+        let now = playing(Instant::now());
+        let place = |index: usize, seconds: u64, seek_from| Coming {
+            entry: now.view.queue.entries[index].clone(),
+            position: Millis(seconds * 1000),
+            seek_from,
         };
-        let (skip, seek, again) = (place(0, 0), place(1, 135), place(1, 0));
-        let skip_and_seek = place(0, 30);
-        let from = Some(Duration::from_secs(60));
-        let title = |place: &Place| place.entry.track.item.title.to_string();
-        for (coming, seek_from, expected, mark) in [
-            (skip.clone(), None, format!("Soon: {} ", title(&skip)), "»"),
-            (
-                skip_and_seek,
-                None,
-                format!("Soon: {}, 0:30 ", title(&skip)),
-                "»",
-            ),
-            (seek, from, "Soon: 2:15 (+1:15) ".to_string(), ">"),
-            (place(1, 50), from, "Soon: 0:50 (-0:10) ".to_string(), ">"),
-            (
-                again.clone(),
-                from,
-                format!("Soon: {} ", title(&again)),
-                ">",
-            ),
+        let from = Some(Millis(60_000));
+        for (coming, expected, mark) in [
+            (place(0, 0, None), "Soon: track 1 ", "»"),
+            (place(0, 30, None), "Soon: track 1, 0:30 ", "»"),
+            (place(1, 135, from), "Soon: 2:15 (+1:15) ", ">"),
+            (place(1, 50, from), "Soon: 0:50 (-0:10) ", ">"),
+            (place(1, 0, from), "Soon: track 2 ", ">"),
         ] {
-            let marked = format!("{mark} {}", title(&coming));
-            let target = text::time(coming.position);
-            now.coming = Some(coming);
-            now.seek_from = seek_from;
+            let marked = format!("{mark} {}", coming.entry.title);
+            let target = text::time(coming.position.into());
+            let is_seek = coming.seek_from.is_some();
+            let mut now = now.clone();
+            now.view.state.coming = Some(coming);
             let text = text_of(&app(vec![]), &now);
             // The bar goes to the target of a seek at once.
-            if seek_from.is_some() {
+            if is_seek {
                 assert!(text.contains(&format!("\n{target} ")), "{text}");
             } else {
                 assert!(text.contains("1:00 ━"), "{text}");
             }
-            assert!(text.contains(&expected), "{text}");
+            assert!(text.contains(expected), "{text}");
             assert!(text.contains(&marked), "{text}");
         }
     }
 
     #[test]
+    fn a_lost_connection_is_the_first_thing_to_know() {
+        let mut now = idle(0);
+        now.problem = Some("The ID is wrong.".to_string());
+        assert!(text_of(&app(vec![]), &now).contains("The ID is wrong."));
+        now.view.state.is_offline = true;
+        now.lost = Some(text::NOT_CONNECTED.to_string());
+        let text = text_of(&app(vec![]), &now);
+        assert!(text.contains(text::NOT_CONNECTED), "{text}");
+    }
+
+    #[test]
     fn a_wait_for_the_media_server_is_not_an_error() {
         let app = app(vec![]);
-        let mut now = snapshot(0);
-        now.playback = Playback::Waiting;
+        let mut now = idle(0);
+        now.view.state.playback = Playback::Waiting;
         let text = text_of(&app, &now);
         assert!(text.contains("Waiting"), "{text}");
         assert!(text.contains("The media server is away."), "{text}");
@@ -790,28 +804,30 @@ mod tests {
     #[test]
     fn problems_are_told_in_words() {
         let app = app(vec![]);
-        let mut now = snapshot(0);
-        now.is_offline = true;
+        let mut now = idle(0);
+        now.view.state.is_offline = true;
         assert!(text_of(&app, &now).contains("The amplifier does not answer."));
-        now.error = Some(PlayerError::NeverOpened);
+        now.view.state.error = Some(Text::new(
+            "The amplifier did not get the music. A firewall can be the cause.",
+        ));
         assert!(text_of(&app, &now).contains("A firewall can be the cause."));
-        now.playback = Playback::OtherApp;
+        now.view.state.playback = Playback::OtherApp;
         assert!(text_of(&app, &now).contains("Another app uses the amplifier"));
 
         let mut app = App::new();
         let Some(Action::Browse { level, .. }) = app.wanted_page() else {
             panic!("no first page");
         };
-        assert!(text_of(&app, &snapshot(0)).contains("Loading..."));
-        app.page(level, Err(LibraryError::Closed));
-        assert!(text_of(&app, &snapshot(0)).contains("Press [r]"));
+        assert!(text_of(&app, &idle(0)).contains("Loading..."));
+        app.page(level, Err("It broke.".to_string()));
+        assert!(text_of(&app, &idle(0)).contains("Press [r]"));
     }
 
     #[test]
     fn the_help_names_every_key() {
         let mut app = app(vec![]);
         app.shows_help = true;
-        let text = text_of(&app, &snapshot(0));
+        let text = text_of(&app, &idle(0));
         for (keys, meaning) in HELP {
             assert!(text.contains(keys) && text.contains(meaning), "{keys}");
         }
@@ -820,8 +836,8 @@ mod tests {
     #[test]
     fn a_title_cannot_leave_its_place() {
         let title = "wide 音楽 🎵 ".repeat(20);
-        let app = app(vec![Object::Item(item(&title))]);
-        let rows = screen(&app, &snapshot(0), Instant::now(), (80, 24));
+        let app = app(vec![track(&title)]);
+        let rows = screen(&app, &idle(0), Instant::now(), (80, 24));
         assert!(rows[1].contains("3:20│"));
     }
 }

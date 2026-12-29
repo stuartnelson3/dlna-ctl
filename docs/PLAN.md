@@ -251,7 +251,14 @@ The brief is `SPEC-SERVER.md`. It is local and not in git. It splits the program
 
 ### S2: The terminal as a client
 
-The terminal talks to a player only through the protocol. Without a service, it starts its own player. Stop here and report.
+The terminal talks to a player only through the protocol. Without a service, it starts its own player.
+
+- [x] The terminal and the media controls are clients of the player in the same program. Compared on 2026-12-29: 28 screens with the fake devices, the same as before
+- [ ] `dlna-ctl` connects to a player that runs already
+- [ ] `--socket` and the key `socket` in the config file
+- [ ] Both ways over SSH, with the media keys in the second one
+
+**Exit criterion:** the user notices no difference without a service, and both ways over SSH work from another computer. Stop here and report.
 
 ### S3: HTTP
 

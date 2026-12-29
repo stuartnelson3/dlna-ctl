@@ -1,19 +1,14 @@
 //! What the user sees and does, without any I/O. A key press changes this
 //! state, and gives the actions that must follow.
 
-use dlna_ctl_core::controller::AddMode;
-use dlna_ctl_core::library::LibraryError;
-use dlna_ctl_core::player::Command;
-use dlna_ctl_core::protocol::{DisplayText, Item, Object, ObjectId, Page};
-use dlna_ctl_core::queue::{Entry, EntryId, Track};
-use dlna_ctl_core::snapshot::Snapshot;
+use dlna_ctl_protocol::{AddMode, Command, Entry, EntryRef, Millis, Object, ObjectId, Page, Text};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use std::time::Duration;
 
+use crate::link::Now;
 use crate::text;
 
-const BACK_STEP: Duration = Duration::from_secs(10);
-const FORWARD_STEP: Duration = Duration::from_secs(30);
+const BACK_STEP: Millis = Millis(10_000);
+const FORWARD_STEP: Millis = Millis(30_000);
 /// How many rows Page Up, Page Down and the control keys move.
 const PAGE_STEP: usize = 10;
 /// Get the next page when the selection is this close to the end.
@@ -25,7 +20,8 @@ const MAX_OBJECTS: usize = 10_000;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     Send(Command),
-    AddContainer(ObjectId, AddMode),
+    /// Add a track, or all tracks of a container.
+    Add(ObjectId, AddMode),
     /// Get a page of a container, and give it to [`App::page`] with the number
     /// of the level.
     Browse {
@@ -58,7 +54,7 @@ pub struct App {
     queue_selected: usize,
     /// The entry in that row, when the user last pressed a key there. The
     /// selection stays on it, also if its row changes.
-    queue_entry: Option<EntryId>,
+    queue_entry: Option<u64>,
     next_level: u64,
 }
 
@@ -88,7 +84,8 @@ pub enum Load {
     Partial,
     Loading,
     Complete,
-    Failed(LibraryError),
+    /// The reason, for a person to read.
+    Failed(String),
 }
 
 impl Level {
@@ -164,13 +161,13 @@ impl App {
     pub fn queue_row(&self, queue: &[Entry]) -> usize {
         let row = queue
             .iter()
-            .position(|entry| Some(entry.id) == self.queue_entry);
+            .position(|entry| Some(entry.number) == self.queue_entry);
         row.unwrap_or(self.queue_selected.min(queue.len().saturating_sub(1)))
     }
 
     fn select_row(&mut self, row: usize, queue: &[Entry]) {
         self.queue_selected = row;
-        self.queue_entry = queue.get(row).map(|entry| entry.id);
+        self.queue_entry = queue.get(row).map(|entry| entry.number);
     }
 
     /// The page that the library needs now, if any. Call this after each
@@ -192,7 +189,7 @@ impl App {
     }
 
     /// A page arrived. The user can be somewhere else by now.
-    pub fn page(&mut self, number: u64, page: Result<Page, LibraryError>) {
+    pub fn page(&mut self, number: u64, page: Result<Page, String>) {
         let mut levels = self.parents.iter_mut().chain([&mut self.level]);
         let Some(level) = levels.find(|level| level.number == number) else {
             return;
@@ -217,7 +214,17 @@ impl App {
         };
     }
 
-    pub fn key(&mut self, key: KeyEvent, now: &Snapshot) -> Option<Action> {
+    /// Without a connection, only the keys that need no player have an effect.
+    pub fn key(&mut self, key: KeyEvent, now: &Now) -> Option<Action> {
+        let action = self.pressed(key, now)?;
+        if now.lost.is_some() && action != Action::Quit {
+            self.note = Some(text::NOT_CONNECTED);
+            return None;
+        }
+        Some(action)
+    }
+
+    fn pressed(&mut self, key: KeyEvent, now: &Now) -> Option<Action> {
         if key.kind == KeyEventKind::Release {
             return None;
         }
@@ -230,7 +237,7 @@ impl App {
                 KeyCode::Char('u') => KeyCode::PageUp,
                 _ => return None,
             };
-            return self.key(KeyEvent::from(code), now);
+            return self.pressed(KeyEvent::from(code), now);
         }
         if self.shows_help && key.code != KeyCode::Char('q') {
             self.shows_help = false;
@@ -250,7 +257,7 @@ impl App {
                 self.change_side();
                 return None;
             }
-            KeyCode::Char(' ') => Command::TogglePause,
+            KeyCode::Char(' ') => Command::Toggle,
             KeyCode::Char('n') => Command::Next,
             KeyCode::Char('p') => Command::Previous,
             KeyCode::Char('s') => Command::Stop,
@@ -319,16 +326,15 @@ impl App {
         }
         match code {
             KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') => match level.selected()? {
-                Object::Container(container) => {
-                    let title = container.title.to_string();
-                    let new = Level::new(self.next_level, container.id.clone(), title);
+                Object::Container { id, title, .. } => {
+                    let new = Level::new(self.next_level, id.clone(), title.to_string());
                     self.next_level += 1;
                     self.parents.push(std::mem::replace(&mut self.level, new));
                     None
                 }
                 // An arrow key moves. It must not add a track by accident.
-                Object::Item(_) if code != KeyCode::Enter => None,
-                Object::Item(_) => self.add(AddMode::Append),
+                Object::Track { .. } if code != KeyCode::Enter => None,
+                Object::Track { .. } => self.add(AddMode::Append),
             },
             KeyCode::Backspace | KeyCode::Left | KeyCode::Char('h') => {
                 if let Some(parent) = self.parents.pop() {
@@ -365,56 +371,51 @@ impl App {
 
     fn add(&mut self, mode: AddMode) -> Option<Action> {
         match self.level.selected()? {
-            Object::Container(container) => Some(Action::AddContainer(container.id.clone(), mode)),
-            Object::Item(item) => match track(item) {
-                Ok(track) => Some(Action::Send(match mode {
-                    AddMode::Append => Command::Add(vec![track]),
-                    AddMode::Next => Command::AddNext(vec![track]),
-                    AddMode::Replace => Command::Replace(vec![track]),
-                })),
-                Err(reason) => {
-                    self.note = Some(reason);
-                    None
-                }
-            },
+            Object::Track {
+                unplayable: Some(reason),
+                ..
+            } => {
+                self.note = Some(text::unplayable(*reason));
+                None
+            }
+            Object::Container { id, .. } | Object::Track { id, .. } => {
+                Some(Action::Add(id.clone(), mode))
+            }
         }
     }
 
-    fn queue_key(&mut self, code: KeyCode, now: &Snapshot) -> Option<Command> {
+    fn queue_key(&mut self, code: KeyCode, now: &Now) -> Option<Command> {
         if matches!(code, KeyCode::Char('/' | 'i')) {
             self.note = Some("Press [tab] first, to go to the library.");
             return None;
         }
-        let row = self.queue_row(&now.queue);
-        let new = moved(code, row, now.queue.len());
-        self.select_row(new.unwrap_or(row), &now.queue);
+        let queue = &now.view.queue.entries;
+        let row = self.queue_row(queue);
+        let new = moved(code, row, queue.len());
+        self.select_row(new.unwrap_or(row), queue);
         if new.is_some() {
             return None;
         }
-        let entry = now.queue.get(row)?;
+        let entry = EntryRef {
+            run: now.run.to_string(),
+            entry: queue.get(row)?.number,
+        };
         match code {
-            KeyCode::Enter => Some(Command::Jump(entry.id)),
-            KeyCode::Char('d') => Some(Command::Remove(entry.id)),
-            KeyCode::Char('J') => Some(Command::MoveDown(entry.id)),
-            KeyCode::Char('K') => Some(Command::MoveUp(entry.id)),
+            KeyCode::Enter => Some(Command::Jump(entry)),
+            KeyCode::Char('d') => Some(Command::Remove(entry)),
+            KeyCode::Char('J') => Some(Command::MoveDown(entry)),
+            KeyCode::Char('K') => Some(Command::MoveUp(entry)),
             KeyCode::Char('D') => Some(Command::Clear),
             _ => None,
         }
     }
 }
 
-fn track(item: &Item) -> Result<Track, &'static str> {
-    Track::new(item.clone()).map_err(text::unplayable)
-}
-
 /// Whether each word is somewhere in the title or the artist. Upper and lower
 /// case are the same.
 fn matches(object: &Object, filter: &str) -> bool {
-    let (title, artist) = match object {
-        Object::Container(container) => (&container.title, &container.artist),
-        Object::Item(item) => (&item.title, &item.artist),
-    };
-    let artist = artist.as_ref().map_or("", DisplayText::as_str);
+    let (Object::Container { title, artist, .. } | Object::Track { title, artist, .. }) = object;
+    let artist = artist.as_ref().map_or("", Text::as_str);
     // No word can contain the line break, so none goes over the end of a part.
     let text = format!("{title}\n{artist}").to_lowercase();
     let filter = filter.to_lowercase();
@@ -439,10 +440,11 @@ fn moved(code: KeyCode, row: usize, length: usize) -> Option<usize> {
 mod tests {
     use super::*;
 
-    use crate::test_support::{album, container, item, snapshot, unplayable_item};
+    use crate::test_support::{album, container, idle, track, unplayable_track};
+    use dlna_ctl_protocol::Queue;
     use std::sync::Arc;
 
-    fn page(objects: Vec<Object>, total: Option<u32>) -> Result<Page, LibraryError> {
+    fn page(objects: Vec<Object>, total: Option<u32>) -> Result<Page, String> {
         Ok(Page { objects, total })
     }
 
@@ -458,20 +460,27 @@ mod tests {
         let objects = vec![
             container("one"),
             container("two"),
-            Object::Item(item("track")),
-            Object::Item(unplayable_item("broken")),
+            track("track"),
+            unplayable_track("broken"),
         ];
         app.page(level, page(objects, Some(4)));
         assert_eq!(app.wanted_page(), None);
         app
     }
 
+    fn entry(now: &Now, row: usize) -> EntryRef {
+        EntryRef {
+            run: "run".to_string(),
+            entry: now.view.queue.entries[row].number,
+        }
+    }
+
     fn press(app: &mut App, keys: &str) -> Option<Action> {
-        press_with(app, keys, &snapshot(3))
+        press_with(app, keys, &idle(3))
     }
 
     /// Presses each key, and gives the action of the last one.
-    fn press_with(app: &mut App, keys: &str, now: &Snapshot) -> Option<Action> {
+    fn press_with(app: &mut App, keys: &str, now: &Now) -> Option<Action> {
         let mut action = None;
         for key in keys.chars() {
             let code = match key {
@@ -487,12 +496,12 @@ mod tests {
     #[test]
     fn every_command_has_its_key() {
         let cases = [
-            (' ', Command::TogglePause),
+            (' ', Command::Toggle),
             ('n', Command::Next),
             ('p', Command::Previous),
             ('s', Command::Stop),
-            ('[', Command::SeekBack(Duration::from_secs(10))),
-            (']', Command::SeekForward(Duration::from_secs(30))),
+            ('[', Command::SeekBack(Millis(10_000))),
+            (']', Command::SeekForward(Millis(30_000))),
             ('-', Command::VolumeDown),
             ('+', Command::VolumeUp),
             ('=', Command::VolumeUp),
@@ -507,19 +516,19 @@ mod tests {
         }
         assert_eq!(press(&mut app(), "q"), Some(Action::Quit));
         let control_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
-        assert_eq!(app().key(control_c, &snapshot(0)), Some(Action::Quit));
+        assert_eq!(app().key(control_c, &idle(0)), Some(Action::Quit));
     }
 
     #[test]
     fn control_keys_move_ten_rows() {
-        let now = snapshot(30);
+        let now = idle(30);
         let mut app = app();
         press(&mut app, "\t");
         for (key, row) in [('d', 10), ('d', 20), ('u', 10), ('a', 10), ('x', 10)] {
             let key = KeyEvent::new(KeyCode::Char(key), KeyModifiers::CONTROL);
             // Above all, it removes nothing.
             assert_eq!(app.key(key, &now), None);
-            assert_eq!(app.queue_row(&now.queue), row, "{key:?}");
+            assert_eq!(app.queue_row(&now.view.queue.entries), row, "{key:?}");
         }
     }
 
@@ -527,7 +536,7 @@ mod tests {
     fn a_released_key_does_nothing() {
         let mut key = KeyEvent::from(KeyCode::Char('q'));
         key.kind = KeyEventKind::Release;
-        assert_eq!(app().key(key, &snapshot(0)), None);
+        assert_eq!(app().key(key, &idle(0)), None);
     }
 
     #[test]
@@ -576,18 +585,18 @@ mod tests {
         app.wanted_page();
         app.page(0, page(many(200), Some(250)));
         assert_eq!(app.wanted_page(), None);
-        app.key(KeyEvent::from(KeyCode::End), &snapshot(0));
+        app.key(KeyEvent::from(KeyCode::End), &idle(0));
         let action = app.wanted_page();
         assert!(matches!(action, Some(Action::Browse { start: 200, .. })));
         app.page(0, page(many(50), Some(250)));
-        app.key(KeyEvent::from(KeyCode::End), &snapshot(0));
+        app.key(KeyEvent::from(KeyCode::End), &idle(0));
         assert_eq!(app.level.selected, 249);
         assert_eq!(app.level.load, Load::Complete);
 
         // A server that never ends.
         let mut app = App::new();
         for _ in 0..200 {
-            app.key(KeyEvent::from(KeyCode::End), &snapshot(0));
+            app.key(KeyEvent::from(KeyCode::End), &idle(0));
             if app.wanted_page().is_some() {
                 app.page(0, page(many(200), Some(u32::MAX)));
             }
@@ -602,7 +611,7 @@ mod tests {
             let mut app = App::new();
             app.wanted_page();
             app.page(0, page(many(200), Some(450)));
-            app.key(KeyEvent::from(KeyCode::End), &snapshot(0));
+            app.key(KeyEvent::from(KeyCode::End), &idle(0));
             app
         };
         let mut app = press_end();
@@ -636,7 +645,7 @@ mod tests {
     fn a_failed_list_loads_again_with_a_key() {
         let mut app = App::new();
         app.wanted_page();
-        app.page(0, Err(LibraryError::Closed));
+        app.page(0, Err("It broke.".to_string()));
         assert_eq!(app.wanted_page(), None);
         press(&mut app, "r");
         assert!(matches!(
@@ -650,32 +659,26 @@ mod tests {
     fn containers_and_tracks_go_into_the_queue() {
         let id = ObjectId::new("one");
         let action = press(&mut app(), "a");
-        assert_eq!(
-            action,
-            Some(Action::AddContainer(id.clone(), AddMode::Append))
-        );
+        assert_eq!(action, Some(Action::Add(id.clone(), AddMode::Append)));
         let action = press(&mut app(), "i");
-        assert_eq!(
-            action,
-            Some(Action::AddContainer(id.clone(), AddMode::Next))
-        );
+        assert_eq!(action, Some(Action::Add(id.clone(), AddMode::Next)));
         let action = press(&mut app(), "A");
-        assert_eq!(action, Some(Action::AddContainer(id, AddMode::Replace)));
+        assert_eq!(action, Some(Action::Add(id, AddMode::Replace)));
 
-        let track = Track::new(item("track")).unwrap();
-        for (keys, command) in [
-            ("jja", Command::Add(vec![track.clone()])),
-            ("jj\n", Command::Add(vec![track.clone()])),
-            ("jji", Command::AddNext(vec![track.clone()])),
-            ("jjA", Command::Replace(vec![track])),
+        let id = ObjectId::new("track");
+        for (keys, mode) in [
+            ("jja", AddMode::Append),
+            ("jj\n", AddMode::Append),
+            ("jji", AddMode::Next),
+            ("jjA", AddMode::Replace),
         ] {
-            assert_eq!(press(&mut app(), keys), Some(Action::Send(command)));
+            assert_eq!(press(&mut app(), keys), Some(Action::Add(id.clone(), mode)));
         }
     }
 
     #[test]
     fn the_right_arrow_only_opens_containers() {
-        let now = snapshot(3);
+        let now = idle(3);
         for code in [KeyCode::Right, KeyCode::Char('l')] {
             // On a track, it adds nothing.
             let mut app = app();
@@ -697,8 +700,7 @@ mod tests {
         let objects = level.rows.iter().map(|row| &level.objects[*row]);
         objects
             .map(|object| match object {
-                Object::Container(container) => container.title.as_str(),
-                Object::Item(item) => item.title.as_str(),
+                Object::Container { title, .. } | Object::Track { title, .. } => title.as_str(),
             })
             .collect()
     }
@@ -753,7 +755,7 @@ mod tests {
         assert_eq!(app.level.filter, "q nps[]-+?adDAjkhlr/");
         assert!(!app.shows_help);
         let control_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
-        assert_eq!(app.key(control_c, &snapshot(0)), Some(Action::Quit));
+        assert_eq!(app.key(control_c, &idle(0)), Some(Action::Quit));
 
         // Enter keeps the filter, and the keys work again.
         let mut app = albums();
@@ -762,7 +764,7 @@ mod tests {
         assert_eq!(app.level.filter, "hits");
         let action = press(&mut app, "ja");
         let id = ObjectId::new("Greatest Hits");
-        assert_eq!(action, Some(Action::AddContainer(id, AddMode::Append)));
+        assert_eq!(action, Some(Action::Add(id, AddMode::Append)));
         assert_eq!(app.level.selected, 1);
         press(&mut app, "j");
         assert_eq!(app.level.selected, 1, "there is no third row");
@@ -774,7 +776,7 @@ mod tests {
 
     #[test]
     fn the_filter_goes_away() {
-        let code = |app: &mut App, code| app.key(KeyEvent::from(code), &snapshot(0));
+        let code = |app: &mut App, code| app.key(KeyEvent::from(code), &idle(0));
         // The selected album stays selected in the full list.
         for keys in ["/quiet", "/quiet\n"] {
             let mut app = albums();
@@ -806,10 +808,10 @@ mod tests {
     fn arrows_move_while_the_user_types() {
         let mut app = albums();
         press(&mut app, "/hits");
-        app.key(KeyEvent::from(KeyCode::Down), &snapshot(0));
+        app.key(KeyEvent::from(KeyCode::Down), &idle(0));
         assert_eq!(app.level.selected, 1);
         assert!(app.is_typing);
-        app.key(KeyEvent::from(KeyCode::Up), &snapshot(0));
+        app.key(KeyEvent::from(KeyCode::Up), &idle(0));
         assert_eq!(app.level.selected, 0);
         press(&mut app, "\t");
         assert!(!app.is_typing && app.focus == Pane::Queue);
@@ -865,8 +867,8 @@ mod tests {
 
     #[test]
     fn the_queue_has_its_own_keys() {
-        let now = snapshot(3);
-        let id = |row: usize| now.queue.get(row).unwrap().id;
+        let now = idle(3);
+        let id = |row: usize| entry(&now, row);
         let cases = [
             ("\t\n", Command::Jump(id(0))),
             ("\tj\n", Command::Jump(id(1))),
@@ -887,53 +889,59 @@ mod tests {
         assert!(app.note.is_some());
         press(&mut app, "\t");
         // An empty queue has nothing to do.
-        assert_eq!(press_with(&mut app, "\td\n", &snapshot(0)), None);
+        assert_eq!(press_with(&mut app, "\td\n", &idle(0)), None);
     }
 
     #[test]
     fn the_selection_stays_inside_a_queue_that_gets_shorter() {
         let mut app = app();
-        press_with(&mut app, "\tjjjj", &snapshot(5));
-        assert_eq!(app.queue_row(&snapshot(5).queue), 4);
-        assert_eq!(app.queue_row(&snapshot(2).queue), 1);
-        assert_eq!(app.queue_row(&snapshot(0).queue), 0);
-        let now = snapshot(2);
+        press_with(&mut app, "\tjjjj", &idle(5));
+        assert_eq!(app.queue_row(&idle(5).view.queue.entries), 4);
+        assert_eq!(app.queue_row(&idle(2).view.queue.entries), 1);
+        assert_eq!(app.queue_row(&idle(0).view.queue.entries), 0);
+        let now = idle(2);
         let action = press_with(&mut app, "k\n", &now);
-        assert_eq!(action, Some(Action::Send(Command::Jump(now.queue[0].id))));
+        assert_eq!(action, Some(Action::Send(Command::Jump(entry(&now, 0)))));
     }
 
     /// The rows of a queue in another order, or only some of them.
-    fn with_rows(now: &Snapshot, rows: &[usize]) -> Snapshot {
+    fn with_rows(now: &Now, rows: &[usize]) -> Now {
         let mut now = now.clone();
-        let entries = rows.iter().map(|row| now.queue[*row].clone()).collect();
-        now.queue = Arc::new(entries);
+        let entries = rows
+            .iter()
+            .map(|row| now.view.queue.entries[*row].clone())
+            .collect();
+        now.view.queue = Arc::new(Queue {
+            revision: 1,
+            entries,
+        });
         now
     }
 
     #[test]
     fn the_selection_stays_on_a_track_that_moves() {
-        let now = snapshot(4);
-        let down = Some(Action::Send(Command::MoveDown(now.queue[1].id)));
+        let now = idle(4);
+        let down = Some(Action::Send(Command::MoveDown(entry(&now, 1))));
         let mut app = app();
         assert_eq!(press_with(&mut app, "\tjJ", &now), down);
         // The second press comes before the screen shows the first one.
         assert_eq!(press_with(&mut app, "J", &now), down);
         let now = with_rows(&now, &[0, 2, 1, 3]);
-        assert_eq!(app.queue_row(&now.queue), 2);
+        assert_eq!(app.queue_row(&now.view.queue.entries), 2);
         assert_eq!(press_with(&mut app, "J", &now), down);
         // The other keys go on from the new row.
         press_with(&mut app, "k", &now);
-        assert_eq!(app.queue_row(&now.queue), 1);
+        assert_eq!(app.queue_row(&now.view.queue.entries), 1);
     }
 
     #[test]
     fn the_selection_goes_to_the_track_after_a_removed_one() {
-        let now = snapshot(4);
-        let remove = |row: usize| Some(Action::Send(Command::Remove(now.queue[row].id)));
+        let now = idle(4);
+        let remove = |row: usize| Some(Action::Send(Command::Remove(entry(&now, row))));
         let mut app = app();
         assert_eq!(press_with(&mut app, "\tjd", &now), remove(1));
         let shorter = with_rows(&now, &[0, 2, 3]);
-        assert_eq!(app.queue_row(&shorter.queue), 1);
+        assert_eq!(app.queue_row(&shorter.view.queue.entries), 1);
         assert_eq!(press_with(&mut app, "d", &shorter), remove(2));
         let shorter = with_rows(&now, &[0, 3]);
         assert_eq!(press_with(&mut app, "d", &shorter), remove(3));
@@ -941,11 +949,11 @@ mod tests {
 
     #[test]
     fn shift_with_an_arrow_moves_a_track() {
-        let now = snapshot(3);
-        let id = now.queue[0].id;
+        let now = idle(3);
+        let id = entry(&now, 0);
         let mut app = app();
         for (code, command) in [
-            (KeyCode::Down, Command::MoveDown(id)),
+            (KeyCode::Down, Command::MoveDown(id.clone())),
             (KeyCode::Up, Command::MoveUp(id)),
         ] {
             app.focus = Pane::Queue;
@@ -968,5 +976,20 @@ mod tests {
         assert_eq!(press(&mut app, "n"), None);
         assert!(!app.shows_help);
         assert_eq!(press(&mut app, "?q"), Some(Action::Quit));
+    }
+
+    #[test]
+    fn without_a_connection_only_the_player_is_out_of_reach() {
+        let mut now = idle(3);
+        now.lost = Some("It is gone.".to_string());
+        for keys in ["a", "n", " ", "+", "s", "\td", "\t\n"] {
+            let mut app = app();
+            assert_eq!(press_with(&mut app, keys, &now), None, "{keys:?}");
+            assert_eq!(app.note, Some(text::NOT_CONNECTED), "{keys:?}");
+        }
+        let mut app = app();
+        press_with(&mut app, "j", &now);
+        assert_eq!((app.level.selected, app.note), (1, None));
+        assert_eq!(press_with(&mut app, "q", &now), Some(Action::Quit));
     }
 }

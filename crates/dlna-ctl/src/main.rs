@@ -1,4 +1,5 @@
-//! The terminal frontend for `dlna-ctl-core`.
+//! The terminal program. Its screen, its media controls and its commands are
+//! clients of a player. See `link.rs`.
 
 #![forbid(unsafe_code)]
 
@@ -7,10 +8,12 @@ mod args;
 mod choice;
 #[cfg(unix)]
 mod control;
+mod link;
 #[cfg(target_os = "linux")]
 mod mpris;
 #[cfg(unix)]
 mod remote;
+mod standalone;
 #[cfg(test)]
 mod test_support;
 mod text;
@@ -24,15 +27,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-use dlna_ctl_core::player::StopResult;
 #[cfg(unix)]
 use dlna_ctl_protocol::{SOCKET_NAME, runtime_directory};
-use dlna_ctl_server::running::{Claims, Running};
-#[cfg(unix)]
-use dlna_ctl_server::running::{NoSeat, queue_store, take_seat};
-use dlna_ctl_server::{config, logging, signals};
 
 use crate::args::{Arguments, Task};
+use crate::link::Link;
+use crate::standalone::{Standalone, logging, signals};
 
 fn main() -> ExitCode {
     let result = args::parse(std::env::args_os().skip(1))
@@ -66,26 +66,10 @@ fn run(arguments: &Arguments) -> Result<(), String> {
     if let Some(path) = &arguments.log_file {
         logging::to_file(path).map_err(|error| format!("{}: {error}", path.display()))?;
     }
-    let settings = config::load(arguments.config.as_deref())?;
     if arguments.task == Task::Discover {
-        return choice::print_devices(&settings.finder, &mut io::stdout());
+        return standalone::print_devices(arguments);
     }
-    // This comes before the question for the devices, which nobody likes to
-    // answer for nothing.
-    #[cfg(unix)]
-    let seat = seat()?;
-    let (server, renderer) = choice::devices(
-        settings.server.clone(),
-        settings.renderer.clone(),
-        &settings.finder,
-    )?;
-
-    let claims = Claims {
-        #[cfg(unix)]
-        seat,
-        #[cfg(unix)]
-        store: queue_store(arguments.queue_file.as_deref(), &settings)?,
-    };
+    let player = Standalone::prepare(arguments)?;
 
     // From here on, the program must stop the music before it ends.
     let (ends, first_end) = mpsc::channel();
@@ -98,12 +82,12 @@ fn run(arguments: &Arguments) -> Result<(), String> {
     .map_err(|error| format!("signals: {error}"))?;
 
     let mut terminal = ratatui::try_init().map_err(|error| format!("terminal: {error}"))?;
-    let started = Running::start(server, renderer, &settings, claims).and_then(|running| {
+    let started = player.start().and_then(|running| {
+        let link = Link::start(standalone::connection(&running)).map_err(io::Error::other)?;
         #[cfg(target_os = "linux")]
-        if let Err(error) = mpris::start(running.handle()) {
+        if let Err(error) = mpris::start(link.clone()) {
             log::warn!("no media controls for the desktop: {error}");
         }
-        let handle = running.handle();
         // The screen has its own thread, because it can hang. See `wait`.
         std::thread::Builder::new()
             .name("screen".to_string())
@@ -111,7 +95,7 @@ fn run(arguments: &Arguments) -> Result<(), String> {
                 // `try_init` set a hook that restores the terminal at a panic.
                 // The music must stop then too.
                 let result = catch_unwind(AssertUnwindSafe(|| {
-                    ui::run(&mut terminal, &handle, &must_quit)
+                    ui::run(&mut terminal, &link, &must_quit)
                 }));
                 let _ = ends.send(End::Screen(result));
             })?;
@@ -121,35 +105,14 @@ fn run(arguments: &Arguments) -> Result<(), String> {
     // After a hangup there is no terminal to restore.
     let _ = ratatui::try_restore();
     let (screen, running) = result.map_err(|error| format!("player: {error}"))?;
-    if running.stop() == StopResult::NotConfirmed {
-        let _ = writeln!(io::stderr(), "{}", dlna_ctl_server::text::NOT_STOPPED);
+    if let Some(warning) = standalone::stop(running) {
+        let _ = writeln!(io::stderr(), "{warning}");
     }
     match screen {
         Some(Ok(result)) => result.map_err(|error| format!("terminal: {error}")),
         Some(Err(_)) => Err("this is a fault in the program".to_string()),
         None => Ok(()),
     }
-}
-
-/// The right to be the player of this user. The program works also without it
-/// if there is no place for a socket, but then no command reaches it.
-#[cfg(unix)]
-fn seat() -> Result<Option<dlna_ctl_server::socket::Seat>, String> {
-    match take_seat() {
-        Ok(seat) => return Ok(Some(seat)),
-        Err(NoSeat::Taken) => {
-            return Err(
-                "another player runs already, dlna-ctld or a second dlna-ctl. Control it with \
-                 commands such as dlna-ctl status, or stop it first"
-                    .to_string(),
-            );
-        }
-        Err(NoSeat::NoDirectory) => {
-            log::info!("no socket for commands: XDG_RUNTIME_DIR is not set");
-        }
-        Err(NoSeat::Io(error)) => log::warn!("no socket for commands: {error}"),
-    }
-    Ok(None)
 }
 
 /// Sends a command to the program that runs, and prints the reply.

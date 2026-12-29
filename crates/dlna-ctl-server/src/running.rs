@@ -4,15 +4,15 @@
 use std::io;
 
 use dlna_ctl_core::config::Settings;
-use dlna_ctl_core::controller::{Controller, Handle};
+use dlna_ctl_core::controller::Controller;
 use dlna_ctl_core::player::StopResult;
 use dlna_ctl_core::protocol::HttpUrl;
 
+use crate::service::Service;
 #[cfg(unix)]
 use crate::{
     lock::LockError,
     memory::{Memory, Store},
-    service::Service,
     socket::{self, Seat, Socket},
 };
 
@@ -29,6 +29,7 @@ pub struct Claims {
 #[derive(Debug)]
 pub struct Running {
     controller: Controller,
+    service: Service,
     #[cfg(unix)]
     socket: Option<Socket>,
     #[cfg(unix)]
@@ -44,10 +45,10 @@ impl Running {
         claims: Claims,
     ) -> io::Result<Self> {
         let controller = Controller::spawn(server.clone(), renderer, settings)?;
+        let service = Service::new(controller.handle(), server.host())?;
         #[cfg(unix)]
         let socket = claims.seat.and_then(|seat| {
-            Service::new(controller.handle(), server.host())
-                .and_then(|service| socket::start(seat, service))
+            socket::start(seat, service.clone())
                 .inspect_err(|error| log::warn!("no socket for commands: {error}"))
                 .ok()
         });
@@ -58,6 +59,7 @@ impl Running {
             .transpose()?;
         Ok(Self {
             controller,
+            service,
             #[cfg(unix)]
             socket,
             #[cfg(unix)]
@@ -65,8 +67,9 @@ impl Running {
         })
     }
 
-    pub fn handle(&self) -> Handle {
-        self.controller.handle()
+    /// For a client in this program.
+    pub fn service(&self) -> &Service {
+        &self.service
     }
 
     #[cfg(unix)]
@@ -77,7 +80,7 @@ impl Running {
     /// Calls `react` when the player ends. Before a stop, only a fault in the
     /// program causes that.
     pub fn watch_end(&self, react: impl FnOnce() + Send + 'static) -> io::Result<()> {
-        let mut changes = self.handle().subscribe();
+        let mut changes = self.controller.handle().subscribe();
         let runtime = tokio::runtime::Builder::new_current_thread().build()?;
         std::thread::Builder::new()
             .name("end".to_string())

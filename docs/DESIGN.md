@@ -403,7 +403,7 @@ The player also checks the volume by itself. **The check waits until our next so
 
 ### The queue from the last time
 
-`memory.rs` in `dlna-ctl-server` keeps the queue in a file. It is a frontend with its own `Handle`, like the media controls. `saved.rs` in the core has the rules, without I/O.
+`memory.rs` in `dlna-ctl-server` keeps the queue in a file. It has its own `Handle`, like the service for clients. `saved.rs` in the core has the rules, without I/O.
 
 1. **Write.** It looks at the snapshot once a second, and writes the file if the queue or its cursor changed. A new position alone is written every 30 s. A quit writes the exact position, before the `Stop`.
 2. **Read.** At the next start, `Handle::restore` goes into the line of additions, so everything that the user adds comes after it. A clear ends it.
@@ -445,15 +445,15 @@ It describes the file on the server. The amp may resample, so no name and no tex
 | Driver | `dlna-ctl-core` | It runs the effects of `step` on its own thread, and sends the results back. It decides nothing |
 | `Controller` and `Handle` | `dlna-ctl-core` | The controller starts and ends the player. A handle sends commands and reads snapshots |
 
-A `Handle` is cheap to clone. Several frontends can use one player at the same time. The terminal program has four: the terminal, the media controls of the desktop (`mpris.rs`), the clients of the socket (`service.rs`), and the file with the queue (`memory.rs`).
+A `Handle` is cheap to clone. Two parts of a player have one: the service for all clients (`service.rs`), and the file with the queue (`memory.rs`).
 
-`dlna-ctld` has only the last two. Both programs start and stop them in `running.rs`, so the order is the same. First the program takes the lock, then the player starts. At the end, the socket closes, then the queue is saved, and then the music stops. If the player of `dlna-ctld` ends by itself, which only a fault can cause, the program ends with an error. Then the service manager can start it again.
+`dlna-ctl` and `dlna-ctld` start and stop a player in `running.rs`, so the order is the same. First the program takes the lock, then the player starts. At the end, the socket closes, then the queue is saved, and then the music stops. If the player of `dlna-ctld` ends by itself, which only a fault can cause, the program ends with an error. Then the service manager can start it again.
 
 A reply on the socket must tell the truth. So it uses `Handle::settled()`, which gives the snapshot after the player handled all earlier commands of that handle. The amp can still refuse the command after that, and then `status` has the error. A change of the volume waits up to 1 s for the new value, because the amp is the one who knows it.
 
 ## The protocol
 
-`dlna-ctl-protocol` has the messages between a player and its clients. The commands for scripts are the first client. The terminal still uses a `Handle`. See S1 and S2 in `docs/PLAN.md`.
+`dlna-ctl-protocol` has the messages between a player and its clients. Everything that a user sees is a client: the terminal, the media controls of the desktop, and the commands for scripts. See S1 and S2 in `docs/PLAN.md`.
 
 - **One JSON object on each line**, on a connection that stays open. The first message of each side is a hello with the number of the protocol.
 - **The core types do not appear in a message.** So the core can change, and old clients still work.
@@ -470,7 +470,14 @@ A reply on the socket must tell the truth. So it uses `Handle::settled()`, which
 - A line that is too long ends the connection while it still arrives.
 - **`dlna-ctl` up to 0.4.0 never says hello.** It waits 5 seconds for the end of the request, and closes. So a client that gets no hello says that the player is too old.
 
-`Service` in `dlna-ctl-server` is the side of the player. It is a frontend with a `Handle`.
+`Link` in `dlna-ctl` keeps a `Client` for the terminal and the media controls.
+
+- **The player in the same program is no special case.** `standalone.rs` starts it, and the link talks to it through a pipe in memory. Only this module and the question for the devices know the crates of the player. `scripts/check-crate-boundaries.sh` checks this.
+- **Everybody reads one value.** It has the last state, the name of the run, and the reason if there is no connection.
+- **Without a connection, the link tries again each second.** It never starts a player. The last state stays on the screen, but its position stops. An order from that time has no effect, because the player can be another one after it.
+- **An error of an order can be only in its reply.** The terminal shows it until the next order. If the state has the same error, the state decides how long it stays.
+
+`Service` in `dlna-ctl-server` is the side of the player. It has a `Handle`.
 
 - **Requests reach the player in the order in which they arrive.** Then each one waits for its answer on its own, so a slow media server does not hold up a pause.
 - **At most 8 requests for the library are in progress for one client.** The next one gets an error at once. At most 64 commands wait for a reply, and the next one stays in the socket.

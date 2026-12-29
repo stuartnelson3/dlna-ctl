@@ -1,7 +1,8 @@
 //! Tells the desktop what plays, and takes its commands. Media widgets, media
 //! keys and `playerctl` use this interface. It is called MPRIS.
 //!
-//! This is a frontend of its own, with its own [`Handle`]. The screen does not
+//! This is a client of its own, with its own [`Link`]. So the media keys of this
+//! computer also work for a player on another one. The screen does not
 //! know about it, and the program also works without D-Bus.
 //!
 //! MPRIS lets a program set any volume at once, and the amp drives speakers
@@ -12,13 +13,13 @@ use std::collections::HashMap;
 use std::io;
 use std::time::{Duration, Instant};
 
-use dlna_ctl_core::controller::Handle;
-use dlna_ctl_core::player::Command;
-use dlna_ctl_core::snapshot::{CurrentTrack, NextTrack, Playback, Snapshot};
+use dlna_ctl_protocol::{Command, Current, NextTrack, Playback};
 use zbus::connection::{Builder, Connection};
 use zbus::fdo::{self, RequestNameFlags};
 use zbus::object_server::{InterfaceRef, SignalEmitter};
 use zbus::{ObjectPath, Variant};
+
+use crate::link::{Link, Now};
 
 const PATH: &str = "/org/mpris/MediaPlayer2";
 const NAME: &str = "org.mpris.MediaPlayer2.dlna_ctl";
@@ -30,7 +31,7 @@ const JUMP: Duration = Duration::from_millis(1500);
 
 /// Starts the interface on its own thread. If there is no D-Bus, only the log
 /// says so.
-pub fn start(handle: Handle) -> io::Result<()> {
+pub fn start(link: Link) -> io::Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -38,8 +39,8 @@ pub fn start(handle: Handle) -> io::Result<()> {
         .name("mpris".to_string())
         .spawn(move || {
             let result = runtime.block_on(async {
-                let bus = connect(Builder::session(), handle.clone()).await?;
-                follow(&bus, &handle).await
+                let bus = connect(Builder::session(), link.clone()).await?;
+                follow(&bus, &link).await
             });
             if let Err(error) = result {
                 log::warn!("no media controls for the desktop: {error}");
@@ -48,10 +49,10 @@ pub fn start(handle: Handle) -> io::Result<()> {
     Ok(())
 }
 
-async fn connect(bus: Builder<'_>, handle: Handle) -> zbus::Result<Connection> {
+async fn connect(bus: Builder<'_>, link: Link) -> zbus::Result<Connection> {
     let connection = bus
         .serve_at(PATH, Root)
-        .serve_at(PATH, Player(handle))
+        .serve_at(PATH, Player(link))
         .build()
         .await?;
     // The default flags let a later program take the name away.
@@ -69,11 +70,11 @@ async fn connect(bus: Builder<'_>, handle: Handle) -> zbus::Result<Connection> {
     Ok(connection)
 }
 
-/// Tells the bus about each change, until the player ends.
-async fn follow(bus: &Connection, handle: &Handle) -> zbus::Result<()> {
+/// Tells the bus about each change, until the program ends.
+async fn follow(bus: &Connection, link: &Link) -> zbus::Result<()> {
     let player = bus.object_server().interface(PATH).await?;
 
-    let mut changes = handle.subscribe();
+    let mut changes = link.subscribe();
     let mut old = State::new(&changes.borrow_and_update().clone(), Instant::now());
     while changes.changed().await.is_ok() {
         let now = Instant::now();
@@ -126,7 +127,7 @@ async fn tell(
 
 // What the values mean. This part has no I/O.
 
-/// A snapshot in the words of MPRIS.
+/// What everybody can see, in the words of MPRIS.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[expect(clippy::struct_excessive_bools, reason = "MPRIS has these values")]
 struct State {
@@ -173,21 +174,27 @@ impl Position {
 }
 
 impl State {
-    fn new(snapshot: &Snapshot, now: Instant) -> Self {
+    fn new(all: &Now, now: Instant) -> Self {
+        let view = &all.view;
+        let snapshot = &view.state;
         // The music of another app is not ours to show or to control. A media
         // key must not end it by accident.
-        let is_ours = snapshot.playback != Playback::OtherApp;
+        // Without a connection, there is nothing to control.
+        let is_ours = snapshot.playback != Playback::OtherApp && all.lost.is_none();
         let current = snapshot.current.as_ref().filter(|_| is_ours);
+        let elapsed = now.saturating_duration_since(view.at);
         let position = current.and_then(|current| current.position);
-        let is_active = matches!(
-            snapshot.playback,
-            Playback::Starting | Playback::Waiting | Playback::Playing | Playback::Paused
-        );
+        let is_active = is_ours
+            && matches!(
+                snapshot.playback,
+                Playback::Starting | Playback::Waiting | Playback::Playing | Playback::Paused
+            );
         let follows = snapshot
             .queue_index
-            .is_some_and(|index| index + 1 < snapshot.queue.len());
+            .is_some_and(|index| index + 1 < view.queue.entries.len());
         Self {
             status: match snapshot.playback {
+                _ if !is_ours => "Stopped",
                 // A widget then shows the button for a pause, which works.
                 Playback::Starting | Playback::Waiting | Playback::Playing => "Playing",
                 Playback::Paused => "Paused",
@@ -195,37 +202,34 @@ impl State {
             },
             track: current.map(track),
             position: Position {
-                time: position.map_or(Duration::ZERO, |position| {
-                    let time = position.estimate(now);
-                    current
-                        .and_then(|current| current.duration)
-                        .map_or(time, |length| time.min(length))
-                }),
+                time: current
+                    .and_then(|current| current.position_after(elapsed))
+                    .unwrap_or_default(),
                 at: now,
                 is_moving: position.is_some_and(|position| position.is_moving),
             },
             volume: snapshot.volume.zip(snapshot.amp_max_volume),
             can_go_next: is_ours && (follows || snapshot.next != NextTrack::Nothing),
             can_go_previous: current.is_some() && snapshot.queue_index.is_some(),
-            can_play: is_ours && (current.is_some() || !snapshot.queue.is_empty()),
+            can_play: is_ours && (current.is_some() || !view.queue.entries.is_empty()),
             can_pause: is_active,
             can_seek: is_active && position.is_some(),
             is_leaving: snapshot.coming.as_ref().is_some_and(|coming| {
-                current.is_none_or(|current| current.entry.id != coming.entry.id)
+                current.is_none_or(|current| current.entry.number != coming.entry.number)
             }),
         }
     }
 }
 
-fn track(current: &CurrentTrack) -> Track {
-    let item = &current.entry.track.item;
+fn track(current: &Current) -> Track {
+    let item = &current.entry;
     Track {
-        path: format!("/dlna_ctl/track/{}", current.entry.id.number()),
+        path: format!("/dlna_ctl/track/{}", item.number),
         title: item.title.to_string(),
         artist: item.artist.as_ref().map(ToString::to_string),
         album: item.album.as_ref().map(ToString::to_string),
-        cover: item.cover.as_ref().map(|url| url.as_str().to_string()),
-        length: current.duration,
+        cover: current.cover.clone(),
+        length: current.duration.map(Into::into),
     }
 }
 
@@ -296,7 +300,7 @@ fn command(request: Request, state: &State) -> Option<Command> {
         Request::Previous if state.can_go_previous => Command::Previous,
         Request::Play if state.can_play => Command::Play,
         Request::Pause if state.can_pause => Command::Pause,
-        Request::PlayPause if state.can_play => Command::TogglePause,
+        Request::PlayPause if state.can_play => Command::Toggle,
         // It has no effect on the music of another app.
         Request::Stop => Command::Stop,
         Request::Seek(offset) if state.can_seek => {
@@ -305,8 +309,8 @@ fn command(request: Request, state: &State) -> Option<Command> {
                 && length.is_some_and(|length| state.position.time.saturating_add(time) > length);
             match offset {
                 _ if is_past_end && state.can_go_next => Command::Next,
-                0.. => Command::SeekForward(time),
-                _ => Command::SeekBack(time),
+                0.. => Command::SeekForward(time.into()),
+                _ => Command::SeekBack(time.into()),
             }
         }
         Request::SetPosition(path, position) if state.can_seek => {
@@ -317,7 +321,7 @@ fn command(request: Request, state: &State) -> Option<Command> {
             if !is_current || !is_inside || state.is_leaving {
                 return None;
             }
-            Command::SeekTo(position)
+            Command::SeekTo(position.into())
         }
         _ => return None,
     };
@@ -388,11 +392,11 @@ impl Root {
     }
 }
 
-struct Player(Handle);
+struct Player(Link);
 
 impl Player {
     fn state(&self) -> State {
-        State::new(&self.0.snapshot(), Instant::now())
+        State::new(&self.0.now(), Instant::now())
     }
 
     fn send(&self, request: Request) {
@@ -524,12 +528,8 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::snapshot;
-    use dlna_ctl_core::config::Config;
-    use dlna_ctl_core::controller::Controller;
-    use dlna_ctl_core::protocol::{AddressPolicy, HttpUrl};
-    use dlna_ctl_core::snapshot::Position as Reported;
-    use dlna_ctl_core::stream::Place;
+    use crate::test_support::{TestPlayer, flac, idle};
+    use dlna_ctl_protocol::{Coming, Millis, Position as Reported};
     use std::io::{BufRead, BufReader};
     use std::process::{Child, Stdio};
     use zbus::object_server::Interface;
@@ -539,26 +539,28 @@ mod tests {
     }
 
     /// Track `index` of 3 plays, one minute from its start.
-    fn playing(index: usize, at: Instant) -> Snapshot {
-        let mut now = snapshot(3);
-        now.playback = Playback::Playing;
-        now.queue_index = Some(index);
-        now.current = Some(CurrentTrack {
-            entry: now.queue[index].clone(),
+    fn playing(index: usize, at: Instant) -> Now {
+        let mut now = idle(3);
+        now.view.state.playback = Playback::Playing;
+        now.view.state.queue_index = Some(index);
+        now.view.state.current = Some(Current {
+            entry: now.view.queue.entries[index].clone(),
             position: Some(Reported {
-                reported: seconds(60),
-                at,
+                time: Millis(60_000),
                 is_moving: true,
             }),
-            duration: Some(seconds(200)),
+            duration: Some(Millis(200_000)),
+            source: flac(),
+            cover: Some("http://10.0.0.1/cover".to_string()),
         });
+        now.view.at = at;
         now
     }
 
     fn with(playback: Playback) -> State {
         let now = Instant::now();
         let mut snapshot = playing(1, now);
-        snapshot.playback = playback;
+        snapshot.view.state.playback = playback;
         State::new(&snapshot, now)
     }
 
@@ -595,7 +597,7 @@ mod tests {
 
     #[test]
     fn no_track_has_a_special_path() {
-        let state = State::new(&snapshot(0), Instant::now());
+        let state = State::new(&idle(0), Instant::now());
         let values = metadata(state.track.as_ref());
         let path = ObjectPath::try_from(NO_TRACK).unwrap();
         assert_eq!(values, HashMap::from([("mpris:trackid", path.into())]));
@@ -634,10 +636,10 @@ mod tests {
             (Request::Previous, Command::Previous),
             (Request::Play, Command::Play),
             (Request::Pause, Command::Pause),
-            (Request::PlayPause, Command::TogglePause),
+            (Request::PlayPause, Command::Toggle),
             (Request::Stop, Command::Stop),
-            (Request::Seek(5_000_000), Command::SeekForward(seconds(5))),
-            (Request::Seek(-5_000_000), Command::SeekBack(seconds(5))),
+            (Request::Seek(5_000_000), Command::SeekForward(Millis(5000))),
+            (Request::Seek(-5_000_000), Command::SeekBack(Millis(5000))),
             // Past the end is the next track.
             (Request::Seek(141_000_000), Command::Next),
             (Request::Seek(i64::MAX), Command::Next),
@@ -653,8 +655,11 @@ mod tests {
         let state = with(Playback::Playing);
         let path = state.track.clone().unwrap().path;
         let set = |path: &str, position| command(Request::SetPosition(path, position), &state);
-        assert_eq!(set(&path, 9_000_000), Some(Command::SeekTo(seconds(9))));
-        assert_eq!(set(&path, 200_000_000), Some(Command::SeekTo(seconds(200))));
+        assert_eq!(set(&path, 9_000_000), Some(Command::SeekTo(Millis(9000))));
+        assert_eq!(
+            set(&path, 200_000_000),
+            Some(Command::SeekTo(Millis(200_000)))
+        );
         assert_eq!(set(&path, 200_000_001), None);
         assert_eq!(set(&path, -1), None);
         // The track changed before the request arrived.
@@ -666,9 +671,12 @@ mod tests {
         let now = Instant::now();
         for (coming, is_accepted) in [(0, true), (1, false)] {
             let mut snapshot = playing(0, now);
-            let entry = snapshot.queue[coming].clone();
-            let position = seconds(50);
-            snapshot.coming = Some(Place { entry, position });
+            let entry = snapshot.view.queue.entries[coming].clone();
+            snapshot.view.state.coming = Some(Coming {
+                entry,
+                position: Millis(50_000),
+                seek_from: None,
+            });
             let state = State::new(&snapshot, now);
             let path = &state.track.as_ref().unwrap().path;
             let command = command(Request::SetPosition(path, 9_000_000), &state);
@@ -684,8 +692,8 @@ mod tests {
         assert!(!last.can_go_next && last.can_go_previous);
         // The current track is not in the queue any more, but one follows it.
         let mut removed = playing(2, now);
-        removed.queue_index = None;
-        removed.next = NextTrack::NoGap;
+        removed.view.state.queue_index = None;
+        removed.view.state.next = NextTrack::NoGap;
         assert!(State::new(&removed, now).can_go_next);
     }
 
@@ -697,9 +705,16 @@ mod tests {
         // This is where the track should be after ten seconds.
         let position_at = |time: u64, is_moving| {
             let mut snapshot = playing(1, later);
-            let position = snapshot.current.as_mut().unwrap().position.as_mut();
+            let position = snapshot
+                .view
+                .state
+                .current
+                .as_mut()
+                .unwrap()
+                .position
+                .as_mut();
             let position = position.unwrap();
-            position.reported = seconds(time);
+            position.time = Millis(time * 1000);
             position.is_moving = is_moving;
             State::new(&snapshot, later)
         };
@@ -716,12 +731,24 @@ mod tests {
         assert_eq!(jump(&old, &next, later), Some(seconds(60)));
     }
 
-    /// Only a player gives a handle. Nothing listens at its addresses.
-    fn controller() -> Controller {
-        let policy = AddressPolicy::PrivateLanAndLoopback;
-        let settings = Config::default().check(policy).unwrap();
-        let url = |port| HttpUrl::parse(&format!("http://127.0.0.1:{port}/x"), policy).unwrap();
-        Controller::spawn(url(1), url(2), &settings).unwrap()
+    /// Only a player gives a link.
+    fn link(player: &TestPlayer) -> Link {
+        let own = player.own();
+        // A test can have a runtime already, so this has its own thread.
+        std::thread::spawn(|| Link::start(own).unwrap())
+            .join()
+            .unwrap()
+    }
+
+    #[test]
+    fn without_a_connection_there_is_nothing_to_control() {
+        let now = Instant::now();
+        let mut lost = playing(1, now);
+        lost.lost = Some("It is gone.".to_string());
+        let state = State::new(&lost, now);
+        assert_eq!((state.status, &state.track), ("Stopped", &None));
+        assert!(!state.can_play && !state.can_pause && !state.can_seek);
+        assert!(!state.can_go_next && !state.can_go_previous);
     }
 
     /// A D-Bus of its own, so that a test does not touch the desktop.
@@ -746,9 +773,9 @@ mod tests {
             Some(Self { daemon, address })
         }
 
-        async fn connect(&self, handle: Handle) -> Connection {
+        async fn connect(&self, link: Link) -> Connection {
             let bus = Builder::address(self.address.as_str());
-            connect(bus, handle).await.unwrap()
+            connect(bus, link).await.unwrap()
         }
     }
 
@@ -765,9 +792,9 @@ mod tests {
             eprintln!("skipped: there is no dbus-daemon");
             return;
         };
-        let controller = controller();
-        let first = bus.connect(controller.handle()).await;
-        let second = bus.connect(controller.handle()).await;
+        let player = TestPlayer::new();
+        let first = bus.connect(link(&player)).await;
+        let second = bus.connect(link(&player)).await;
         let owner = async |name: String| {
             let reply = first
                 .call_method(
@@ -817,7 +844,7 @@ mod tests {
     #[test]
     fn only_the_volume_can_be_written() {
         let mut text = String::new();
-        Player(controller().handle()).introspect_to_writer(&mut text, 0);
+        Player(link(&TestPlayer::new())).introspect_to_writer(&mut text, 0);
         let writable: Vec<&str> = text.lines().filter(|l| l.contains("write")).collect();
         assert!(
             writable.len() == 1 && writable[0].contains("Volume"),

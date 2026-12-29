@@ -27,4 +27,16 @@ check dlna-ctl-server ratatui crossterm zbus
 # A client must not need the player, so the messages between them must not.
 check dlna-ctl-protocol dlna-ctl-core dlna-ctl-upnp hyper ratatui crossterm
 
+# The terminal program is a client. Only the player inside it, and the
+# question for the devices, may know the crates of the player. Tests can too.
+for file in crates/dlna-ctl/src/*.rs; do
+    case ${file##*/} in
+        standalone.rs | choice.rs | test_support.rs) continue ;;
+    esac
+    if sed '/^#\[cfg(test)\]$/,$d' "$file" | grep -nE 'dlna_ctl_(core|server|upnp)'; then
+        echo "error: $file must use the player only through the protocol" >&2
+        status=1
+    fi
+done
+
 exit "$status"
