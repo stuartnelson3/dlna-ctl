@@ -455,7 +455,7 @@ It describes the file on the server. The amp may resample, so no name and no tex
 
 A `Handle` is cheap to clone. Two parts of a player have one: the service for all clients (`service.rs`), and the file with the queue (`memory.rs`).
 
-`dlna-ctl` and `dlna-ctld` start and stop a player in `running.rs`, so the order is the same. First the program takes the lock, then the player starts. At the end, the socket closes, then the queue is saved, and then the music stops. If the player of `dlna-ctld` ends by itself, which only a fault can cause, the program ends with an error. Then the service manager can start it again.
+`dlna-ctl` and `dlna-ctld` start and stop a player in `running.rs`, so the order is the same. First the program takes the lock, then the player starts. At the end, the socket closes, then the queue is saved, and then the music stops. The lock goes last, so that the next player finds the file with the queue free. If the player of `dlna-ctld` ends by itself, which only a fault can cause, the program ends with an error. Then the service manager can start it again.
 
 A reply on the socket must tell the truth. So it uses `Handle::settled()`, which gives the snapshot after the player handled all earlier commands of that handle. The amp can still refuse the command after that, and then `status` has the error. A change of the volume waits up to 1 s for the new value, because the amp is the one who knows it.
 

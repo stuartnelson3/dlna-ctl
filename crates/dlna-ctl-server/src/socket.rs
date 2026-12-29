@@ -45,20 +45,36 @@ impl Seat {
     }
 }
 
-/// The socket file. To drop this removes it, and then gives the seat back.
+/// The socket, and the right to have it.
 #[derive(Debug)]
 pub struct Socket {
-    _seat: Seat,
-    path: PathBuf,
-    /// The device and the number of the file.
-    file: (u64, u64),
+    /// It goes before the seat.
+    file: SocketFile,
+    seat: Seat,
 }
 
-impl Drop for Socket {
+impl Socket {
+    /// Removes the file, so that nobody new connects. The seat stays taken
+    /// until the caller drops it.
+    pub fn close(self) -> Seat {
+        drop(self.file);
+        self.seat
+    }
+}
+
+/// To drop this removes the file.
+#[derive(Debug)]
+struct SocketFile {
+    path: PathBuf,
+    /// The device and the number of the file.
+    id: (u64, u64),
+}
+
+impl Drop for SocketFile {
     fn drop(&mut self) {
         // Another program can have put its own socket there.
         let is_ours = std::fs::symlink_metadata(&self.path)
-            .is_ok_and(|found| (found.dev(), found.ino()) == self.file);
+            .is_ok_and(|found| (found.dev(), found.ino()) == self.id);
         if is_ours {
             let _ = std::fs::remove_file(&self.path);
         }
@@ -91,13 +107,9 @@ fn open(seat: Seat) -> io::Result<(UnixListener, Socket)> {
     };
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
     let file = std::fs::symlink_metadata(&path)?;
-    let file = (file.dev(), file.ino());
-    let socket = Socket {
-        _seat: seat,
-        path,
-        file,
-    };
-    Ok((listener, socket))
+    let id = (file.dev(), file.ino());
+    let file = SocketFile { path, id };
+    Ok((listener, Socket { file, seat }))
 }
 
 /// Removes the socket of a program that ended without a cleanup. Nobody has it,
@@ -218,7 +230,7 @@ mod tests {
     #[test]
     fn only_the_user_can_open_the_socket() {
         let (directory, controller, socket) = program();
-        let mode = std::fs::metadata(&socket.path).unwrap().permissions();
+        let mode = std::fs::metadata(&socket.file.path).unwrap().permissions();
         assert_eq!(mode.mode() & 0o777, 0o600);
 
         let open_to_all = directory.path().join("open");
@@ -235,8 +247,13 @@ mod tests {
         let second = Seat::take(directory.path());
         assert!(matches!(second, Err(LockError::Taken)), "{second:?}");
         assert!(has_player(directory.path()));
-        drop(socket);
+        // Nobody new connects, but the music did not stop yet.
+        let seat = socket.close();
         assert!(!has_player(directory.path()));
+        let second = Seat::take(directory.path());
+        assert!(matches!(second, Err(LockError::Taken)), "{second:?}");
+        drop(seat);
+        assert!(Seat::take(directory.path()).is_ok());
     }
 
     #[test]
@@ -246,11 +263,9 @@ mod tests {
         let path = directory.path().join(SOCKET_NAME);
         crash(&path);
         assert!(!has_player(directory.path()));
-        let elsewhere = private_directory();
-        let old = Socket {
-            _seat: Seat::take(elsewhere.path()).unwrap(),
+        let old = SocketFile {
             path: path.clone(),
-            file: (0, 0),
+            id: (0, 0),
         };
         let new = start_in(directory.path(), controller.handle()).unwrap();
         // The cleanup of another program does not remove the new one.

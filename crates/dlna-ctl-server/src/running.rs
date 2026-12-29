@@ -95,9 +95,11 @@ impl Running {
 
     /// Stops the music, and saves the queue.
     pub fn stop(self) -> StopResult {
-        // It takes no more commands.
+        // It takes no more commands. But another player that starts before the
+        // end of this one would find the file with the queue taken, and both
+        // would control the amp. So the seat stays until then.
         #[cfg(unix)]
-        drop(self.socket);
+        let _seat = self.socket.map(Socket::close);
         // The stop forgets the position.
         #[cfg(unix)]
         if let Some(memory) = self.memory {
