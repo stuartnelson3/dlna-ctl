@@ -280,13 +280,17 @@ For a phone first. Stop here and report.
 
 - [x] The page. `scripts/page.mjs` tests it in Chromium with the fake devices, at 360, 740 and 1280 px, with two phones at once
 - [x] The user tried it with the real amp, in the browsers of a phone and a laptop, on 2026-12-29
-- [ ] Two people use it from their own phones at the same time
 
-**Exit criterion:** two people use the page from their own phones at the same time, and both see each change.
+**Exit criterion:** two people use the page from their own phones at the same time, and both see each change. The user decided on 2026-12-29 that a phone and a laptop are enough.
 
 ### S5: Finish
 
 Documents, the release of all three programs, and version 0.5.0.
+
+- [x] README for the three programs, `docs/DESIGN.md`, the skill, and new pictures
+- [x] The release workflow builds and packs the three programs and the units
+- [x] Each fuzz target for 120 seconds, on 2026-12-29. No failure
+- [ ] The release, when the user asks for it. `dlna-ctl-protocol`, `dlna-ctl-server` and `dlna-ctl-web` are new on crates.io
 
 ---
 

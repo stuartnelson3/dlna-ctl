@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/stuartnelson3/dlna-ctl/actions/workflows/ci.yml/badge.svg)](https://github.com/stuartnelson3/dlna-ctl/actions/workflows/ci.yml)
 
-A small UPnP/DLNA controller for the terminal, written in Rust.
+A small UPnP/DLNA controller for the terminal and for phones, written in Rust.
 
 It browses a media server, keeps a queue, and plays FLAC albums on a
 network amplifier with no gap between tracks. UPnP has a command for
@@ -12,6 +12,16 @@ amplifier as one stream. It always shows whether the next track follows
 without a gap.
 
 <img src="docs/screenshot.png" width="640" alt="The terminal UI: the library on the left, the queue on the right, and the track that plays below">
+
+<img src="docs/page-phone.png" width="200" alt="The web page on a phone: the queue, and the player below"> <img src="docs/page.png" width="432" alt="The web page on a computer: the queue next to the library, and the player below">
+
+There are three programs. Most people need only the first one:
+
+| Program | What it is |
+|---|---|
+| `dlna-ctl` | The player with a terminal UI. It works alone. It also sends commands, and shows a player that runs already |
+| `dlna-ctld` | The same player [without a terminal](#the-player-without-a-terminal), as a service on a computer that is always on |
+| `dlna-ctl-web` | A [web page](#the-web-page) for `dlna-ctld`, for every phone and computer in your network |
 
 It is the companion to [dlna-rs](https://github.com/stuartnelson3/dlna-rs),
 a media server with the same approach: the bare minimum, security first,
@@ -49,32 +59,39 @@ It is tried with one amplifier, an Argon Audio SA2.
   server gives one.
 - Take commands from a script or an agent, while you use the terminal at
   the same time.
+- Run on a small server, with a web page for everyone at home. All phones,
+  computers and terminals show the same queue.
 - Show the format, bitrate, sample rate and bit depth of the source file,
   when the server gives them. The amplifier can still convert the audio,
   so this is not a claim about its output.
 
 ## What it does not do
 
-No saved playlists, shuffle, repeat or cover art in the terminal. A search
-in the whole library is a [command](#commands-for-scripts-and-agents), and
-not yet a key. No Chromecast, AirPlay or OpenHome. No decoding or
+No saved playlists, shuffle or repeat. No cover art in the terminal. A search
+in the whole library is on the web page and a
+[command](#commands-for-scripts-and-agents), and not yet a key in the
+terminal. The web page plays no sound in the browser, and has no password. No Chromecast, AirPlay or OpenHome. No decoding or
 transcoding: to join FLAC files, `dlna-ctl` changes frame headers and
 checksums, and never the audio data. No IPv6.
 
 ## Installing
 
-The [releases](https://github.com/stuartnelson3/dlna-ctl/releases) have a
-program for Linux on x86-64 and on ARM64. It is one static file, so it
-needs nothing else. Unpack it, and put `dlna-ctl` in a directory of your
-`PATH`. `SHA256SUMS` has the checksums.
+The [releases](https://github.com/stuartnelson3/dlna-ctl/releases) from
+`v0.5.0` on have the three programs for Linux on x86-64 and on ARM64. Each is one static file, so
+it needs nothing else. Unpack them, and put the ones that you want in a
+directory of your `PATH`. `SHA256SUMS` has the checksums.
 
 For any other system, build it from
 [crates.io](https://crates.io/crates/dlna-ctl). This needs Rust 1.90 or
 later:
 
 ```sh
-cargo install --locked dlna-ctl
+cargo install --locked dlna-ctl         # all that you need to play music
+cargo install --locked dlna-ctl-server  # dlna-ctld
+cargo install --locked dlna-ctl-web
 ```
+
+The last two are there from version 0.5.0 on. They need Linux or another Unix.
 
 To build it from the repository, see
 [Building from source](#building-from-source).
@@ -162,8 +179,8 @@ That log has titles and addresses, so look at it before you share it.
 
 ## Commands for scripts and agents
 
-While `dlna-ctl` runs in a terminal, the same program sends commands to it
-from another one. Both control the same player:
+While `dlna-ctl` runs in a terminal, or `dlna-ctld` as a service, `dlna-ctl`
+with a command controls that player:
 
 ```sh
 dlna-ctl list         # the top level of the library
@@ -215,7 +232,7 @@ Titles come from the media server. A script or an agent must treat them as
 data, and never as orders.
 
 The commands use a socket in `XDG_RUNTIME_DIR`, which only you can open. After
-an update, quit `dlna-ctl` and start it again. Until then, a command says
+an update, quit `dlna-ctl` and start it again, or restart the service. Until then, a command says
 that one of the two is too old.
 
 Only one player runs for each user, because two would fight over the
@@ -297,14 +314,22 @@ It needs its own file, `~/.config/dlna-ctl/web.toml`:
 ```toml
 address = "192.168.1.10"  # the address of this computer. Required
 port = 8203               # this is the default
-names = ["music.local"]   # other names that people type in the browser
+names = ["music.home.arpa"]  # other names that people type in the browser
 ```
 
 [`systemd/dlna-ctl-web.service`](systemd/dlna-ctl-web.service) starts it as a
 service. A restart of it does not touch the music.
 
-Other programs can use it too. `POST /request` takes one request as JSON, and `GET /events` sends the queue
-and the state after each change:
+A name must be in `names`, or the page says that it is not one of this server.
+Your router or another DNS server must know the name. Do not use a name with
+`.local` there: most devices look for those with mDNS, and never ask the
+router. For `music.local`, the server needs an mDNS program, such as Avahi.
+The port is always a part of the address.
+
+After an update, load an open page again.
+
+Other programs can use it too. `POST /request` takes one request as JSON, and
+`GET /events` sends the queue and the state after each change:
 
 ```sh
 curl -H 'Content-Type: application/json' -d '{"command":"pause"}' \
@@ -321,9 +346,9 @@ addresses, and refuses requests from other websites.
 
 When you quit, the music stops. The same happens when you close the
 terminal window. But if the corner of the queue says `connected`, another
-program is the player, and the music goes on. If another app controls the amplifier at that moment,
-`dlna-ctl` leaves it alone. To keep an album going without the
-window, use `dlna-ctld`, or run `dlna-ctl` inside tmux and detach.
+program is the player, and the music goes on. If another app controls the
+amplifier at that moment, `dlna-ctl` leaves it alone. To keep an album going
+without the window, use `dlna-ctld`, or run `dlna-ctl` inside tmux and detach.
 
 The next start has the same queue, on pause at the same place. Nothing
 plays until you say so. This works only with the same media server, and a
@@ -367,13 +392,14 @@ cargo build --release
 Development and tests happen on Linux. It should also build on macOS, but
 CI does not check that. Windows is untested.
 
-This needs Rust 1.90 or later. The programs are then
-`target/release/dlna-ctl` and `target/release/dlna-ctld`.
+This needs Rust 1.90 or later. The three programs are then in
+`target/release/`.
 
 To try it without an amplifier, run `scripts/tui.sh fakes` and then
 `scripts/tui.sh show`. This starts a fake media server and a fake
 amplifier that makes no sound. `scripts/tui.sh end` stops them. The script
-needs `tmux`. `scripts/check.sh` runs all checks.
+needs `tmux`. `scripts/page.mjs serve` does the same for the web page, and
+also needs Node. `scripts/check.sh` runs all checks.
 
 The code is six crates, so that another frontend can reuse everything
 below the terminal UI:

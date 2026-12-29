@@ -22,7 +22,7 @@ A small UPnP/DLNA controller in Rust. It browses a media server, queues music, a
 - `scripts/fuzz.sh SECONDS [TARGET...]` runs fuzz targets in parallel. CI runs each for 60 seconds. Name a target twice to use two random seeds. Use it after a change to a parser or to the player.
 - `scripts/tui.sh` runs the program in a hidden terminal. `fakes` starts it with a fake media server and a fake amp, `keys` presses keys, `show` prints the screen, `do` sends a command as a script would, and `end` quits. Use it after each change to the UI.
 - `cargo run -p dlna-ctl-core --example fake_devices` starts only the fakes, and prints a config file for them. They have an invented library, and make no sound. The tests in `crates/dlna-ctl-core/tests/` use the same fakes.
-- `scripts/screenshot.py` makes the picture in the README again. Run it when the UI looks different.
+- `scripts/screenshot.py` and `scripts/page.mjs pictures` make the pictures in the README again. Run them when the terminal or the page looks different.
 - `node --test crates/dlna-ctl-web/tests/rules.test.mjs` tests the rules of the web page. `scripts/page.mjs` tests the page in Chromium with the fakes, and `scripts/page.mjs DIRECTORY` also makes pictures. `scripts/page.mjs serve` runs it, to try it by hand. Use them after each change to the page.
 - To test the media controls, run `dbus-run-session -- bash`. In that shell, use `scripts/tui.sh fakes` and `playerctl -p dlna_ctl`. This does not touch the controls of the desktop.
 - `cargo run -p dlna-ctl-core --example stream_probe` plays on a real amp, to learn what it does. The rules below apply.

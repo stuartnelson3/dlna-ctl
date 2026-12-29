@@ -3,6 +3,7 @@
 // Chromium or Chrome, tmux and Node 22 or newer. It installs nothing.
 //
 //   scripts/page.mjs [DIRECTORY]   test the page, and put pictures there
+//   scripts/page.mjs pictures      make the pictures in the README again
 //   scripts/page.mjs serve         run the page until Ctrl-C, to try it by hand
 
 import assert from "node:assert/strict";
@@ -442,8 +443,27 @@ const tests = {
 
 // --- The start and the end
 
-const isServe = process.argv[2] === "serve";
-const pictures = isServe ? null : process.argv[2];
+/** For the README, with music that nobody made. */
+async function makePictures() {
+  const send = (ask) => phone.run(`fetch("/request", { method: "POST",
+    headers: { "Content-Type": "application/json" }, body: '${JSON.stringify(ask)}' }).then((r) => r.json())`);
+  await phone.until(`!document.getElementById("clear").closest("fieldset").disabled`);
+  await send({ add: { ids: ["1", "2"], mode: "replace" } });
+  await phone.until(`${text("status")} === "Playing" && document.getElementById("position").value > 1000`);
+  await send({ command: "next" });
+  await phone.until(`${text("title")} === "Rope and Tar"`);
+  await send({ command: { seek_to: 95_000 } });
+  for (const page of [phone, wide]) {
+    await page.until(`document.getElementById("position").value > 95_000 && ${text("status")} === "Playing"`);
+    await page.until(`!document.getElementById("cover").hidden && ${text("notice")} === ""`);
+  }
+  await phone.picture("page-phone");
+  await wide.picture("page");
+}
+
+const mode = process.argv[2];
+const isServe = mode === "serve";
+const pictures = isServe ? null : mode === "pictures" ? "docs" : mode;
 if (pictures) mkdirSync(pictures, { recursive: true });
 let browser, phone, other, wide, pages;
 let isOk = true;
@@ -461,7 +481,8 @@ try {
     other = await browser.open(412, 915, true);
     wide = await browser.open(1280, 800, true);
     pages = [phone, other, wide];
-    for (const [name, test] of Object.entries(tests)) {
+    if (mode === "pictures") await makePictures();
+    else for (const [name, test] of Object.entries(tests)) {
       await test();
       console.log(`ok   ${name}`);
     }
@@ -470,8 +491,10 @@ try {
   isOk = false;
   console.error(`FAILED ${error.stack}`);
   for (const page of pages ?? []) console.error(page.problems);
-  await phone?.picture("failed-phone").catch(() => {});
-  await wide?.picture("failed-wide").catch(() => {});
+  if (mode !== "pictures") {
+    await phone?.picture("failed-phone").catch(() => {});
+    await wide?.picture("failed-wide").catch(() => {});
+  }
 } finally {
   await browser?.end();
   web?.kill();

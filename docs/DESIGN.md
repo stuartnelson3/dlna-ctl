@@ -1,6 +1,14 @@
 # Design: the player
 
-This document describes how the player gives the amp music without gaps, and how it decides what to do. The stream is in `dlna-ctl-upnp`. `step` is in `player.rs` of `dlna-ctl-core`.
+This document describes how the player gives the amp music without gaps, and how it decides what to do. The stream is in `dlna-ctl-upnp`. `step` is in `player.rs` of `dlna-ctl-core`. [The protocol](#the-protocol) and [the web program](#the-web-program) are at the end.
+
+One program is the player: `dlna-ctl` alone in a terminal, or `dlna-ctld`. Everything else is a client of its socket, also the terminal UI and the media controls inside `dlna-ctl`. So all of them see the same queue, and none of them has a rule of its own.
+
+```
+browsers ── HTTP ── dlna-ctl-web ──┐
+dlna-ctl, other terminals, SSH ────┼── socket ── player ── UPnP and one stream ── amp
+dlna-ctl status, scripts, agents ──┘               └────── UPnP and files ─────── media server
+```
 
 ## Why a stream
 
