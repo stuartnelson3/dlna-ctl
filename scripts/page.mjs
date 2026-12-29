@@ -247,6 +247,21 @@ const tests = {
     assert.equal(await phone.run(text("title")), "Rope and Tar");
   },
 
+  async "the library keeps its place during a look at the queue"() {
+    await phone.size(360, 420);
+    await phone.press(`document.getElementById("tab-library")`);
+    await phone.until(row("library", "Night Bus"));
+    const top = `document.querySelector("#library .scroller").scrollTop`;
+    await phone.run(`${top} = 60`);
+    assert.equal(await phone.run(top), 60);
+    await phone.press(`document.getElementById("tab-queue")`);
+    await phone.press(`document.getElementById("tab-library")`);
+    await phone.until(row("library", "Night Bus"));
+    assert.equal(await phone.run(top), 60);
+    await phone.press(`document.getElementById("tab-queue")`);
+    await phone.size(360, 640);
+  },
+
   async "the queue changes by its menu"() {
     await phone.press(`${row("queue", "Lanterns")}.querySelector(".more")`);
     await phone.press(button("Move up"));

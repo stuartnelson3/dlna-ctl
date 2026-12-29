@@ -29,6 +29,10 @@ export class Rows {
     this.draw();
   }
 
+  isOnScreen() {
+    return this.#scroller.clientHeight > 0;
+  }
+
   top() {
     return this.#scroller.scrollTop;
   }

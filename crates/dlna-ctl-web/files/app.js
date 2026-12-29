@@ -488,7 +488,8 @@ $("back").onclick = () => {
 };
 
 function navigate() {
-  if (list) list.top = libraryRows.top();
+  // A list that is not on the screen has no place.
+  if (list && libraryRows.isOnScreen()) list.top = libraryRows.top();
   const route = rules.route(location.hash);
   document.body.dataset.view = route.view;
   // On a wide screen, the library is next to the queue.
