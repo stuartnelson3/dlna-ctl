@@ -330,6 +330,7 @@ Each of these is a way for a simpler design to fail. Each one needs a test.
 | Another remote pauses a joined stream | Rule 5. Only our resume can go on |
 | Fault 701 or 705 after `SetUri`, `Play` or `Pause` | Three retries, 500 ms apart, then an error in the snapshot |
 | Amp is unreachable | `Offline`. Poll again after 1, 2, 4, and so on up to 30 s. The next good poll goes through the rules above |
+| The user wants something while the amp is unreachable | The player refuses it, and polls at once, but not more than once a second. The waits then begin again with 1 s, because an amp that was just switched on needs a moment. The refused command is not sent later |
 | Missing, `NOT_IMPLEMENTED` or zero duration | `None`. For a direct track, rule 2 then cannot find an end |
 
 A zero position is a real value at the start of a stream. Only a zero duration becomes `None`.

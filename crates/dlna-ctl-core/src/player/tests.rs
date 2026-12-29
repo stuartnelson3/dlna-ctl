@@ -1440,6 +1440,51 @@ fn an_amp_that_does_not_answer_gets_fewer_polls() {
 }
 
 #[test]
+fn a_refused_command_looks_for_the_amp_at_once() {
+    let mut sim = Sim::new(tracks(1));
+    for _ in 0..7 {
+        sim.wait_for_poll();
+        sim.reply(NO_REPLY);
+    }
+    // The amp is off for hours, and the next try is up to 30 s away. Then
+    // someone switches it on and presses play.
+    sim.now += seconds(3);
+    assert_eq!(sim.requests_of(Command::Play), ["Poll"]);
+    assert_eq!(sim.state.error, Some(PlayerError::Offline));
+    // It is still busy with its own start.
+    let mut waits = Vec::new();
+    for _ in 0..3 {
+        let sent = sim.now;
+        sim.reply(NO_REPLY);
+        sim.wait_for_poll();
+        waits.push((sim.now - sent).as_secs());
+    }
+    assert_eq!(waits, [1, 2, 4]);
+    // The old command does not come back.
+    assert_eq!(changes(&sim.poll(Stopped, None, None)), [""; 0]);
+    assert_eq!(sim.state.phase, Phase::Idle);
+    // The next one works, and the amp kept its volume.
+    assert_eq!(volume_of_start(&mut sim, Some(24)), None);
+}
+
+#[test]
+fn a_held_key_does_not_flood_an_amp_that_is_off() {
+    let mut sim = Sim::new(tracks(1));
+    sim.wait_for_poll();
+    sim.reply(NO_REPLY);
+    let start = sim.now;
+    let mut tries = 0;
+    while sim.now < start + seconds(10) {
+        sim.now += Duration::from_millis(30);
+        if !sim.command(Command::VolumeUp).is_empty() {
+            sim.reply(NO_REPLY);
+            tries += 1;
+        }
+    }
+    assert!((8..=10).contains(&tries), "{tries}");
+}
+
+#[test]
 fn a_report_in_whole_seconds_does_not_hold_the_audio_back() {
     let mut sim = Sim::joined(tracks(1));
     sim.hears(Playing, 1);

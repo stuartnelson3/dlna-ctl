@@ -235,7 +235,7 @@ The brief is `SPEC-SERVER.md`. It is local and not in git. It splits the program
 ### S1: Protocol and daemon
 
 - [x] The player writes no volume while something else uses the amp
-- [ ] A command that was refused because the amp was offline causes a new try
+- [x] A command that was refused because the amp was offline causes a new try
 - [ ] A lock decides which program is the player
 - [ ] `dlna-ctl-protocol`: messages, limits, the connection and the client
 - [ ] `dlna-ctl-server`: the socket and the saved queue, with the new protocol

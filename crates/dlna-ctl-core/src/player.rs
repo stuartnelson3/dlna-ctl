@@ -655,6 +655,7 @@ impl PlayerState {
             }
             _ if self.is_offline() => {
                 self.error = Some(PlayerError::Offline);
+                self.try_again_soon();
                 return;
             }
             _ => {}
@@ -1101,6 +1102,18 @@ impl PlayerState {
                     self.polled(&poll, effects);
                 }
             }
+        }
+    }
+
+    /// Someone wants the amp now, and perhaps switched it on. It can still be
+    /// busy with its own start, so the waits begin again with the shortest.
+    fn try_again_soon(&mut self) {
+        if let Link::Offline { retry_at, delay } = &mut self.link {
+            let last_try = retry_at.saturating_sub(*delay);
+            // A held key must not cause a flood.
+            let next = self.now.max(last_try + FIRST_BACKOFF);
+            *retry_at = next.min(*retry_at);
+            *delay = FIRST_BACKOFF / 2;
         }
     }
 
