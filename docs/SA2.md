@@ -234,6 +234,17 @@ The headless example and the terminal program played these on 2026-12-27. The ch
 - After a seek, the position is the new one at once. The state stays `PLAYING` for a moment, then it is `TRANSITIONING` for about 4 s.
 - At the end of a track, the state is `TRANSITIONING` for about 1.5 s, then `STOPPED`. `TrackURI` becomes empty.
 
+### Standby
+
+Seen on 2026-12-29. `dlna-ctld` ran on the server the whole time, and asked for the state every two seconds.
+
+- **The questions do not keep the amp awake.** The user found it in standby in the evening. Nobody noted when it went there.
+- **It answers in standby**, as usual: `STOPPED`, and the volume from before. An answer took about 15 to 60 ms.
+- **`Play` wakes it.** The user pressed play in the terminal, and the music came. The states were `TRANSITIONING`, `STOPPED` for about 2 s, `TRANSITIONING`, and `PLAYING` about 12 s after the first reaction. Without standby, it is 4.5 to 9.5 s. Meanwhile, one answer took up to 0.7 s.
+- **The rule for the volume after a long silence worked.** The volume was 24 before. The player set it to `start_volume`, which is 10, before the amp started.
+
+So the player needs no slower questions while nothing plays.
+
 ### Faults
 
 - `SetNextAVTransportURI` with empty metadata returns 402, `Invalid Argument`. With a real URL, `NextURI` changed all the same.
