@@ -32,6 +32,10 @@ pub(crate) fn check(events: impl IntoIterator<Item = Event>) {
             Event::Press(key) => checker.press(key),
             Event::Wait(time) => {
                 checker.now += Duration::from_millis(time.into());
+                if time.is_multiple_of(97) {
+                    checker.now += LONG_SILENCE;
+                    checker.volume_reasons += 1;
+                }
                 checker.send(Input::Tick, false);
             }
             Event::Answer(kind, value) => checker.answer(kind, value),
@@ -46,9 +50,13 @@ struct Checker {
     state: PlayerState,
     now: Duration,
     pending: Option<(u64, AmpRequest)>,
-    /// The reasons for a new volume: a key press, a start or an outage.
+    /// The reasons for a new volume: a key press, a start, an outage or a long
+    /// silence.
     volume_reasons: usize,
     volume_writes: usize,
+    volume_presses: usize,
+    /// The writes while nothing of ours is on the amp.
+    quiet_writes: usize,
     /// Whether the player looked at the volume since the last outage.
     knows_volume: bool,
     is_port_open: bool,
@@ -71,6 +79,8 @@ impl Checker {
             pending: None,
             volume_reasons: 1,
             volume_writes: 0,
+            volume_presses: 0,
+            quiet_writes: 0,
             knows_volume: false,
             is_port_open: false,
             has_stream: false,
@@ -119,6 +129,7 @@ impl Checker {
             Command::VolumeUp | Command::VolumeDown | Command::VolumeTowards(_)
         ) {
             self.volume_reasons += 1;
+            self.volume_presses += 1;
         }
         // These change what comes next, and never what plays now.
         let is_order = matches!(
@@ -258,7 +269,14 @@ impl Checker {
                         self.stops_after_shutdown += 1;
                     }
                     match request {
-                        AmpRequest::SetVolume(_) => self.volume_writes += 1,
+                        AmpRequest::SetVolume(_) => {
+                            self.volume_writes += 1;
+                            let is_ours = matches!(
+                                self.state.phase,
+                                Phase::Starting(_) | Phase::Following(_)
+                            );
+                            self.quiet_writes += usize::from(!is_ours);
+                        }
                         AmpRequest::GetVolume => self.knows_volume = true,
                         AmpRequest::Play => assert!(self.knows_volume),
                         _ => {}
@@ -299,6 +317,7 @@ impl Checker {
             }
         }
         assert!(self.volume_writes <= self.volume_reasons);
+        assert!(self.quiet_writes <= self.volume_presses);
         assert!(self.stops_after_shutdown <= 1);
         let state = &self.state;
         // A wait for the media server has an end.

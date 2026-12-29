@@ -405,7 +405,8 @@ fn a_lost_range_does_not_turn_off_the_volume_check() {
     fakes.amp.lock().volume = 40;
     fakes.amp.lock().broken_ranges = 1;
     let mut player = Player::on(fakes);
-    player.wait("the start volume", |now| now.volume == Some(20));
+    // Before the first sound, the amp keeps its own.
+    player.wait("the amp", |now| now.volume == Some(40));
     player.play_album();
     player.wait("the music", |now| now.playback == Playback::Playing);
     assert_eq!(

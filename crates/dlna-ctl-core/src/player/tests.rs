@@ -728,7 +728,6 @@ fn a_removed_track_whose_play_got_lost_does_not_come_back() {
         assert_eq!(sim.state.queue.entries().len(), 2);
         // It is back, and the next poll does not tell.
         sim.hears(Transitioning, 0);
-        sim.volume(Some(24));
         assert_eq!(changes(&sim.command(command)), ["Stop"]);
         sim.accept();
         assert_eq!(sim.hears(Playing, 3), []);
@@ -1909,24 +1908,70 @@ fn a_key_press_is_one_step_of_volume() {
     );
 }
 
-/// What a new player asks for first, if the amp has this volume.
-fn first_volume(volume: Option<u16>, rules: VolumeRules) -> Option<u16> {
+/// A player with these rules, one track, and an amp that is quiet.
+fn with_rules(rules: VolumeRules) -> Sim {
     let mut sim = Sim {
         state: PlayerState::new(rules),
         now: Duration::ZERO,
         looks_at_volume: true,
     };
     sim.command(Command::Add(tracks(1)));
-    // Not even a quick user hears the old volume.
-    sim.command(Command::Play);
-    assert_eq!(sim.in_flight(), Some(AmpRequest::GetVolume));
-    sim.volume(volume);
-    let Some(AmpRequest::SetVolume(new)) = sim.in_flight() else {
-        return None;
-    };
-    let effects = sim.accept();
+    sim.poll(Stopped, None, None);
+    sim
+}
+
+const START_AT_20: VolumeRules = VolumeRules {
+    start: Some(20),
+    max: None,
+};
+
+/// Answers everything for a time in which the amp is quiet. Gives the
+/// requests that change something.
+fn stay_quiet(sim: &mut Sim, time: Duration, volume: u16) -> Vec<String> {
+    let end = sim.now + time;
+    let mut sent = Vec::new();
+    while sim.now < end {
+        let effects = match sim.in_flight() {
+            Some(AmpRequest::Poll) => sim.poll(Stopped, None, None),
+            Some(AmpRequest::GetVolume) => sim.volume(Some(volume)),
+            Some(_) => sim.accept(),
+            None => {
+                sim.now += time / 20;
+                sim.send(Input::Tick)
+            }
+        };
+        sent.extend(changes(&effects));
+    }
+    while sim.in_flight().is_some() {
+        sim.volume(Some(volume));
+    }
+    sent
+}
+
+/// Presses play. Gives the new volume, if the player sets one before it opens
+/// the stream.
+fn volume_of_start(sim: &mut Sim, volume: Option<u16>) -> Option<u16> {
+    let mut effects = sim.command(Command::Play);
+    let mut new = None;
+    for _ in 0..4 {
+        effects = match sim.in_flight() {
+            Some(AmpRequest::GetVolume) => sim.volume(volume),
+            Some(AmpRequest::SetVolume(volume)) => {
+                assert_eq!(new.replace(volume), None);
+                sim.accept()
+            }
+            Some(AmpRequest::Poll) => sim.poll(Stopped, None, None),
+            Some(other) => panic!("{other:?}"),
+            None => break,
+        };
+    }
     assert_eq!(sim.opened_at(&effects).0, sim.entry(0).id);
-    Some(new)
+    new
+}
+
+/// What a new player sets before its first sound, if the amp has this volume.
+fn first_volume(volume: Option<u16>, rules: VolumeRules) -> Option<u16> {
+    volume_of_start(&mut with_rules(rules), volume)
 }
 
 #[test]
@@ -1944,43 +1989,163 @@ fn a_start_sets_the_volume() {
 }
 
 #[test]
-fn an_amp_that_comes_back_louder_gets_its_old_volume() {
+fn a_player_that_plays_nothing_leaves_the_volume_alone() {
+    // A record plays on the amp, and the player starts.
+    let mut sim = with_rules(START_AT_20);
+    assert_eq!(stay_quiet(&mut sim, seconds(60), 45), [""; 0]);
+    assert_eq!(sim.state.volume, Some(45));
+    // Its first sound still gets the volume of the start.
+    assert_eq!(volume_of_start(&mut sim, Some(45)), Some(20));
+}
+
+/// The amp goes away at this volume, and comes back while nothing of ours
+/// plays.
+fn go_away(sim: &mut Sim, volume: u16) {
+    sim.looks_at_volume = true;
+    sim.wait_for_poll();
+    sim.state.volume = Some(volume);
+    sim.reply(NO_REPLY);
+    sim.wait_for_poll();
+    sim.poll(Stopped, None, None);
+}
+
+#[test]
+fn an_amp_that_comes_back_louder_gets_its_old_volume_before_the_next_sound() {
     // From a real run on the SA2. Its UPnP service stopped, and came back with
     // a volume of 40 in place of 12.
     for (now, expected) in [(40, Some(12)), (12, None), (8, None)] {
         let mut sim = Sim::joined(tracks(1));
-        sim.state.volume = Some(12);
         sim.command(Command::Pause);
         sim.accept();
-        sim.wait_for_poll();
-        sim.reply(NO_REPLY);
-        sim.now += seconds(2);
-        sim.send(Input::Tick);
-        // The volume comes before all other things.
-        assert_eq!(names(&sim.poll(Stopped, None, None)), ["GetVolume"]);
-        assert_eq!(sim.command(Command::Play), []);
-        let mut effects = sim.volume(Some(now));
-        if let Some(expected) = expected {
-            assert_eq!(sim.in_flight(), Some(AmpRequest::SetVolume(expected)));
-            effects = sim.accept();
-        }
-        assert_eq!(sim.opened_at(&effects).0, sim.entry(0).id);
+        go_away(&mut sim, 12);
+        // Until then, someone can listen to a record.
+        assert_eq!(stay_quiet(&mut sim, seconds(60), now), [""; 0]);
+        assert_eq!(volume_of_start(&mut sim, Some(now)), expected);
     }
 }
 
 #[test]
-fn a_volume_that_did_not_arrive_is_set_later() {
-    let mut sim = Sim::new(vec![]);
+fn the_lowest_volume_before_an_outage_counts() {
+    let mut sim = Sim::new(tracks(1));
+    for volume in [12, 40, 8, 40] {
+        go_away(&mut sim, volume);
+    }
+    assert_eq!(volume_of_start(&mut sim, Some(40)), Some(8));
+}
+
+#[test]
+fn an_amp_that_comes_back_louder_during_our_music_gets_its_old_volume_at_once() {
+    let mut sim = Sim::joined(tracks(1));
     sim.state.volume = Some(12);
-    sim.wait_for_poll();
-    sim.reply(NO_REPLY);
     for _ in 0..2 {
         sim.wait_for_poll();
-        sim.poll(Stopped, None, None);
+        sim.reply(NO_REPLY);
+        let port = sim.port();
+        sim.wait_for_poll();
+        let effects = sim.poll(Playing, Some(port.as_str()), Some(20));
+        assert_eq!(names(&effects), ["GetVolume"]);
         sim.volume(Some(40));
         assert_eq!(sim.in_flight(), Some(AmpRequest::SetVolume(12)));
+        // It goes away again, so the next try comes later.
         sim.reply(NO_REPLY);
     }
+}
+
+#[test]
+fn another_app_keeps_its_volume_until_it_stops() {
+    let mut sim = with_rules(START_AT_20);
+    sim.volume(Some(10));
+    sim.wait_for_poll();
+    sim.poll(Playing, Some("other"), Some(5));
+    sim.now += seconds(5);
+    for _ in 0..4 {
+        match sim.in_flight() {
+            Some(AmpRequest::Poll) => sim.poll(Playing, Some("other"), Some(9)),
+            Some(_) => sim.volume(Some(10)),
+            None => sim.send(Input::Tick),
+        };
+    }
+    while sim.in_flight().is_some() {
+        sim.volume(Some(10));
+    }
+    // The other app is quiet, so the volume of our start is louder. First it
+    // must stop.
+    assert_eq!(sim.requests_of(Command::Play), ["Stop"]);
+    assert_eq!(names(&sim.accept()), ["GetVolume"]);
+    sim.volume(Some(10));
+    assert_eq!(sim.in_flight(), Some(AmpRequest::SetVolume(20)));
+}
+
+#[test]
+fn a_volume_that_someone_chose_stays() {
+    // The amp was away at 12, and comes back with 40.
+    for (command, chosen) in [
+        (Command::VolumeUp, Some(42)),
+        (Command::VolumeDown, Some(38)),
+        (Command::VolumeTowards(15), Some(15)),
+        // The person saw this value and wants it.
+        (Command::VolumeTowards(40), None),
+    ] {
+        let mut sim = Sim::new(tracks(1));
+        go_away(&mut sim, 12);
+        stay_quiet(&mut sim, seconds(10), 40);
+        assert_eq!(sim.requests_of(command.clone()), ["GetVolume"]);
+        sim.volume(Some(40));
+        let new = match sim.in_flight() {
+            Some(AmpRequest::SetVolume(volume)) => Some(volume),
+            _ => None,
+        };
+        assert_eq!(new, chosen, "{command:?}");
+        if new.is_some() {
+            sim.accept();
+        }
+        let now = Some(new.unwrap_or(40));
+        assert_eq!(volume_of_start(&mut sim, now), None, "{command:?}");
+    }
+}
+
+#[test]
+fn a_start_after_a_long_silence_is_not_loud() {
+    let quiet = |hours: u64, volume, command: Option<Command>| {
+        let mut sim = with_rules(START_AT_20);
+        volume_of_start(&mut sim, Some(20));
+        sim.start_joined();
+        // The evening gets louder, and ends.
+        sim.command(Command::Pause);
+        sim.accept();
+        if let Some(command) = command {
+            stay_quiet(&mut sim, seconds(3 * 3600), volume);
+            sim.command(command);
+            while sim.in_flight().is_some() {
+                sim.volume(Some(volume));
+            }
+        }
+        assert_eq!(stay_quiet(&mut sim, seconds(hours * 3600), volume), [""; 0]);
+        volume_of_start(&mut sim, Some(volume))
+    };
+    assert_eq!(quiet(5, 45, None), None);
+    assert_eq!(quiet(7, 45, None), Some(20));
+    // It never gets louder by itself.
+    assert_eq!(quiet(7, 8, None), None);
+    // A person who touches the volume starts the time again.
+    let same = Some(Command::VolumeTowards(45));
+    assert_eq!(quiet(5, 45, same.clone()), None);
+    assert_eq!(quiet(7, 45, same), Some(20));
+}
+
+#[test]
+fn long_music_is_no_silence() {
+    let mut sim = with_rules(START_AT_20);
+    volume_of_start(&mut sim, Some(20));
+    sim.start_joined();
+    sim.looks_at_volume = false;
+    for hour in 0..8 {
+        sim.now += seconds(3600);
+        sim.send(Input::Tick);
+        let port = sim.port();
+        sim.poll(Playing, Some(port.as_str()), Some(hour * 3600));
+    }
+    assert_eq!(sim.state.volume_check, None);
 }
 
 #[test]

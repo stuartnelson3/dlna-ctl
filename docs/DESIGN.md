@@ -191,7 +191,7 @@ Every request returns exactly one result, including on timeout. Each stream has 
 When the slot is free, `next_effect` picks the first of these that applies:
 
 1. Stop
-2. Start a stream: `Stop` if the amp plays, then `SetUri`, then `Play`
+2. Start a stream: `Stop` if the amp plays, then the check of the volume, then `SetUri`, then `Play`
 3. Pause or resume, for a direct track. For a joined stream, a pause is a stop and a resume is a start
 4. Seek, for a direct track
 5. Volume
@@ -385,9 +385,20 @@ The amp drives speakers directly, so a wrong value is loud.
 - The player also reads the volume every two seconds, because someone can change it at the amp.
 - For one second after a change, the player uses its own value, because the SA2 still reports the old one. Without this, a `+` just after a large step down would jump back up.
 - If the read fails, there is no write. A failed write is not sent again.
-- **At the start of the program**, the player sets the volume to `start_volume`, which is 20 if the user says nothing. It is never above `max_volume`.
-- **After an outage**, the player reads the volume. If it is louder than before, the player sets the old one. The SA2 came back with 40 in place of 12, see `docs/SA2.md`. A person can also make it louder during the outage, and then this undoes it.
-- Both come before each other request, except for `Stop`. So nothing plays at a wrong volume. A renderer without a volume plays as usual.
+
+The player also checks the volume by itself. **The check waits until our next sound**, because someone can listen to a record on the same amp. It then comes after a `Stop` and before each other request, so nothing plays at a wrong volume. A renderer without a volume plays as usual.
+
+| Reason for a check | The volume before our next sound |
+|---|---|
+| The start of the program | `start_volume`, which is 20 if the user says nothing. Never above `max_volume` |
+| An outage of the amp | Not louder than before. The SA2 came back with 40 in place of 12, see `docs/SA2.md`. A person can also make it louder during the outage, and then this undoes it |
+| 6 hours without our music | Not louder than `start_volume`. A program can run for weeks, and nobody remembers how loud it was the evening before |
+
+- **If our stream is on the amp**, the check comes at once. This is so after an outage in the middle of the music. A direct track on pause counts as ours.
+- **If another app plays**, its music stops before the check. Otherwise the check could make that app louder.
+- **If two checks wait**, the lower volume counts.
+- **A change by the user cancels the check**, and starts the 6 hours again. The user saw the value and chose. A change at the amp itself does not count.
+- The 6 hours do not pass while the computer sleeps.
 
 ### The queue from the last time
 
@@ -463,7 +474,8 @@ The random tests of `step` check these invariants:
 - The cursor is valid.
 - At most one request to the amp is in flight.
 - At a change to the wanted track inside a stream, `step` sends nothing to the amp.
-- Each volume write has one reason: a key press, the start, or an outage.
+- Each volume write has one reason: a key press, the start, an outage, or a long silence.
+- While nothing of ours is on the amp, each volume write follows a key press.
 - After a start and after an outage, `Play` comes only after a look at the volume.
 - While `Detached`, only a user action causes an effect other than a poll.
 - The port is open only in `Starting`.

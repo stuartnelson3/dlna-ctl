@@ -120,9 +120,10 @@ Titles, artists, albums, device names, fault descriptions and the amp's `Sink` v
 
 The amp drives speakers directly. A wrong value can hurt ears and damage speakers.
 
-- Three things cause a volume write: a request of the user, the start, and an outage. A track change never does.
+- Four things cause a volume write: a request of the user, the first sound, an outage, and a long silence. A track change never does.
+- **While nothing of ours is on the amp, only a request of the user writes a volume.** Someone can listen to a record then.
 - The media controls of the desktop and a script ask for a volume, and not for a step. The volume goes down at once, but up by at most 5 for each request, and never above `max_volume`. A program that sends many requests can still reach `max_volume`, so set it.
-- The start sets `start_volume`, 20 by default. After an outage, the volume can only go down, to the value from before. Nothing plays before this is done.
+- The first sound gets `start_volume`, 20 by default. After an outage, the volume can only go down, to the value from before. After 6 hours without our music, it can only go down, to `start_volume`. Nothing plays before this is done.
 - One press is one step of 2. Presses made while a change is in flight are ignored.
 - The program reads the volume first. If the read fails, it does not write.
 - The value stays inside the amp's range and under `max_volume`.

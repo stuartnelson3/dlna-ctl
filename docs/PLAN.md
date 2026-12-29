@@ -228,6 +228,42 @@ Write the results to `docs/SA2.md`.
 
 ---
 
+## The player as a service
+
+The brief is `SPEC-SERVER.md`. It is local and not in git. It splits the program into a player that runs as a service, and clients: the terminal, the commands for scripts, and a web page.
+
+### S1: Protocol and daemon
+
+- [x] The player writes no volume while something else uses the amp
+- [ ] A command that was refused because the amp was offline causes a new try
+- [ ] A lock decides which program is the player
+- [ ] `dlna-ctl-protocol`: messages, limits, the connection and the client
+- [ ] `dlna-ctl-server`: the socket and the saved queue, with the new protocol
+- [ ] The commands for scripts use the protocol, and print the same as before
+- [ ] The restore of the queue does not give up
+- [ ] `dlna-ctld`, with a user unit for systemd
+- [ ] On the real amp: a night, a record that plays, and standby. Record it in `docs/SA2.md`
+
+**Exit criterion:** the service ran overnight on the server, and a restart of it does not change the volume of a record. Stop here and report.
+
+### S2: The terminal as a client
+
+The terminal talks to a player only through the protocol. Without a service, it starts its own player. Stop here and report.
+
+### S3: HTTP
+
+`dlna-ctl-web`, with every control and limit, but no real page.
+
+### S4: The page
+
+For a phone first. Stop here and report.
+
+### S5: Finish
+
+Documents, the release of all three programs, and version 0.5.0.
+
+---
+
 ## Later
 
 Ideas to consider. Not part of any milestone, and not a promise. Decide on each one before work starts.

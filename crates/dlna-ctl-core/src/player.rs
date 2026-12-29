@@ -31,6 +31,8 @@ const POLL_PLAYING: Duration = Duration::from_secs(1);
 const POLL_IDLE: Duration = Duration::from_secs(2);
 /// Someone can change the volume at the amp.
 const READ_VOLUME: Duration = Duration::from_secs(2);
+/// After this time without our music, nobody remembers how loud it was.
+const LONG_SILENCE: Duration = Duration::from_secs(6 * 60 * 60);
 const RETRY_AFTER: Duration = Duration::from_millis(500);
 const MAX_RETRIES: u32 = 3;
 const FIRST_BACKOFF: Duration = Duration::from_secs(1);
@@ -474,18 +476,20 @@ enum Link {
 /// The wishes of the user for the volume.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct VolumeRules {
-    /// The volume at the start of the program.
+    /// The volume of the first sound. After a long silence, the most for the
+    /// next one.
     pub start: Option<u16>,
     /// A limit below the one of the amp.
     pub max: Option<u16>,
 }
 
-/// What the volume must be before anything plays.
+/// What the volume must be before our next sound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum VolumeCheck {
-    /// At the start of the program.
+    /// The first sound of the program.
     Exactly(u16),
-    /// After an outage. The SA2 can come back with another volume.
+    /// After an outage, because the SA2 can come back with another volume. And
+    /// after a long silence.
     AtMost(u16),
 }
 
@@ -536,8 +540,11 @@ pub struct PlayerState {
     pub(crate) amp_max_volume: Option<u16>,
     volume_rules: VolumeRules,
     volume_wanted: Option<VolumeChange>,
-    /// It waits until the amp has the right volume.
+    /// It waits for our next sound, because something else can use the amp
+    /// until then, such as a record.
     volume_check: Option<VolumeCheck>,
+    /// When our music last played, or someone last chose a volume.
+    volume_known_at: Duration,
     read_volume_at: Duration,
     /// Until then, our own value is the right one.
     volume_settles_at: Duration,
@@ -581,6 +588,7 @@ impl PlayerState {
             volume_rules,
             volume_wanted: None,
             volume_check: volume_rules.start.map(VolumeCheck::Exactly),
+            volume_known_at: Duration::ZERO,
             read_volume_at: Duration::ZERO,
             volume_settles_at: Duration::ZERO,
             error: None,
@@ -607,6 +615,7 @@ impl PlayerState {
     // What do we now know and want?
 
     fn observe(&mut self, input: Input, effects: &mut Vec<Effect>) {
+        self.check_long_silence();
         match input {
             Input::Tick => {}
             Input::Command(command) if self.shutdown.is_none() => self.command(command),
@@ -973,6 +982,39 @@ impl PlayerState {
         self.volume_wanted.get_or_insert(change);
     }
 
+    /// Asks for this volume or less before the next sound.
+    fn check_at_most(&mut self, volume: u16) {
+        self.volume_check = Some(match self.volume_check {
+            Some(VolumeCheck::AtMost(other)) => VolumeCheck::AtMost(volume.min(other)),
+            Some(VolumeCheck::Exactly(start)) => VolumeCheck::Exactly(start),
+            None => VolumeCheck::AtMost(volume),
+        });
+    }
+
+    fn check_long_silence(&mut self) {
+        let is_long = self.now.saturating_sub(self.volume_known_at) >= LONG_SILENCE;
+        if self.is_playing() {
+            self.volume_known_at = self.now;
+        } else if is_long {
+            self.volume_known_at = self.now;
+            if let Some(start) = self.volume_rules.start {
+                self.check_at_most(start);
+            }
+        }
+    }
+
+    /// Whether the volume must be right now. Before a start, the amp must be
+    /// quiet, so that nobody hears the change in the music of another app.
+    fn is_volume_check_due(&self) -> bool {
+        let is_ours = match &self.phase {
+            Phase::Starting(starting) => starting.stage != Stage::Clear || !self.has_sound(),
+            Phase::Following(_) => true,
+            _ => false,
+        };
+        let is_possible = !self.is_offline() && self.shutdown.is_none();
+        self.volume_check.is_some() && is_ours && is_possible
+    }
+
     fn shut_down(&mut self) {
         if self.shutdown.is_some() {
             return;
@@ -1034,6 +1076,7 @@ impl PlayerState {
                 self.volume_wanted
                     .take_if(|wanted| matches!(wanted, VolumeChange::To(_)));
                 self.volume_check = None;
+                self.volume_known_at = self.now;
                 match result {
                     Err(AmpError::Fault(code)) => self.error = Some(PlayerError::Refused(code)),
                     _ => {
@@ -1076,8 +1119,9 @@ impl PlayerState {
         self.volume_settles_at = Duration::ZERO;
         // Someone can also make it louder by hand in the meantime. That is
         // the safe mistake.
-        let last = self.volume.or(self.volume_rules.start);
-        self.volume_check = self.volume_check.or_else(|| last.map(VolumeCheck::AtMost));
+        if let Some(last) = self.volume.or(self.volume_rules.start) {
+            self.check_at_most(last);
+        }
         match &mut self.phase {
             Phase::Following(following) => {
                 following.pause_wanted = None;
@@ -1190,7 +1234,9 @@ impl PlayerState {
         self.volume = volume;
         self.amp_max_volume = range.map(|range| range.max).or(self.amp_max_volume);
         let max = self.volume_rules.max;
-        if let Some(check) = self.volume_check {
+        if let Some(check) = self.volume_check
+            && self.is_volume_check_due()
+        {
             self.volume_wanted = volume
                 .zip(range)
                 .and_then(|(volume, range)| checked_volume(check, volume, range, max))
@@ -1208,6 +1254,9 @@ impl PlayerState {
             return;
         };
         self.volume_wanted = changed_volume(change, volume, range, max).map(VolumeChange::To);
+        // Someone saw this volume and chose it.
+        self.volume_check = None;
+        self.volume_known_at = self.now;
     }
 
     /// The start failed. Nothing must play later by surprise.
@@ -1672,25 +1721,25 @@ impl PlayerState {
             let halt = halt.clone();
             self.phase = halt.phase();
         }
+        // The music of another app stops before anything else.
+        if matches!(&self.phase, Phase::Starting(starting) if starting.stage == Stage::Clear)
+            && has_sound
+        {
+            return Some(self.request(AmpRequest::Stop));
+        }
         // Before any sound.
-        let needs_check = self.volume_check.is_some() && self.shutdown.is_none();
-        if needs_check && !self.is_offline() {
+        if self.is_volume_check_due() {
             return Some(self.request(match self.volume_wanted {
                 Some(VolumeChange::To(volume)) => AmpRequest::SetVolume(volume),
                 _ => AmpRequest::GetVolume,
             }));
         }
         // While the amp is offline and after a quit, nothing below is wanted.
-        if let Phase::Starting(starting) = &mut self.phase {
-            // The old music can stop at once.
-            if starting.stage == Stage::Clear && has_sound {
-                return Some(self.request(AmpRequest::Stop));
-            }
-            if self.now >= starting.not_before
-                && let Some(effect) = self.next_of_start()
-            {
-                return Some(effect);
-            }
+        if let Phase::Starting(starting) = &self.phase
+            && self.now >= starting.not_before
+            && let Some(effect) = self.next_of_start()
+        {
+            return Some(effect);
         }
         if let Phase::Following(following) = &mut self.phase {
             if self.now >= following.pause_not_before

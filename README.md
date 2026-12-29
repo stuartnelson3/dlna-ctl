@@ -101,7 +101,7 @@ interface = "eth0"   # if a VPN or a Docker bridge gets the traffic
 timeout = "3s"
 
 [player]
-start_volume = 20    # set at each start. This is the default
+start_volume = 20    # for the first sound. This is the default
 max_volume = 60      # a key press never goes above this
 remember_queue = true  # the next start has the same queue. This is the default
 queue_file = "/home/me/queue"  # not ~/.local/state/dlna-ctl/queue
@@ -147,9 +147,12 @@ another file that is not FLAC stops, because the amplifier reads it by
 itself. `dlna-rs` up to `v0.5.1` answers "not found" until its first scan
 ends, and that also stops the music.
 
-Each start sets the volume to 20, or to your `start_volume`. If the
-amplifier restarts and comes back louder, `dlna-ctl` sets the old volume
-before it plays anything.
+Before its first sound, `dlna-ctl` sets the volume to 20, or to your
+`start_volume`. If the amplifier restarts and comes back louder, the next
+sound gets the old volume. After six hours without music from `dlna-ctl`,
+the next sound is not louder than `start_volume`. While something else
+uses the amplifier, such as a record, only your key press changes the
+volume.
 
 To find a problem, use `--log-file PATH`. Set `RUST_LOG=debug` for more.
 That log has titles and addresses, so look at it before you share it.
