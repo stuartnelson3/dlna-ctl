@@ -31,7 +31,8 @@ use crate::{convert, text};
 /// How many requests for the library can be in progress for one client.
 const MAX_LIBRARY: usize = 8;
 /// How many commands can wait for their reply to one client. The next one
-/// waits in the socket.
+/// waits in the socket. An addition counts here, because the player does one
+/// after the other.
 const MAX_COMMANDS: usize = 64;
 /// How long to wait for the amp to confirm a volume.
 const VOLUME_LIMIT: Duration = Duration::from_secs(1);
@@ -185,7 +186,7 @@ impl Service {
             let number = request.number;
             let is_for_library = matches!(
                 request.ask,
-                Ask::Add { .. } | Ask::Browse { .. } | Ask::List { .. } | Ask::Search { .. }
+                Ask::Browse { .. } | Ask::List { .. } | Ask::Search { .. }
             );
             let place = if is_for_library {
                 Arc::clone(&library).try_acquire_owned().ok()
@@ -625,6 +626,27 @@ mod tests {
         let error = failure(client.ask(Ask::Search { words }).await);
         assert_eq!(error, "there is no word to search for");
         assert!(client.view().await.is_ok());
+    }
+
+    /// Someone goes down a list and adds each track.
+    #[tokio::test]
+    async fn many_quick_additions_are_not_too_many_requests() {
+        let player = Player::new();
+        let client = player.client().await;
+        let add = |number: usize| Ask::Add {
+            ids: vec![ObjectId::new(format!("track {number}"))],
+            mode: AddMode::Append,
+        };
+        // They wait in one line, so the library still has room.
+        let asks = (0..4 * MAX_LIBRARY).map(add).chain([list()]);
+        let answers: Vec<_> = asks.map(|ask| client.ask(ask)).collect();
+        // The media server says nothing. Only a refusal would come now.
+        assert!(client.view().await.is_ok());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        for answer in answers {
+            let answer = timeout(Duration::ZERO, answer).await;
+            assert!(answer.is_err(), "{answer:?}");
+        }
     }
 
     #[tokio::test]

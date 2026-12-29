@@ -151,7 +151,7 @@ The program opens a Unix socket in `XDG_RUNTIME_DIR`. The same program, started 
 - Every program of the same user can do what the keys do, which includes the queue. It cannot quit the program, change the config or play a URL. The volume has the limits above.
 - **Each side limits a message before it is in memory.** A message to the player has at most 64 KB and 1,000 IDs, and one to a client has at most 32 MB. A line that is too long, or that makes no sense, ends the connection.
 - At most 16 clients are connected, and the next one hears that. A client must say hello within 5 s. It loses its connection if it takes nothing for 10 s.
-- One client has at most 8 requests for the library in progress, and at most 64 commands. So it cannot fill the memory with replies that it does not read.
+- One client has at most 8 requests for the library in progress, and at most 64 commands and additions. So it cannot fill the memory with replies that it does not read.
 - A request that names an entry of the queue also names the run of the player. After a restart, an old number does nothing, and cannot remove another track.
 - A search has at most 10 words with 300 bytes. Their quotes and backslashes are escaped, so a word cannot change the rest of the criteria for the media server.
 - **A lock on `dlna-ctl.lock` decides which program is the player.** A program takes it before it sends anything to the amp, and a second player ends with a message. So two programs that start together after a crash cannot both play. The system frees the lock when a program ends.
