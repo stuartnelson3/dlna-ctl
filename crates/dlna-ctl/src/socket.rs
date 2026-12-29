@@ -25,9 +25,11 @@ use tokio::sync::Semaphore;
 use tokio::time::timeout;
 
 use crate::control::{self, Request};
+use crate::lock::{Lock, LockError};
 use crate::text;
 
 const NAME: &str = "dlna-ctl.sock";
+const LOCK_NAME: &str = "dlna-ctl.lock";
 /// The most bytes of a request.
 const MAX_REQUEST: u64 = 64 * 1024;
 /// How many clients can talk to the program at the same time.
@@ -39,9 +41,37 @@ const VOLUME_LIMIT: Duration = Duration::from_secs(1);
 
 const ENDED: &str = "the player ended";
 
-/// The socket file. To drop this removes it.
+/// The right to be the player of this user.
+///
+/// The socket file alone cannot decide this. After a crash, two programs that
+/// start together can both remove the old file, and both then have a socket.
+#[derive(Debug)]
+pub struct Seat {
+    directory: PathBuf,
+    _lock: Lock,
+}
+
+impl Seat {
+    pub fn take(directory: &Path) -> Result<Self, LockError> {
+        if std::fs::metadata(directory)?.permissions().mode() & 0o077 != 0 {
+            return Err(io::Error::other("other users can open the directory").into());
+        }
+        let lock = Lock::take(&directory.join(LOCK_NAME))?;
+        // Version 0.4.0 and older have a socket, but no lock.
+        if Client::connect(directory.join(NAME)).is_ok() {
+            return Err(LockError::Taken);
+        }
+        Ok(Self {
+            directory: directory.to_path_buf(),
+            _lock: lock,
+        })
+    }
+}
+
+/// The socket file. To drop this removes it, and then gives the seat back.
 #[derive(Debug)]
 pub struct Socket {
+    _seat: Seat,
     path: PathBuf,
     /// The device and the number of the file.
     file: (u64, u64),
@@ -66,13 +96,13 @@ pub fn directory() -> Option<PathBuf> {
 }
 
 /// Opens the socket, and answers on its own thread.
-pub fn start(directory: &Path, handle: Handle) -> io::Result<Socket> {
+pub fn start(seat: Seat, handle: Handle) -> io::Result<Socket> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     let (listener, socket) = {
         let _guard = runtime.enter();
-        open(directory)?
+        open(seat)?
     };
     std::thread::Builder::new()
         .name("socket".to_string())
@@ -80,11 +110,8 @@ pub fn start(directory: &Path, handle: Handle) -> io::Result<Socket> {
     Ok(socket)
 }
 
-fn open(directory: &Path) -> io::Result<(UnixListener, Socket)> {
-    if std::fs::metadata(directory)?.permissions().mode() & 0o077 != 0 {
-        return Err(io::Error::other("other users can open the directory"));
-    }
-    let path = directory.join(NAME);
+fn open(seat: Seat) -> io::Result<(UnixListener, Socket)> {
+    let path = seat.directory.join(NAME);
     let listener = match UnixListener::bind(&path) {
         Err(error) if error.kind() == io::ErrorKind::AddrInUse => {
             remove_old(&path)?;
@@ -95,21 +122,21 @@ fn open(directory: &Path) -> io::Result<(UnixListener, Socket)> {
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
     let file = std::fs::symlink_metadata(&path)?;
     let file = (file.dev(), file.ino());
-    Ok((listener, Socket { path, file }))
+    let socket = Socket {
+        _seat: seat,
+        path,
+        file,
+    };
+    Ok((listener, socket))
 }
 
-/// Removes the socket of a program that ended without a cleanup.
+/// Removes the socket of a program that ended without a cleanup. Nobody has it,
+/// because this program has the [`Seat`].
 fn remove_old(path: &Path) -> io::Result<()> {
     if !std::fs::symlink_metadata(path)?.file_type().is_socket() {
         return Err(io::Error::other("a file that is no socket is in the way"));
     }
-    match Client::connect(path) {
-        Ok(_) => Err(io::Error::other("another dlna-ctl already has it")),
-        Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
-            std::fs::remove_file(path)
-        }
-        Err(error) => Err(error),
-    }
+    std::fs::remove_file(path)
 }
 
 async fn serve(listener: UnixListener, handle: Handle) {
@@ -269,6 +296,10 @@ mod tests {
             .unwrap()
     }
 
+    fn start_in(directory: &Path, handle: Handle) -> Result<Socket, LockError> {
+        Ok(start(Seat::take(directory)?, handle)?)
+    }
+
     /// A player without devices, and its socket.
     fn program() -> (tempfile::TempDir, Controller, Socket) {
         let policy = AddressPolicy::PrivateLanAndLoopback;
@@ -276,7 +307,7 @@ mod tests {
         let settings = Config::default().check(policy).unwrap();
         let controller = Controller::spawn(nobody.clone(), nobody, &settings).unwrap();
         let directory = private_directory();
-        let socket = start(directory.path(), controller.handle()).unwrap();
+        let socket = start_in(directory.path(), controller.handle()).unwrap();
         (directory, controller, socket)
     }
 
@@ -294,6 +325,20 @@ mod tests {
         let mut reply = Vec::new();
         let _ = program.read_to_end(&mut reply);
         String::from_utf8(reply).unwrap()
+    }
+
+    /// Leaves a socket file behind, like a crash.
+    fn crash(path: &Path) {
+        drop(std::os::unix::net::UnixListener::bind(path).unwrap());
+        wait_until_nobody_answers(path);
+    }
+
+    /// Another test can start a program, which has a copy of the socket for a
+    /// short time.
+    fn wait_until_nobody_answers(path: &Path) {
+        while Client::connect(path).is_ok() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     #[test]
@@ -323,14 +368,15 @@ mod tests {
         std::fs::create_dir(&open_to_all).unwrap();
         let mode = std::fs::Permissions::from_mode(0o755);
         std::fs::set_permissions(&open_to_all, mode).unwrap();
-        assert!(start(&open_to_all, controller.handle()).is_err());
+        assert!(start_in(&open_to_all, controller.handle()).is_err());
     }
 
     #[test]
     fn the_file_goes_with_the_program() {
-        let (directory, controller, socket) = program();
+        let (directory, _controller, socket) = program();
         // A second program does not take it away.
-        assert!(start(directory.path(), controller.handle()).is_err());
+        let second = Seat::take(directory.path());
+        assert!(matches!(second, Err(LockError::Taken)), "{second:?}");
         assert!(send(directory.path(), "status").is_ok());
         drop(socket);
         let error = send(directory.path(), "status").unwrap_err();
@@ -342,22 +388,62 @@ mod tests {
         let (_first, controller, _socket) = program();
         let directory = private_directory();
         let path = directory.path().join(NAME);
-        drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+        crash(&path);
         let error = send(directory.path(), "status").unwrap_err();
         assert!(error.contains("no dlna-ctl runs"), "{error}");
+        let elsewhere = private_directory();
         let old = Socket {
+            _seat: Seat::take(elsewhere.path()).unwrap(),
             path: path.clone(),
             file: (0, 0),
         };
-        let new = start(directory.path(), controller.handle()).unwrap();
+        let new = start_in(directory.path(), controller.handle()).unwrap();
         // The cleanup of another program does not remove the new one.
         drop(old);
         assert!(send(directory.path(), "status").is_ok());
         drop(new);
         // Any other file stays.
         std::fs::write(&path, "mine").unwrap();
-        assert!(start(directory.path(), controller.handle()).is_err());
+        assert!(start_in(directory.path(), controller.handle()).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "mine");
+    }
+
+    #[test]
+    fn only_one_of_several_programs_gets_the_socket_after_a_crash() {
+        let (_first, controller, _socket) = program();
+        for _ in 0..100 {
+            let directory = private_directory();
+            crash(&directory.path().join(NAME));
+            let all_ready = std::sync::Barrier::new(4);
+            let sockets: Vec<_> = std::thread::scope(|scope| {
+                let threads: Vec<_> = (0..4)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            all_ready.wait();
+                            start_in(directory.path(), controller.handle())
+                        })
+                    })
+                    .collect();
+                let results = threads.into_iter().map(|thread| thread.join().unwrap());
+                results.filter_map(Result::ok).collect()
+            });
+            assert_eq!(sockets.len(), 1);
+            assert!(send(directory.path(), "status").is_ok());
+        }
+    }
+
+    #[test]
+    fn an_old_program_without_a_lock_keeps_its_socket() {
+        let directory = private_directory();
+        let path = directory.path().join(NAME);
+        let old = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        for _ in 0..2 {
+            let new = Seat::take(directory.path());
+            assert!(matches!(new, Err(LockError::Taken)), "{new:?}");
+        }
+        drop(old);
+        wait_until_nobody_answers(&path);
+        assert!(Seat::take(directory.path()).is_ok());
     }
 
     #[test]

@@ -13,7 +13,7 @@
 //! ```
 
 use std::fmt::Write as _;
-use std::fs::{DirBuilder, File, OpenOptions, TryLockError};
+use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Write as _};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -27,6 +27,7 @@ use dlna_ctl_core::saved::{self, RestoreError, SavedQueue, SavedTrack, ServerIde
 use dlna_ctl_core::snapshot::Snapshot;
 
 use crate::control::{read_id, write_id};
+use crate::lock::{Lock, LockError};
 
 const HEADER: &str = "dlna-ctl queue 1";
 /// A full queue with long IDs and titles needs less.
@@ -44,44 +45,21 @@ const MAX_TRIES: u32 = 60;
 pub struct Store {
     path: PathBuf,
     /// To drop this gives the file to the next program.
-    _lock: File,
+    _lock: Lock,
     saved: Option<SavedQueue>,
-}
-
-/// Why there is no [`Store`].
-#[derive(Debug)]
-pub enum StoreError {
-    /// Another `dlna-ctl` uses the file.
-    Busy,
-    Io(io::Error),
-}
-
-impl From<io::Error> for StoreError {
-    fn from(error: io::Error) -> Self {
-        Self::Io(error)
-    }
 }
 
 impl Store {
     /// Reads the file. It does not have to exist, but another file is never
     /// overwritten.
-    pub fn open(path: &Path) -> Result<Self, StoreError> {
+    pub fn open(path: &Path) -> Result<Self, LockError> {
         if let Some(directory) = path.parent().filter(|path| !path.as_os_str().is_empty()) {
             DirBuilder::new()
                 .recursive(true)
                 .mode(0o700)
                 .create(directory)?;
         }
-        let lock = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .mode(0o600)
-            .open(with_ending(path, ".lock"))?;
-        match lock.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => return Err(StoreError::Busy),
-            Err(TryLockError::Error(error)) => return Err(error.into()),
-        }
+        let lock = Lock::take(&with_ending(path, ".lock"))?;
         let saved = match File::open(path) {
             Ok(file) => read_file(file)?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
@@ -445,7 +423,7 @@ mod tests {
         assert_eq!(store.saved, None);
         store.write(&queue()).unwrap();
         // Another program gets nothing, and cannot overwrite it.
-        assert!(matches!(Store::open(&path), Err(StoreError::Busy)));
+        assert!(matches!(Store::open(&path), Err(LockError::Taken)));
         drop(store);
         assert_eq!(Store::open(&path).unwrap().saved, Some(queue()));
         let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
@@ -458,7 +436,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("notes");
         std::fs::write(&path, "my notes\n").unwrap();
-        assert!(matches!(Store::open(&path), Err(StoreError::Io(_))));
+        assert!(matches!(Store::open(&path), Err(LockError::Io(_))));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "my notes\n");
         // A power cut can leave an empty file.
         std::fs::write(&path, "").unwrap();

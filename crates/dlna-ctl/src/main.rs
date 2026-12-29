@@ -8,6 +8,8 @@ mod choice;
 mod config;
 #[cfg(unix)]
 mod control;
+#[cfg(unix)]
+mod lock;
 mod logfile;
 #[cfg(unix)]
 mod memory;
@@ -80,6 +82,8 @@ fn run(arguments: &Arguments) -> Result<(), String> {
 
     #[cfg(unix)]
     let mut store = queue_store(arguments, &settings)?;
+    #[cfg(unix)]
+    let mut seat = take_seat();
 
     // From here on, the program must stop the music before it ends.
     let (ends, first_end) = mpsc::channel();
@@ -103,12 +107,11 @@ fn run(arguments: &Arguments) -> Result<(), String> {
             log::warn!("no media controls for the desktop: {error}");
         }
         #[cfg(unix)]
-        match socket::directory() {
-            Some(directory) => match socket::start(&directory, controller.handle()) {
+        if let Some(seat) = seat.take() {
+            match socket::start(seat, controller.handle()) {
                 Ok(new) => socket = Some(new),
                 Err(error) => log::warn!("no socket for commands: {error}"),
-            },
-            None => log::info!("no socket for commands: XDG_RUNTIME_DIR is not set"),
+            }
         }
         #[cfg(unix)]
         if let Some(store) = store.take() {
@@ -168,18 +171,31 @@ fn queue_store(
     let is_named = arguments.queue_file.is_some() || settings.queue_file.is_some();
     match memory::Store::open(&path) {
         Ok(store) => Ok(Some(store)),
-        Err(memory::StoreError::Busy) => {
+        Err(lock::LockError::Taken) => {
             log::info!("another dlna-ctl keeps the queue");
             Ok(None)
         }
-        Err(memory::StoreError::Io(error)) if is_named => {
-            Err(format!("{}: {error}", path.display()))
-        }
-        Err(memory::StoreError::Io(error)) => {
+        Err(lock::LockError::Io(error)) if is_named => Err(format!("{}: {error}", path.display())),
+        Err(lock::LockError::Io(error)) => {
             log::warn!("the queue is not saved: {error}");
             Ok(None)
         }
     }
+}
+
+/// The program works also without it, but then no command reaches it.
+#[cfg(unix)]
+fn take_seat() -> Option<socket::Seat> {
+    let Some(directory) = socket::directory() else {
+        log::info!("no socket for commands: XDG_RUNTIME_DIR is not set");
+        return None;
+    };
+    match socket::Seat::take(&directory) {
+        Ok(seat) => return Some(seat),
+        Err(lock::LockError::Taken) => log::warn!("another dlna-ctl gets the commands"),
+        Err(lock::LockError::Io(error)) => log::warn!("no socket for commands: {error}"),
+    }
+    None
 }
 
 /// Sends a command to the program that runs, and prints the reply.

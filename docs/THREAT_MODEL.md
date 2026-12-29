@@ -151,7 +151,8 @@ The program opens a Unix socket in `XDG_RUNTIME_DIR`. The same program, started 
 - Every program of the same user can do what the keys do, which includes the queue. It cannot quit the program, change the config or play a URL. The volume has the limits above.
 - A request has at most 64 KB and 1,000 IDs, and must arrive within 5 s. A reply must leave within 5 s. At most 8 clients talk to the program at the same time, and the others wait.
 - A search has at most 10 words with 300 bytes. Their quotes and backslashes are escaped, so a word cannot change the rest of the criteria for the media server.
-- The program replaces an old file only if it is a socket and nobody answers there. At the end, it removes only its own file.
+- A lock on `dlna-ctl.lock` decides which program has the socket. So two programs that start together after a crash cannot both take it. The system frees the lock when a program ends.
+- The program with the lock replaces an old file only if it is a socket. A program without a lock, from version 0.4.0 or before, keeps its socket while it answers. At the end, the program removes only its own file.
 - The text of a reply has no control characters except the tab and the line break that separate the fields. A title cannot contain them, so it cannot add a field.
 - **An agent that reads titles reads text from the media server.** A hostile title can contain words that look like orders. The program cannot prevent that. The README says to treat titles as data.
 - Without `XDG_RUNTIME_DIR`, and on Windows, there is no socket, and the program works as before.
