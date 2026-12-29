@@ -270,7 +270,7 @@ The terminal talks to a player only through the protocol. Without a service, it 
 - [x] The program, its config file, the checks of each request, and the limits
 - [x] `POST /request` and `GET /events`. Tried with `curl` and the fake devices on 2026-12-29: every request that the page will need, and a restart of each program while the music plays
 - [x] Its unit. Each hardening line works on systemd 262, and on the server with Ubuntu 24.04. A restart of it did not change the player there
-- [ ] A restart of it during an album on the real amp
+- [x] A restart of it during an album on the real amp. Three restarts on 2026-12-29: the position never jumped, and the user heard nothing
 
 **Exit criterion:** `curl` can do everything that the page will need, and a restart of `dlna-ctl-web` during an album cannot be heard.
 
@@ -279,6 +279,7 @@ The terminal talks to a player only through the protocol. Without a service, it 
 For a phone first. Stop here and report.
 
 - [x] The page. `scripts/page.mjs` tests it in Chromium with the fake devices, at 360, 740 and 1280 px, with two phones at once
+- [x] The user tried it with the real amp, in the browsers of a phone and a laptop, on 2026-12-29
 - [ ] Two people use it from their own phones at the same time
 
 **Exit criterion:** two people use the page from their own phones at the same time, and both see each change.
