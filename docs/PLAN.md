@@ -257,7 +257,8 @@ The terminal talks to a player only through the protocol. Without a service, it 
 - [x] `dlna-ctl` connects to a player that runs already
 - [x] `--socket` and the key `socket` in the config file
 - [x] Both ways over SSH, tried on 2026-12-29 by reading only. The media controls showed the track of the server, and their keys worked with the fake devices
-- [ ] The user tries both ways with music
+- [x] The user played music both ways on 2026-12-29
+- [ ] The media keys with music, through the tunnel
 
 **Exit criterion:** the user notices no difference without a service, and both ways over SSH work from another computer. Stop here and report.
 
