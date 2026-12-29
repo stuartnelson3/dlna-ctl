@@ -23,9 +23,11 @@ use std::time::{Duration, Instant};
 use dlna_ctl_core::controller::Handle;
 use dlna_ctl_core::protocol::{HttpUrl, ObjectId};
 use dlna_ctl_core::queue::{Cursor, Entry, MAX_ENTRIES};
-use dlna_ctl_core::saved::{self, RestoreError, SavedQueue, SavedTrack, ServerIdentity};
+use dlna_ctl_core::saved::{self, RestoreError, Restored, SavedQueue, SavedTrack, ServerIdentity};
 use dlna_ctl_core::snapshot::Snapshot;
 use dlna_ctl_protocol::{read_id, write_id};
+use tokio::sync::watch;
+use tokio::time::timeout;
 
 use crate::lock::{Lock, LockError};
 
@@ -38,7 +40,13 @@ const LOOK: Duration = Duration::from_secs(1);
 const POSITION_AGE: Duration = Duration::from_secs(30);
 /// The media server can need minutes for its first scan.
 const TRY_AGAIN: Duration = Duration::from_secs(10);
-const MAX_TRIES: u32 = 60;
+/// After this time, the tries become rare. They never end, because a service
+/// can wait for a media server that someone repairs.
+const SOON: Duration = Duration::from_secs(10 * 60);
+const TRY_AGAIN_LATER: Duration = Duration::from_secs(60);
+/// A pause is this much longer than the try before it. A try asks for each
+/// track, and that is long for a big queue.
+const PAUSE_FOR_A_TRY: u32 = 20;
 
 /// The file with the queue. No other `dlna-ctl` uses it at the same time.
 #[derive(Debug)]
@@ -201,19 +209,56 @@ enum Restore {
 }
 
 async fn restore(handle: &Handle, saved: SavedQueue) -> Restore {
-    for _ in 0..MAX_TRIES {
-        match handle.restore(saved.clone()).await {
-            Err(_) => return Restore::Cancelled,
-            Ok(Err(RestoreError::NotReady)) => {}
-            Ok(result) => {
+    keep_trying(handle.subscribe(), || {
+        let result = handle.restore(saved.clone());
+        async { result.await.ok() }
+    })
+    .await
+}
+
+/// Tries until the queue is back, or until nobody wants it any more. A try
+/// gives nothing if the user cleared the queue during it.
+async fn keep_trying<F>(
+    mut changes: watch::Receiver<Arc<Snapshot>>,
+    mut attempt: impl FnMut() -> F,
+) -> Restore
+where
+    F: Future<Output = Option<Result<Restored, RestoreError>>>,
+{
+    let clears = changes.borrow().clears;
+    let start = tokio::time::Instant::now();
+    loop {
+        let begin = start.elapsed();
+        match attempt().await {
+            None => return Restore::Cancelled,
+            Some(Err(RestoreError::NotReady)) => {}
+            Some(result) => {
                 log::info!("the queue from last time: {result:?}");
                 return Restore::Done;
             }
         }
-        tokio::time::sleep(TRY_AGAIN).await;
+        if begin.is_zero() {
+            log::info!("the queue from last time waits for the media server");
+        }
+        let pause = pause(start.elapsed(), start.elapsed() - begin);
+        let news = changes.wait_for(|now| now.clears != clears || !now.queue.is_empty());
+        match timeout(pause, news).await {
+            Err(_) => {}
+            Ok(Ok(now)) if now.clears != clears => return Restore::Cancelled,
+            // There is a new queue, or the player ended.
+            Ok(_) => return Restore::Done,
+        }
     }
-    log::warn!("the media server has nothing of the queue from last time");
-    Restore::Done
+}
+
+/// How long to wait after a try. `took` is the time of this try.
+fn pause(since_start: Duration, took: Duration) -> Duration {
+    let usual = if since_start < SOON {
+        TRY_AGAIN
+    } else {
+        TRY_AGAIN_LATER
+    };
+    usual.max(took * PAUSE_FOR_A_TRY)
 }
 
 impl Keeper {
@@ -488,5 +533,76 @@ mod tests {
         assert_eq!(position().position, Duration::from_secs(5));
         keeper.keep(&now, true);
         assert_eq!(position().position, Duration::from_secs(6));
+    }
+
+    /// A restore that works after some tries, with a player that this test
+    /// plays. Gives the times of the tries, in seconds.
+    async fn tries(
+        until: Duration,
+        cost: Duration,
+        changes: watch::Receiver<Arc<Snapshot>>,
+    ) -> (Vec<u64>, Restore) {
+        let start = tokio::time::Instant::now();
+        let mut tries = Vec::new();
+        let result = keep_trying(changes, || {
+            tries.push(start.elapsed().as_secs());
+            async move {
+                tokio::time::sleep(cost).await;
+                if start.elapsed() < until {
+                    return Some(Err(RestoreError::NotReady));
+                }
+                let (tracks, missing) = (1, 0);
+                Some(Ok(Restored { tracks, missing }))
+            }
+        });
+        let result = result.await;
+        (tries, result)
+    }
+
+    const MINUTE: Duration = Duration::from_secs(60);
+
+    #[tokio::test(start_paused = true)]
+    async fn a_media_server_that_comes_back_late_still_gives_the_queue() {
+        let (_player, changes) = watch::channel(Arc::new(snapshot(0)));
+        // Hours, for example after a repair.
+        let (tries, result) = tries(180 * MINUTE, Duration::ZERO, changes).await;
+        assert_eq!(result, Restore::Done);
+        assert_eq!(tries[..4], [0, 10, 20, 30]);
+        assert_eq!(tries.iter().filter(|time| **time < 600).count(), 60);
+        assert_eq!(tries[60..63], [600, 660, 720]);
+        assert_eq!(tries.last(), Some(&(180 * 60)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_try_makes_the_next_ones_rare() {
+        let (_player, changes) = watch::channel(Arc::new(snapshot(0)));
+        // A long queue, and a server that has nothing of it.
+        let (tries, _) = tries(600 * MINUTE, 10 * MINUTE, changes).await;
+        assert_eq!(tries, [0, 210 * 60, 420 * 60, 630 * 60]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_user_can_end_the_wait() {
+        let mut cleared = snapshot(0);
+        cleared.clears += 1;
+        for (change, expected) in [
+            (cleared, Restore::Cancelled),
+            // The old queue does not come back into a new one.
+            (snapshot(1), Restore::Done),
+        ] {
+            let (player, changes) = watch::channel(Arc::new(snapshot(0)));
+            let act = async {
+                tokio::time::sleep(30 * MINUTE + MINUTE / 2).await;
+                player.send_replace(Arc::new(change));
+            };
+            let start = tokio::time::Instant::now();
+            let (tries, ()) = tokio::join!(tries(90 * MINUTE, Duration::ZERO, changes), act);
+            assert_eq!(tries.1, expected);
+            assert!(start.elapsed() < 31 * MINUTE);
+        }
+        // The end of the player ends it too.
+        let (player, changes) = watch::channel(Arc::new(snapshot(0)));
+        drop(player);
+        assert_eq!(tries(MINUTE, Duration::ZERO, changes).await.0, [0]);
     }
 }

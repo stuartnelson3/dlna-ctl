@@ -120,7 +120,7 @@ impl Driver {
         let start = Instant::now();
         let (events, incoming) = mpsc::unbounded_channel();
         let (line, jobs) = mpsc::unbounded_channel();
-        let first = snapshot(&state, start.into_std(), 0);
+        let first = snapshot(&state, start.into_std(), 0, 0);
         let (snapshots, changes) = watch::channel(Arc::new(first));
         let driver = Self {
             state,
@@ -339,7 +339,7 @@ impl Driver {
     }
 
     fn publish(&self) {
-        let new = snapshot(&self.state, self.start.into_std(), self.adding);
+        let new = snapshot(&self.state, self.start.into_std(), self.adding, self.line());
         self.snapshots.send_if_modified(|old| {
             let has_changed = **old != new;
             if has_changed {

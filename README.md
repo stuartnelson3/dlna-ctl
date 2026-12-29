@@ -228,7 +228,7 @@ plays until you say so. This works only with the same media server, and a
 queue of another one stays out. Each track must still be on the server, and
 `dlna-ctl` says how many are gone. If the server has none of them, it is
 perhaps busy with its first scan. Then `dlna-ctl` keeps the queue, and tries
-again for ten minutes.
+again until you clear the queue or add something.
 
 The file with the queue is `~/.local/state/dlna-ctl/queue`. It has the
 titles of your tracks and the address of the server, and only you can read

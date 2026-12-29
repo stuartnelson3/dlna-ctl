@@ -685,5 +685,7 @@ fn new_tracks_come_after_the_restored_ones() {
     assert!(result.blocking_recv().is_err());
     let now = player.handle.settled().blocking_recv().unwrap();
     assert_eq!((now.queue.len(), now.adding), (0, 0));
+    // A frontend that waits with an old queue sees this.
+    assert_eq!(now.clears, 2);
     player.quit();
 }

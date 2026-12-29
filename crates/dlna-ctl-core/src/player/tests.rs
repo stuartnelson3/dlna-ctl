@@ -2464,7 +2464,7 @@ fn a_second_press_counts_while_the_first_is_on_its_way() {
     assert_eq!(changes(&sim.command(Command::TogglePause)), [""; 0]);
     // The SA2 ignores a command that comes too soon after the one before it.
     assert_eq!(changes(&sim.accept()), [""; 0]);
-    let now = crate::snapshot::snapshot(&sim.state, Instant::now(), 0);
+    let now = crate::snapshot::snapshot(&sim.state, Instant::now(), 0, 0);
     assert_eq!(now.playback, Playback::Playing, "the last wish");
     let position = now.current.and_then(|current| current.position);
     assert!(!position.unwrap().is_moving, "nothing plays yet");

@@ -72,5 +72,6 @@ pub fn snapshot(tracks: usize) -> Snapshot {
         amp_max_volume: Some(100),
         error: None,
         adding: 0,
+        clears: 0,
     }
 }

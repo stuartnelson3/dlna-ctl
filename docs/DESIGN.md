@@ -411,7 +411,9 @@ The player also checks the volume by itself. **The check waits until our next so
 4. **Check each track.** The server must know the ID, and the title or the length must be the same. So a corrected tag does no harm, but an ID that names another file does not count. The format comes from the server, and never from the file.
 5. **Go on.** The phase becomes `Paused` at the old place, so nothing goes to the amp before the user says so. A file that is not FLAC starts at its beginning.
 
-- **If the server does not answer or has none of the tracks**, the file stays, and the player tries again every 10 s for 10 minutes. `dlna-rs` is empty until its first scan ends.
+- **If the server does not answer or has none of the tracks**, the file stays, and the player tries again. `dlna-rs` is empty until its first scan ends. The tries come every 10 s for 10 minutes, and then each minute. They never end, because a service can wait for a media server that someone repairs.
+- **A pause is at least 20 times as long as the try before it.** A try asks for each track. If a server lost a queue of 10,000 tracks, one try needs 10 minutes, and without this rule the server would never rest.
+- **A clear or a new track ends the wait**, also between two tries. `Snapshot::clears` shows the clear. Otherwise the old queue could come back hours after someone cleared it.
 - **An empty queue does not replace the file**, unless the queue had something or the user cleared it. So a start with another server does not lose the queue. A new queue on the other server does replace it, because there is only one file.
 - **One request at a time.** `dlna-rs` needs about 60 ms for one track in a library of 1,000 albums. Two requests at the same time were not faster, and with four the whole took twice as long. Measured on 2026-12-28.
 - A lock on `queue.lock` gives the file to one program. A new file takes the place of the old one in one step, so a crash leaves one of them.

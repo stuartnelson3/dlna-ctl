@@ -36,6 +36,8 @@ pub struct Snapshot {
     pub error: Option<PlayerError>,
     /// How many containers and tracks are on their way into the queue.
     pub adding: usize,
+    /// How often the user cleared or replaced the queue.
+    pub clears: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,7 +102,12 @@ pub enum GapReason {
 }
 
 /// `start` is the moment at which the time of the state began.
-pub(crate) fn snapshot(state: &PlayerState, start: Instant, adding: usize) -> Snapshot {
+pub(crate) fn snapshot(
+    state: &PlayerState,
+    start: Instant,
+    adding: usize,
+    clears: u64,
+) -> Snapshot {
     Snapshot {
         playback: playback(state),
         is_offline: state.is_offline(),
@@ -118,6 +125,7 @@ pub(crate) fn snapshot(state: &PlayerState, start: Instant, adding: usize) -> Sn
         amp_max_volume: state.amp_max_volume,
         error: state.error.clone(),
         adding,
+        clears,
     }
 }
 
@@ -283,7 +291,7 @@ mod tests {
     use dlna_ctl_upnp::stream_server::OpenError;
 
     fn of(sim: &Sim) -> Snapshot {
-        snapshot(&sim.state, Instant::now(), 0)
+        snapshot(&sim.state, Instant::now(), 0, 0)
     }
 
     fn seconds(seconds: u64) -> Duration {
@@ -301,7 +309,7 @@ mod tests {
     #[test]
     fn an_empty_player_shows_nothing() {
         let sim = Sim::new(vec![]);
-        assert_eq!(snapshot(&sim.state, Instant::now(), 2).adding, 2);
+        assert_eq!(snapshot(&sim.state, Instant::now(), 2, 0).adding, 2);
         let now = of(&sim);
         assert_eq!(now.playback, Playback::Idle);
         assert_eq!((now.current, now.queue_index), (None, None));
@@ -315,7 +323,7 @@ mod tests {
         sim.sent(400);
         sim.hears(Playing, 230);
         let start = Instant::now();
-        let now = snapshot(&sim.state, start, 0);
+        let now = snapshot(&sim.state, start, 0, 0);
         assert_eq!(now.playback, Playback::Playing);
         assert_eq!(now.queue_index, Some(1));
         let current = now.current.unwrap();
@@ -417,7 +425,7 @@ mod tests {
         assert_eq!(of(&sim).playback, Playback::Paused);
         let position = |sim: &Sim| {
             let start = Instant::now();
-            let now = snapshot(&sim.state, start, 0);
+            let now = snapshot(&sim.state, start, 0, 0);
             let position = now.current.unwrap().position.unwrap();
             position.estimate(start + sim.now)
         };
