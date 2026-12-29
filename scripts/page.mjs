@@ -292,30 +292,6 @@ const tests = {
     await phone.size(360, 640);
   },
 
-  async "additions that wait leave a connection for a pause"() {
-    // This server says nothing about additions, like a slow library.
-    const real = await phone.run(`(() => {
-      window.realFetch = window.fetch;
-      window.sent = [];
-      window.fetch = (path, options) => {
-        window.sent.push(options.body);
-        return options.body.includes('"add"') ? new Promise(() => {}) : window.realFetch(path, options);
-      };
-      return window.sent.length;
-    })()`);
-    assert.equal(real, 0);
-    await phone.press(`document.getElementById("tab-library")`);
-    for (let i = 0; i < 8; i++) await phone.press(`${row("library", "Night Bus")}.querySelector(".add")`);
-    assert.equal(await phone.run("window.sent.length"), 1);
-    await phone.press(`document.getElementById("play")`);
-    await other.until(`${text("status")} === "Paused"`);
-    await phone.send("Page.reload");
-    await phone.until(`!window.sent && ${text("status")} === "Paused"`);
-    await phone.press(`document.getElementById("play")`);
-    await other.until(`${text("status")} === "Playing"`);
-    await phone.press(`document.getElementById("tab-queue")`);
-  },
-
   async "the queue changes by its menu"() {
     await phone.press(`${row("queue", "Lanterns")}.querySelector(".more")`);
     await phone.press(button("Move up"));
@@ -419,6 +395,43 @@ const tests = {
     await phone.until(`${text("volume")} === "${volume}" && !document.getElementById("next").matches(":disabled")`);
   },
 
+  async "additions that wait leave a connection for a pause"() {
+    // The library says nothing for now, and the page itself does the rest.
+    await phone.run(`(() => {
+      const real = window.fetch;
+      window.sent = [];
+      window.silent = [];
+      window.fetch = (path, options) => {
+        window.sent.push(options.body);
+        const isSlow = /"add"|"list"/.test(options.body) && !options.keepalive;
+        if (!isSlow) return real(path, options);
+        return new Promise((resolve) => window.silent.push(() => resolve(real(path, options))));
+      };
+    })()`);
+    await phone.press(`document.getElementById("tab-library")`);
+    const tracks = await other.run(text("queue-count"));
+    for (let i = 0; i < 3; i++) await phone.press(`${row("library", "Night Bus")}.querySelector(".add")`);
+    assert.equal(await phone.run("window.sent.length"), 1);
+    // Only two lists are on their way, and the last one still comes.
+    for (const id of ["1", "2", "3", "10"]) await phone.run(`location.hash = "#/library/${id}"`);
+    await phone.until(`window.sent.length === 3`);
+    await phone.press(`document.getElementById("play")`);
+    await other.until(`${text("status")} === "Paused"`);
+    await phone.until(`window.silent.length === 3`);
+    await phone.run("window.silent[1]()");
+    await phone.until(`window.sent.at(-1).includes('"10"')`);
+    await phone.run("window.silent[3]()");
+    await phone.until(`document.querySelector("#library li")`);
+    // Two additions wait, and leave with the page. The first one never arrives.
+    assert.equal(await other.run(text("queue-count")), tracks);
+    await phone.send("Page.reload");
+    await other.until(`parseInt(${text("queue-count")}) === ${parseInt(tracks)} + 2 * 2`);
+    await phone.until(`!window.sent && ${text("status")} === "Paused"`);
+    await phone.press(`document.getElementById("play")`);
+    await other.until(`${text("status")} === "Playing"`);
+    await phone.press(`document.getElementById("tab-queue")`);
+  },
+
   async "a page from before the player started gets its covers"() {
     process.kill(Number(readFileSync(`${directory}/service.pid`, "utf8")));
     await phone.until(`!${text("notice")}.includes("Connecting") && ${text("notice")}`);
@@ -473,8 +486,11 @@ const tests = {
   },
 
   async "clear asks first"() {
-    await phone.press(`document.getElementById("clear")`);
-    await phone.press(button("Cancel"));
+    // The next question must not take the answer of the one before.
+    for (let i = 0; i < 10; i++) {
+      await phone.press(`document.getElementById("clear")`);
+      await phone.press(button("Cancel"));
+    }
     assert.equal(await phone.run(text("queue-count")), "10000 tracks");
     await phone.press(`document.getElementById("clear")`);
     await phone.press(button("Clear"));

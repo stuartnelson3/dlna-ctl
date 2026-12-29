@@ -506,7 +506,7 @@ A reply on the socket must tell the truth. So it uses `Handle::settled()`, which
 - **A slow browser gets the newest state**, and misses those in between.
 - **The page shows what the player says**, and never what someone pressed. All its decisions are pure functions in `files/rules.js`. There is no framework and no build step.
 - **The address after `#` names the view**, so the back button works, also after the phone loaded the page again.
-- **Additions leave one after the other**, and a list that nobody waits for ends. A browser has only about six connections to one server, and a pause needs one.
+- **Additions leave one after the other, and at most two lists are on their way.** A browser has only about six connections to one server, and a pause needs one. The additions that still wait leave when the page closes.
 - **A drag on the progress bar belongs to one track.** If the next one starts, the drag does nothing.
 - **Only the rows on the screen are in the page**, because a list can have 10,000.
 - **A page that nobody sees has no connection.** A browser opens only about six to one server, and a phone stops the page when it sleeps. The page connects again when someone looks at it.

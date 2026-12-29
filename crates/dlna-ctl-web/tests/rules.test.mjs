@@ -119,6 +119,12 @@ test("only the rows on the screen are drawn", () => {
   assert.deepEqual(rules.visible(5_000, 500, 50, 3, 5), [3, 3]);
 });
 
+test("a reply without sense is no answer", () => {
+  assert.deepEqual(rules.parse('{"added":{}}'), { added: {} });
+  assert.equal(rules.parse("<html>"), null);
+  assert.equal(rules.parse(""), null);
+});
+
 test("the progress bar is held only in its own track", () => {
   const held = { entry: 7, time: 50_000 };
   assert.equal(rules.heldTime(held, { entry }), 50_000);

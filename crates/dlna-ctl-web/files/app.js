@@ -112,23 +112,21 @@ function setLink(now) {
 // --- Requests
 
 /** The answer of the player. An error has a text for a person. */
-async function request(ask, stop = new AbortController()) {
-  let response;
-  const timer = setTimeout(() => stop.abort(new DOMException("", "TimeoutError")), REQUEST_LIMIT);
+async function request(ask) {
+  let response, text;
   try {
     response = await fetch("/request", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(ask),
-      signal: stop.signal,
+      signal: AbortSignal.timeout(REQUEST_LIMIT),
     });
+    text = await response.text();
   } catch (error) {
     const isSlow = error.name === "TimeoutError";
     throw new Error(isSlow ? "The answer takes too long." : "The connection is lost.");
-  } finally {
-    clearTimeout(timer);
   }
-  const answer = await response.json().catch(() => null);
+  const answer = rules.parse(text);
   if (!answer) throw new Error("The server refused this request.");
   if (answer.failed) throw new Error(rules.sentence(answer.failed.text));
   return answer;
@@ -137,27 +135,40 @@ async function request(ask, stop = new AbortController()) {
 // A browser has only about six connections to one server. So additions go one
 // after the other, as in the player, and a pause always finds a free one.
 let line = Promise.resolve();
-let lineNumber = 0;
+/** The additions that did not leave yet. */
+let waiting = new Set();
 
-/** Null if a clear or a new queue came first. */
+/** Null if a clear or a new queue came first, or if the page went away. */
 function inLine(ask) {
-  const number = lineNumber;
-  const turn = line.then(() => (number === lineNumber ? request(ask) : null));
+  const mine = waiting.add(ask);
+  const turn = line.then(() => (mine.delete(ask) ? request(ask) : null));
   line = turn.catch(() => {});
   return turn;
 }
 
 function ordered(ask) {
   if (ask.add && ask.add.mode !== "replace") return inLine(ask);
-  if (ask.add || ask.command === "clear") {
-    lineNumber += 1;
-    line = Promise.resolve();
-  }
   const answer = request(ask);
-  // What someone adds after "play now" must come after it.
-  if (ask.add) line = answer.catch(() => {});
+  if (ask.add || ask.command === "clear") {
+    waiting.clear();
+    // What someone adds after this must also arrive after it.
+    line = answer.catch(() => {});
+  }
   return answer;
 }
+
+// Without this, an addition that waits would be lost with the page.
+addEventListener("pagehide", () => {
+  for (const ask of waiting) {
+    fetch("/request", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(ask),
+      keepalive: true,
+    }).catch(() => {});
+  }
+  waiting.clear();
+});
 
 /** Sends something that a person pressed, after a question if it needs one. */
 async function send(ask) {
@@ -197,7 +208,15 @@ for (const dialog of document.querySelectorAll("dialog")) {
   });
 }
 
-function confirm({ text, yes }) {
+let lastAnswer = Promise.resolve();
+
+/** The browser says late that a dialog closed. So a question waits for the end of the last one. */
+function confirm(question) {
+  lastAnswer = lastAnswer.then(() => openQuestion(question));
+  return lastAnswer;
+}
+
+function openQuestion({ text, yes }) {
   const dialog = $("question");
   $("question-text").textContent = text;
   $("yes").textContent = yes;
@@ -231,7 +250,10 @@ function openMenu(title, text, actions) {
   if (!$("menu").open) $("menu").showModal();
   else if (pressed >= 0) buttons.find((button, i) => i >= pressed && !button.disabled)?.focus();
 }
-$("menu").addEventListener("close", () => (menuEntry = null));
+$("menu").addEventListener("close", () => {
+  // It can be open again already.
+  if (!$("menu").open) menuEntry = null;
+});
 
 function openEntryMenu(entry) {
   menuEntry = entry.number;
@@ -460,20 +482,22 @@ const libraryRows = new Rows(document.querySelector("#library .scroller"), {
   },
 });
 
-/** The request for the list that the page waits for. */
-let loading = null;
+/** How many lists can be on their way. Each one has a connection, and a place in the player. */
+const MAX_LOADING = 2;
+let loading = 0;
 
 async function load(target) {
-  // Nobody waits for the last one any more, and it holds a connection.
-  loading?.abort();
-  const stop = (loading = new AbortController());
   target.error = null;
   target.objects = null;
   showList();
+  // The end of another one looks for the list that is on the screen then.
+  if (target.isLoading || loading >= MAX_LOADING) return;
+  target.isLoading = true;
+  loading += 1;
   const { view, id, words } = target.route;
   const ask = view === "library" ? { list: { container: id } } : { search: { words: rules.words(words) } };
   try {
-    const { listing } = await request(ask, stop);
+    const { listing } = await request(ask);
     target.isComplete = listing.is_complete;
     target.objects = listing.objects.map((object, key) => ({
       ...rules.describe(object, view === "search"),
@@ -481,11 +505,15 @@ async function load(target) {
       key,
     }));
   } catch (error) {
-    if (stop !== loading) return;
     target.error = error.message;
   }
+  target.isLoading = false;
+  loading -= 1;
   if (target === list) showList();
+  else if (!list.objects && !list.error && hasQuery(list.route)) load(list);
 }
+
+const hasQuery = (route) => route.view === "library" || route.words !== "";
 
 function retryListing() {
   if (list?.error) load(list);
@@ -506,8 +534,7 @@ function showList() {
 
   const shown = (objects ?? []).filter(({ object }) => rules.matches(object, filter));
   libraryRows.show(shown);
-  const hasQuery = !isSearch || route.words !== "";
-  const text = error ?? (!hasQuery ? "" : !objects ? "Loading..." : !shown.length ? "Nothing was found."
+  const text = error ?? (!hasQuery(route) ? "" : !objects ? "Loading..." : !shown.length ? "Nothing was found."
     : !isComplete ? "The list is too long. Some of it is missing." : "");
   const empty = document.querySelector("#library .empty");
   empty.hidden = text === "";
@@ -578,8 +605,7 @@ function openList(route) {
   if (lists.size > MAX_LISTS) lists.delete(lists.keys().next().value);
   if (route.view === "search") $("words").value = route.words;
 
-  const hasQuery = route.view === "library" || route.words !== "";
-  if (list.objects || !hasQuery) showList();
+  if (list.objects || !hasQuery(route)) showList();
   else load(list);
   libraryRows.scrollTo(list.top);
 }

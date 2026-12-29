@@ -112,6 +112,15 @@ export function added({ tracks, left_out, is_full }) {
   return parts.join(" ");
 }
 
+/** The answer in this text, or null if there is none. */
+export function parse(text) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
 /** An error of the player as a sentence. */
 export function sentence(text) {
   const end = /[.!?]$/.test(text) || text === "" ? "" : ".";
