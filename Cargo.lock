@@ -233,7 +233,6 @@ dependencies = [
  "dlna-ctl-core",
  "dlna-ctl-protocol",
  "dlna-ctl-server",
- "env_logger",
  "lexopt",
  "log",
  "proptest",
@@ -271,6 +270,9 @@ version = "0.4.0"
 dependencies = [
  "dlna-ctl-core",
  "dlna-ctl-protocol",
+ "dlna-ctl-upnp",
+ "env_logger",
+ "lexopt",
  "log",
  "proptest",
  "tempfile",

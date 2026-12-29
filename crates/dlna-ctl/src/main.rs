@@ -7,7 +7,6 @@ mod args;
 mod choice;
 #[cfg(unix)]
 mod control;
-mod logfile;
 #[cfg(target_os = "linux")]
 mod mpris;
 #[cfg(unix)]
@@ -25,15 +24,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-#[cfg(unix)]
-use dlna_ctl_core::config::Settings;
-use dlna_ctl_core::controller::Controller;
 use dlna_ctl_core::player::StopResult;
 #[cfg(unix)]
 use dlna_ctl_protocol::{SOCKET_NAME, runtime_directory};
-use dlna_ctl_server::{config, signals};
+use dlna_ctl_server::running::{Claims, Running};
 #[cfg(unix)]
-use dlna_ctl_server::{lock, memory, service::Service, socket};
+use dlna_ctl_server::running::{NoSeat, queue_store, take_seat};
+use dlna_ctl_server::{config, logging, signals};
 
 use crate::args::{Arguments, Task};
 
@@ -67,22 +64,28 @@ fn run(arguments: &Arguments) -> Result<(), String> {
         Task::Play | Task::Discover => {}
     }
     if let Some(path) = &arguments.log_file {
-        logfile::start(path).map_err(|error| format!("{}: {error}", path.display()))?;
+        logging::to_file(path).map_err(|error| format!("{}: {error}", path.display()))?;
     }
     let settings = config::load(arguments.config.as_deref())?;
     if arguments.task == Task::Discover {
         return choice::print_devices(&settings.finder, &mut io::stdout());
     }
+    // This comes before the question for the devices, which nobody likes to
+    // answer for nothing.
+    #[cfg(unix)]
+    let seat = seat()?;
     let (server, renderer) = choice::devices(
         settings.server.clone(),
         settings.renderer.clone(),
         &settings.finder,
     )?;
 
-    #[cfg(unix)]
-    let mut store = queue_store(arguments, &settings)?;
-    #[cfg(unix)]
-    let mut seat = take_seat();
+    let claims = Claims {
+        #[cfg(unix)]
+        seat,
+        #[cfg(unix)]
+        store: queue_store(arguments.queue_file.as_deref(), &settings)?,
+    };
 
     // From here on, the program must stop the music before it ends.
     let (ends, first_end) = mpsc::channel();
@@ -94,31 +97,13 @@ fn run(arguments: &Arguments) -> Result<(), String> {
     })
     .map_err(|error| format!("signals: {error}"))?;
 
-    // A script can use it as soon as the player runs.
-    #[cfg(unix)]
-    let mut socket = None;
-    #[cfg(unix)]
-    let mut memory = None;
     let mut terminal = ratatui::try_init().map_err(|error| format!("terminal: {error}"))?;
-    let started = Controller::spawn(server.clone(), renderer, &settings).and_then(|controller| {
+    let started = Running::start(server, renderer, &settings, claims).and_then(|running| {
         #[cfg(target_os = "linux")]
-        if let Err(error) = mpris::start(controller.handle()) {
+        if let Err(error) = mpris::start(running.handle()) {
             log::warn!("no media controls for the desktop: {error}");
         }
-        #[cfg(unix)]
-        if let Some(seat) = seat.take() {
-            let started = Service::new(controller.handle(), server.host())
-                .and_then(|service| socket::start(seat, service));
-            match started {
-                Ok(new) => socket = Some(new),
-                Err(error) => log::warn!("no socket for commands: {error}"),
-            }
-        }
-        #[cfg(unix)]
-        if let Some(store) = store.take() {
-            memory = Some(memory::Memory::start(store, &server, controller.handle())?);
-        }
-        let handle = controller.handle();
+        let handle = running.handle();
         // The screen has its own thread, because it can hang. See `wait`.
         std::thread::Builder::new()
             .name("screen".to_string())
@@ -130,27 +115,14 @@ fn run(arguments: &Arguments) -> Result<(), String> {
                 }));
                 let _ = ends.send(End::Screen(result));
             })?;
-        Ok(controller)
+        Ok(running)
     });
-    let result = started.map(|controller| (wait(&first_end), controller));
-    // The program quits, so it takes no more commands.
-    #[cfg(unix)]
-    drop(socket);
+    let result = started.map(|running| (wait(&first_end), running));
     // After a hangup there is no terminal to restore.
     let _ = ratatui::try_restore();
-    let (screen, controller) = result.map_err(|error| format!("player: {error}"))?;
-
-    // The stop forgets the position.
-    #[cfg(unix)]
-    if let Some(memory) = memory {
-        memory.finish(&controller.handle().snapshot());
-    }
-    if controller.shutdown() == StopResult::NotConfirmed {
-        let _ = writeln!(
-            io::stderr(),
-            "The amplifier did not confirm the stop. It can play on for up to 15 seconds, \
-             or to the end of a file that is not FLAC."
-        );
+    let (screen, running) = result.map_err(|error| format!("player: {error}"))?;
+    if running.stop() == StopResult::NotConfirmed {
+        let _ = writeln!(io::stderr(), "{}", dlna_ctl_server::text::NOT_STOPPED);
     }
     match screen {
         Some(Ok(result)) => result.map_err(|error| format!("terminal: {error}")),
@@ -159,44 +131,25 @@ fn run(arguments: &Arguments) -> Result<(), String> {
     }
 }
 
-/// The file that keeps the queue. A file that the user named must work. The
-/// usual one is not worth an error.
+/// The right to be the player of this user. The program works also without it
+/// if there is no place for a socket, but then no command reaches it.
 #[cfg(unix)]
-fn queue_store(
-    arguments: &Arguments,
-    settings: &Settings,
-) -> Result<Option<memory::Store>, String> {
-    let Some(path) = config::queue_file(arguments.queue_file.as_deref(), settings) else {
-        return Ok(None);
-    };
-    let is_named = arguments.queue_file.is_some() || settings.queue_file.is_some();
-    match memory::Store::open(&path) {
-        Ok(store) => Ok(Some(store)),
-        Err(lock::LockError::Taken) => {
-            log::info!("another dlna-ctl keeps the queue");
-            Ok(None)
+fn seat() -> Result<Option<dlna_ctl_server::socket::Seat>, String> {
+    match take_seat() {
+        Ok(seat) => return Ok(Some(seat)),
+        Err(NoSeat::Taken) => {
+            return Err(
+                "another player runs already, dlna-ctld or a second dlna-ctl. Control it with \
+                 commands such as dlna-ctl status, or stop it first"
+                    .to_string(),
+            );
         }
-        Err(lock::LockError::Io(error)) if is_named => Err(format!("{}: {error}", path.display())),
-        Err(lock::LockError::Io(error)) => {
-            log::warn!("the queue is not saved: {error}");
-            Ok(None)
+        Err(NoSeat::NoDirectory) => {
+            log::info!("no socket for commands: XDG_RUNTIME_DIR is not set");
         }
+        Err(NoSeat::Io(error)) => log::warn!("no socket for commands: {error}"),
     }
-}
-
-/// The program works also without it, but then no command reaches it.
-#[cfg(unix)]
-fn take_seat() -> Option<socket::Seat> {
-    let Some(directory) = runtime_directory() else {
-        log::info!("no socket for commands: XDG_RUNTIME_DIR is not set");
-        return None;
-    };
-    match socket::Seat::take(&directory) {
-        Ok(seat) => return Some(seat),
-        Err(lock::LockError::Taken) => log::warn!("another dlna-ctl gets the commands"),
-        Err(lock::LockError::Io(error)) => log::warn!("no socket for commands: {error}"),
-    }
-    None
+    Ok(None)
 }
 
 /// Sends a command to the program that runs, and prints the reply.

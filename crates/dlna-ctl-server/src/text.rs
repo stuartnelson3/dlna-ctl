@@ -66,6 +66,10 @@ fn track_error(error: &FlacTrackError) -> &'static str {
     }
 }
 
+/// After a stop that got no answer.
+pub const NOT_STOPPED: &str = "The amplifier did not confirm the stop. It can play on for up to \
+     15 seconds, or to the end of a file that is not FLAC.";
+
 pub fn library_error(error: &LibraryError) -> String {
     match error {
         LibraryError::NotFound(PinnedError::Search(kind)) => format!("The search failed: {kind}."),

@@ -1,4 +1,5 @@
-//! The log. It goes only to a file, because the screen has no room for it.
+//! The log. `RUST_LOG` changes the level. Only the debug level has titles and
+//! addresses.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
@@ -8,14 +9,27 @@ use std::time::Instant;
 use env_logger::{Builder, Target};
 use log::LevelFilter;
 
-/// Adds to the file. `RUST_LOG` changes the level. Only the debug level has
-/// titles and addresses.
-pub fn start(path: &Path) -> io::Result<()> {
+/// For a service. Its manager keeps what comes here, and adds the time.
+pub fn to_stderr() {
+    builder()
+        .format(|output, record| {
+            let text = clean(&record.args().to_string());
+            writeln!(output, "{} {text}", record.level())
+        })
+        .init();
+}
+
+fn builder() -> Builder {
+    let mut builder = Builder::new();
+    builder.filter_level(LevelFilter::Info).parse_default_env();
+    builder
+}
+
+/// Adds to the file. A full screen has no room for a log.
+pub fn to_file(path: &Path) -> io::Result<()> {
     let file = open(path)?;
     let start = Instant::now();
-    Builder::new()
-        .filter_level(LevelFilter::Info)
-        .parse_default_env()
+    builder()
         .target(Target::Pipe(Box::new(file)))
         .format(move |output, record| {
             let time = start.elapsed().as_secs_f32();
@@ -81,7 +95,7 @@ mod tests {
 
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("log");
-        start(&path).unwrap();
+        to_file(&path).unwrap();
         log::info!("one\ntwo");
         log::debug!("a title");
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();

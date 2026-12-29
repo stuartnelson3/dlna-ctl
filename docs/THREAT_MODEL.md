@@ -37,8 +37,8 @@ The config file and the command line are trusted. The person who runs the progra
 | Volume change that nobody asked for | See "Volume" | M3 | done: tests in `player/tests.rs` and `playback.rs`. The random tests check that each write follows one key press |
 | Another user, or a broken client, uses the socket | See "Socket for clients" | After M5, S1 | done: tests in `socket.rs`, `service.rs` and `client.rs`, and the fuzz targets `to_player` and `to_client` |
 | Another device takes the place of a pinned one | If a pinned device does not answer, search for it, and accept only a reply from the same address. The port can differ, because the SA2 changes it after a restart. Never use another device | M2 | done: tests in `pinned.rs` |
-| Private data in logs | Log only to `--log-file`. Log titles and addresses only at debug level. Remove control characters from logged text. Only the user can read the file, also if it was there before | M4 | done: tests in `logfile.rs` |
-| Music that plays on after the program ends | A signal stops the music. The main thread waits for it, and not the thread of the screen, because `crossterm` can hang when the terminal closes | M4 | done: tests in `main.rs` and `signals.rs`. Tried with a real terminal |
+| Private data in logs | The terminal program logs only to `--log-file`, and `dlna-ctld` only to stderr. Log titles and addresses only at debug level. One exception is an error in the config file, which can show the wrong line. Remove control characters from logged text. Only the user can read the file, also if it was there before | M4, S1 | done: tests in `logging.rs`, and in `tests/daemon.rs` with the real program |
+| Music that plays on after the program ends | A signal stops the music. The main thread waits for it, and not the thread of the screen, because `crossterm` can hang when the terminal closes | M4, S1 | done: tests in `main.rs`, `signals.rs` and `tests/daemon.rs`. Tried with a real terminal |
 | Supply chain | Short dependency list, committed lockfile, `cargo-deny` and `cargo-audit` in CI, and a weekly `cargo-audit` | M0 | done: `ci.yml`, `scheduled.yml` |
 
 ### Address policy
@@ -154,7 +154,8 @@ The program opens a Unix socket in `XDG_RUNTIME_DIR`. The same program, started 
 - One client has at most 8 requests for the library in progress, and at most 64 commands. So it cannot fill the memory with replies that it does not read.
 - A request that names an entry of the queue also names the run of the player. After a restart, an old number does nothing, and cannot remove another track.
 - A search has at most 10 words with 300 bytes. Their quotes and backslashes are escaped, so a word cannot change the rest of the criteria for the media server.
-- A lock on `dlna-ctl.lock` decides which program has the socket. So two programs that start together after a crash cannot both take it. The system frees the lock when a program ends.
+- **A lock on `dlna-ctl.lock` decides which program is the player.** A program takes it before it sends anything to the amp, and a second player ends with a message. So two programs that start together after a crash cannot both play. The system frees the lock when a program ends.
+- `dlna-ctld` does not start without `max_volume`, because everyone who can use a client can turn the volume up.
 - The program with the lock replaces an old file only if it is a socket. A program without a lock, from version 0.4.0 or before, keeps its socket while it answers. At the end, the program removes only its own file.
 - **A client removes control characters from each text that it reads.** So it is also safe with a player on another computer that is broken or hostile. The text output has only the tab and the line break that separate the fields, so a title cannot add a field.
 - An error about a message says the place in it, and never repeats its content.
