@@ -242,7 +242,9 @@ The brief is `SPEC-SERVER.md`. It is local and not in git. It splits the program
 - [x] `dlna-ctl-server`: the config file, the saved queue, and the answers to clients
 - [x] The commands for scripts use the protocol, and print the same as before. Compared on 2026-12-29: 55 commands with the fake devices
 - [x] The restore of the queue does not give up
-- [ ] `dlna-ctld`, with a user unit for systemd
+- [x] `dlna-ctld`, the player without a screen
+- [x] A user unit for systemd. Each hardening line works alone and together on systemd 262, with the fake devices
+- [ ] The same unit on the server. Leave out each line that fails there
 - [ ] On the real amp: a night, a record that plays, and standby. Record it in `docs/SA2.md`
 
 **Exit criterion:** the service ran overnight on the server, and a restart of it does not change the volume of a record. Stop here and report.

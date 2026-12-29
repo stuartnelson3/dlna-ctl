@@ -1,0 +1,67 @@
+# The player of dlna-ctl as a service of one user. It is not a system unit,
+# because the socket for clients belongs to one user.
+#
+# Install, from a clone of the repository:
+#   cargo install --locked --path crates/dlna-ctl
+#   cargo install --locked --path crates/dlna-ctl-server
+#   # Write ~/.config/dlna-ctl/config.toml. See "The player without a
+#   # terminal" in the README.
+#   mkdir -p ~/.config/systemd/user
+#   cp systemd/dlna-ctld.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now dlna-ctld
+#   # Without this, the music stops when you log out.
+#   loginctl enable-linger
+#
+# Log: journalctl --user -u dlna-ctld
+
+[Unit]
+Description=dlna-ctl player for a UPnP/DLNA amplifier
+Documentation=https://github.com/stuartnelson3/dlna-ctl
+
+[Service]
+ExecStart=%h/.cargo/bin/dlna-ctld
+
+# It ends with 1 if a player in a terminal runs, and takes over some seconds
+# after that one ends. It ends with 78 if the config file is wrong, and a new
+# start does not help then.
+Restart=on-failure
+RestartSec=10
+RestartPreventExitStatus=78
+
+# A stop waits for the amplifier for 2 seconds at most.
+TimeoutStopSec=10
+
+# The queue, in ~/.local/state/dlna-ctl.
+StateDirectory=dlna-ctl
+StateDirectoryMode=0700
+UMask=0077
+
+# It writes the queue and the socket, and nothing else.
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%t
+PrivateTmp=true
+PrivateDevices=true
+
+NoNewPrivileges=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+
+# The amplifier and the media server, the socket for clients, and the
+# question to the system for its own addresses.
+RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK
+
+[Install]
+WantedBy=default.target

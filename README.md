@@ -242,6 +242,20 @@ goes to stderr, and has no titles or addresses without `RUST_LOG=debug`. After
 `SIGTERM` or Ctrl-C, the music stops and the queue is saved. The exit code is
 78 if the config file or an option is wrong, and 1 after another error.
 
+[`systemd/dlna-ctld.service`](systemd/dlna-ctld.service) starts it as a
+service of your user, for example on the computer that also runs the media
+server. The file says how to install it. Two things to know:
+
+- Run `loginctl enable-linger`, or the music stops when you log out.
+- While `dlna-ctl` runs in a terminal of the same computer, the service waits.
+  It tries again every 10 seconds, and takes over after `dlna-ctl` ends.
+
+From another computer, use `ssh`:
+
+```sh
+ssh SERVER .cargo/bin/dlna-ctl status
+```
+
 ## Quitting
 
 When you quit, the music stops. The same happens when you close the
