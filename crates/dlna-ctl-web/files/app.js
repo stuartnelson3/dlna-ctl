@@ -112,22 +112,50 @@ function setLink(now) {
 // --- Requests
 
 /** The answer of the player. An error has a text for a person. */
-async function request(ask) {
+async function request(ask, stop = new AbortController()) {
   let response;
+  const timer = setTimeout(() => stop.abort(new DOMException("", "TimeoutError")), REQUEST_LIMIT);
   try {
     response = await fetch("/request", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(ask),
-      signal: AbortSignal.timeout(REQUEST_LIMIT),
+      signal: stop.signal,
     });
   } catch (error) {
     const isSlow = error.name === "TimeoutError";
     throw new Error(isSlow ? "The answer takes too long." : "The connection is lost.");
+  } finally {
+    clearTimeout(timer);
   }
   const answer = await response.json().catch(() => null);
   if (!answer) throw new Error("The server refused this request.");
   if (answer.failed) throw new Error(rules.sentence(answer.failed.text));
+  return answer;
+}
+
+// A browser has only about six connections to one server. So additions go one
+// after the other, as in the player, and a pause always finds a free one.
+let line = Promise.resolve();
+let lineNumber = 0;
+
+/** Null if a clear or a new queue came first. */
+function inLine(ask) {
+  const number = lineNumber;
+  const turn = line.then(() => (number === lineNumber ? request(ask) : null));
+  line = turn.catch(() => {});
+  return turn;
+}
+
+function ordered(ask) {
+  if (ask.add && ask.add.mode !== "replace") return inLine(ask);
+  if (ask.add || ask.command === "clear") {
+    lineNumber += 1;
+    line = Promise.resolve();
+  }
+  const answer = request(ask);
+  // What someone adds after "play now" must come after it.
+  if (ask.add) line = answer.catch(() => {});
   return answer;
 }
 
@@ -136,8 +164,8 @@ async function send(ask) {
   const question = rules.question(ask, state, entries.length);
   if (question && !(await confirm(question))) return;
   try {
-    const { added } = await request(ask);
-    if (added) say(rules.added(added));
+    const answer = await ordered(ask);
+    if (answer?.added) say(rules.added(answer.added));
   } catch (error) {
     say(error.message, true);
   }
@@ -276,8 +304,10 @@ document.addEventListener("securitypolicyviolation", ({ effectiveDirective, bloc
   location.reload();
 });
 
-/** Where a finger holds the progress bar, or where it let go. */
+/** Where someone holds the progress bar, or where they let go: `{entry, time}`. */
 let held = null;
+/** The track in which a finger took the bar. */
+let grip = null;
 let seekTimer = 0;
 
 function showPosition() {
@@ -308,18 +338,30 @@ function hold(time) {
   // The track changed under the finger. It must let go first.
   held = grip === null || grip === entry ? { entry, time } : null;
   showPosition();
-});
-$("position").addEventListener("change", () => {
+}
+
+function letGo() {
   // The arrow keys change it many times.
   clearTimeout(seekTimer);
   seekTimer = setTimeout(() => {
-/** The track in which a finger took the bar. */
-let grip = null;
     const time = rules.heldTime(held, state.current);
     if (time !== null) command({ seek_to: Math.round(time) });
     held = null;
     showPosition();
   }, 300);
+}
+
+$("position").addEventListener("pointerdown", () => (grip = state.current?.entry.number ?? null));
+for (const end of ["pointerup", "pointercancel"]) addEventListener(end, () => (grip = null));
+$("position").addEventListener("input", (event) => hold(event.target.valueAsNumber));
+$("position").addEventListener("change", letGo);
+$("position").addEventListener("keydown", (event) => {
+  const step = rules.keyStep(event.key);
+  if (!step || event.altKey || event.ctrlKey || event.metaKey) return;
+  event.preventDefault();
+  const bar = event.target;
+  hold(Math.min(Math.max(bar.valueAsNumber + step, 0), Number(bar.max)));
+  letGo();
 });
 
 $("previous").onclick = () => command("previous");
@@ -349,19 +391,6 @@ const queueRows = new Rows(document.querySelector("#queue .scroller"), {
     row.querySelector(".more").setAttribute("aria-label", `More for ${entry.title}`);
     const isCurrent = index === state.queue_index;
     row.toggleAttribute("aria-current", isCurrent);
-}
-
-$("position").addEventListener("pointerdown", () => (grip = state.current?.entry.number ?? null));
-for (const end of ["pointerup", "pointercancel"]) addEventListener(end, () => (grip = null));
-$("position").addEventListener("input", (event) => hold(event.target.valueAsNumber));
-$("position").addEventListener("change", letGo);
-$("position").addEventListener("keydown", (event) => {
-  const step = rules.keyStep(event.key);
-  if (!step || event.altKey || event.ctrlKey || event.metaKey) return;
-  event.preventDefault();
-  const bar = event.target;
-  hold(Math.min(Math.max(bar.valueAsNumber + step, 0), Number(bar.max)));
-  letGo();
     const isComing = !isCurrent && entry.number === state.coming?.entry.number;
     row.querySelector(".badge").textContent = isComing ? "Soon" : "";
   },
@@ -431,14 +460,20 @@ const libraryRows = new Rows(document.querySelector("#library .scroller"), {
   },
 });
 
+/** The request for the list that the page waits for. */
+let loading = null;
+
 async function load(target) {
+  // Nobody waits for the last one any more, and it holds a connection.
+  loading?.abort();
+  const stop = (loading = new AbortController());
   target.error = null;
   target.objects = null;
   showList();
   const { view, id, words } = target.route;
   const ask = view === "library" ? { list: { container: id } } : { search: { words: rules.words(words) } };
   try {
-    const { listing } = await request(ask);
+    const { listing } = await request(ask, stop);
     target.isComplete = listing.is_complete;
     target.objects = listing.objects.map((object, key) => ({
       ...rules.describe(object, view === "search"),
@@ -446,6 +481,7 @@ async function load(target) {
       key,
     }));
   } catch (error) {
+    if (stop !== loading) return;
     target.error = error.message;
   }
   if (target === list) showList();

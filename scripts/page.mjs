@@ -292,6 +292,30 @@ const tests = {
     await phone.size(360, 640);
   },
 
+  async "additions that wait leave a connection for a pause"() {
+    // This server says nothing about additions, like a slow library.
+    const real = await phone.run(`(() => {
+      window.realFetch = window.fetch;
+      window.sent = [];
+      window.fetch = (path, options) => {
+        window.sent.push(options.body);
+        return options.body.includes('"add"') ? new Promise(() => {}) : window.realFetch(path, options);
+      };
+      return window.sent.length;
+    })()`);
+    assert.equal(real, 0);
+    await phone.press(`document.getElementById("tab-library")`);
+    for (let i = 0; i < 8; i++) await phone.press(`${row("library", "Night Bus")}.querySelector(".add")`);
+    assert.equal(await phone.run("window.sent.length"), 1);
+    await phone.press(`document.getElementById("play")`);
+    await other.until(`${text("status")} === "Paused"`);
+    await phone.send("Page.reload");
+    await phone.until(`!window.sent && ${text("status")} === "Paused"`);
+    await phone.press(`document.getElementById("play")`);
+    await other.until(`${text("status")} === "Playing"`);
+    await phone.press(`document.getElementById("tab-queue")`);
+  },
+
   async "the queue changes by its menu"() {
     await phone.press(`${row("queue", "Lanterns")}.querySelector(".more")`);
     await phone.press(button("Move up"));
