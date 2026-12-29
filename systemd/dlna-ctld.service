@@ -6,6 +6,8 @@
 #   cargo install --locked --path crates/dlna-ctl-server
 #   # Write ~/.config/dlna-ctl/config.toml. See "The player without a
 #   # terminal" in the README.
+#   # If this is missing, systemd makes it a link to ~/.config/dlna-ctl.
+#   mkdir -p -m 700 ~/.local/state/dlna-ctl
 #   mkdir -p ~/.config/systemd/user
 #   cp systemd/dlna-ctld.service ~/.config/systemd/user/
 #   systemctl --user daemon-reload
@@ -20,6 +22,7 @@ Description=dlna-ctl player for a UPnP/DLNA amplifier
 Documentation=https://github.com/stuartnelson3/dlna-ctl
 
 [Service]
+# Change this if the program is in another place.
 ExecStart=%h/.cargo/bin/dlna-ctld
 
 # It ends with 1 if a player in a terminal runs, and takes over some seconds
@@ -38,19 +41,20 @@ StateDirectoryMode=0700
 UMask=0077
 
 # It writes the queue and the socket, and nothing else.
+#
+# A user unit needs user namespaces for these lines. Ubuntu 24.04 forbids
+# them, and then systemd ignores the lines and writes no message.
 ProtectSystem=strict
 ProtectHome=read-only
 ReadWritePaths=%t
 PrivateTmp=true
-PrivateDevices=true
-
-NoNewPrivileges=true
 ProtectKernelTunables=true
-ProtectKernelModules=true
-ProtectKernelLogs=true
 ProtectControlGroups=true
-ProtectClock=true
-ProtectHostname=true
+
+# These work there too. PrivateDevices=, ProtectClock=, ProtectKernelLogs= and
+# ProtectKernelModules= are not here, because with them the service does not
+# start on Ubuntu 24.04. The error is 218/CAPABILITIES.
+NoNewPrivileges=true
 RestrictNamespaces=true
 RestrictSUIDSGID=true
 RestrictRealtime=true

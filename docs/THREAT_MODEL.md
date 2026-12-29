@@ -155,7 +155,7 @@ The program opens a Unix socket in `XDG_RUNTIME_DIR`. The same program, started 
 - A request that names an entry of the queue also names the run of the player. After a restart, an old number does nothing, and cannot remove another track.
 - A search has at most 10 words with 300 bytes. Their quotes and backslashes are escaped, so a word cannot change the rest of the criteria for the media server.
 - **A lock on `dlna-ctl.lock` decides which program is the player.** A program takes it before it sends anything to the amp, and a second player ends with a message. So two programs that start together after a crash cannot both play. The system frees the lock when a program ends.
-- The unit for `dlna-ctld` lets it write only to the directory of the queue and to `XDG_RUNTIME_DIR`. It has no access to devices, and only IPv4, local and netlink sockets.
+- The unit for `dlna-ctld` allows only IPv4, local and netlink sockets, and only the usual system calls. It also makes all files read-only except the directory of the queue and `XDG_RUNTIME_DIR`, but **not on every system**: Ubuntu 24.04 forbids user namespaces, and then that part has no effect. Tried on 2026-12-29.
 - `dlna-ctld` does not start without `max_volume`, because everyone who can use a client can turn the volume up.
 - The program with the lock replaces an old file only if it is a socket. A program without a lock, from version 0.4.0 or before, keeps its socket while it answers. At the end, the program removes only its own file.
 - **A client removes control characters from each text that it reads.** So it is also safe with a player on another computer that is broken or hostile. The text output has only the tab and the line break that separate the fields, so a title cannot add a field.
