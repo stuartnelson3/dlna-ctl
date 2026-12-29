@@ -101,6 +101,7 @@ pub fn idle(tracks: u64) -> Now {
             at: Instant::now(),
         },
         run: "run".into(),
+        is_standalone: true,
         problem: None,
         lost: None,
     }

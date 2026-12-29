@@ -19,7 +19,7 @@ use crate::text;
 /// The width of `1:02:05`.
 const TIME_WIDTH: u16 = 7;
 
-const HELP: [(&str, &str); 22] = [
+const HELP: [(&str, &str); 21] = [
     ("j k, arrows", "Move. Home and End too"),
     (
         "[ctrl]+d [ctrl]+u",
@@ -47,7 +47,6 @@ const HELP: [(&str, &str); 22] = [
     ("- +", "Volume"),
     ("s", "Stop"),
     ("?", "This help"),
-    ("q", "Stop the music and quit"),
 ];
 
 pub fn draw(frame: &mut Frame, app: &App, now: &Now, time: Instant) {
@@ -58,7 +57,7 @@ pub fn draw(frame: &mut Frame, app: &App, now: &Now, time: Instant) {
     draw_queue(frame, queue, app, now);
     draw_status(frame, status, app, now, time);
     if app.shows_help {
-        draw_help(frame);
+        draw_help(frame, now.is_standalone);
     }
 }
 
@@ -200,13 +199,18 @@ fn library_cells<'a>(object: &'a Object, list_title: &str) -> (Line<'a>, String)
 
 fn draw_queue(frame: &mut Frame, area: Rect, app: &App, now: &Now) {
     let has_focus = app.focus == Pane::Queue;
+    let place = match now {
+        Now { lost: Some(_), .. } => " not connected ",
+        now if now.is_standalone => " standalone ",
+        _ => " connected ",
+    };
     let (queue, now) = (&now.view.queue.entries, &now.view.state);
     let count = queue.len();
     let title = match now.queue_index {
         Some(index) => format!(" Queue, {} of {count} ", index + 1),
         None => format!(" Queue, {count} "),
     };
-    let block = pane(title, has_focus);
+    let block = pane(title, has_focus).title_bottom(Line::from(place).right_aligned());
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if count == 0 {
@@ -353,11 +357,11 @@ fn progress_line(
 
 /// The most important thing to say now, or a reminder of some keys.
 fn message_line(app: &App, now: &Now, width: u16) -> Line<'static> {
-    if let Some(note) = app.note {
-        return note.yellow().into();
-    }
     if let Some(reason) = &now.lost {
         return reason.clone().red().into();
+    }
+    if let Some(note) = app.note {
+        return note.yellow().into();
     }
     let queue = &now.view.queue.entries;
     let problem = now.problem.as_ref();
@@ -440,16 +444,25 @@ fn key_line(app: &App, now: &State, is_empty: bool, width: u16) -> Line<'static>
     }
 }
 
-fn draw_help(frame: &mut Frame) {
+fn quit_help(is_standalone: bool) -> &'static str {
+    if is_standalone {
+        "Stop the music and quit"
+    } else {
+        "Quit. The music goes on"
+    }
+}
+
+fn draw_help(frame: &mut Frame, is_standalone: bool) {
     let screen = frame.area();
-    let height = u16::try_from(HELP.len() + 2).unwrap_or(u16::MAX);
+    let rows = HELP.into_iter().chain([("q", quit_help(is_standalone))]);
+    let height = u16::try_from(HELP.len() + 3).unwrap_or(u16::MAX);
     let [area] = Layout::vertical([Constraint::Length(height)])
         .flex(ratatui::layout::Flex::Center)
         .areas(screen);
     let [area] = Layout::horizontal([Constraint::Length(74)])
         .flex(ratatui::layout::Flex::Center)
         .areas(area);
-    let rows = HELP.map(|(keys, meaning)| Row::new([keys.bold(), meaning.into()]));
+    let rows = rows.map(|(keys, meaning)| Row::new([keys.bold(), meaning.into()]));
     let widths = [Constraint::Length(17), Constraint::Fill(1)];
     let table = Table::new(rows, widths).block(pane(" Keys ".to_string(), true));
     frame.render_widget(Clear, area);
@@ -787,7 +800,9 @@ mod tests {
         assert!(text_of(&app(vec![]), &now).contains("The ID is wrong."));
         now.view.state.is_offline = true;
         now.lost = Some(text::NOT_CONNECTED.to_string());
-        let text = text_of(&app(vec![]), &now);
+        let mut app = app(vec![]);
+        app.note = Some("An old note.");
+        let text = text_of(&app, &now);
         assert!(text.contains(text::NOT_CONNECTED), "{text}");
     }
 
@@ -830,6 +845,30 @@ mod tests {
         let text = text_of(&app, &idle(0));
         for (keys, meaning) in HELP {
             assert!(text.contains(keys) && text.contains(meaning), "{keys}");
+        }
+    }
+
+    /// It decides whether the music stops at the end.
+    #[test]
+    fn the_user_knows_where_the_player_is() {
+        let mut app = app(vec![]);
+        app.shows_help = true;
+        let mut now = idle(0);
+        let text = text_of(&app, &now);
+        assert!(text.contains("Stop the music and quit"), "{text}");
+        now.is_standalone = false;
+        let text = text_of(&app, &now);
+        assert!(text.contains("Quit. The music goes on"), "{text}");
+        app.shows_help = false;
+        for (is_standalone, lost, expected) in [
+            (true, None, " standalone "),
+            (false, None, " connected "),
+            (false, Some("It is gone."), " not connected "),
+        ] {
+            now.is_standalone = is_standalone;
+            now.lost = lost.map(str::to_string);
+            let text = text_of(&app, &now);
+            assert!(text.contains(expected), "{text}");
         }
     }
 

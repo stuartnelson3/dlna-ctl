@@ -254,9 +254,10 @@ The brief is `SPEC-SERVER.md`. It is local and not in git. It splits the program
 The terminal talks to a player only through the protocol. Without a service, it starts its own player.
 
 - [x] The terminal and the media controls are clients of the player in the same program. Compared on 2026-12-29: 28 screens with the fake devices, the same as before
-- [ ] `dlna-ctl` connects to a player that runs already
-- [ ] `--socket` and the key `socket` in the config file
-- [ ] Both ways over SSH, with the media keys in the second one
+- [x] `dlna-ctl` connects to a player that runs already
+- [x] `--socket` and the key `socket` in the config file
+- [x] Both ways over SSH, tried on 2026-12-29 by reading only. The media controls showed the track of the server, and their keys worked with the fake devices
+- [ ] The user tries both ways with music
 
 **Exit criterion:** the user notices no difference without a service, and both ways over SSH work from another computer. Stop here and report.
 

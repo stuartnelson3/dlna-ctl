@@ -473,6 +473,7 @@ A reply on the socket must tell the truth. So it uses `Handle::settled()`, which
 `Link` in `dlna-ctl` keeps a `Client` for the terminal and the media controls.
 
 - **The player in the same program is no special case.** `standalone.rs` starts it, and the link talks to it through a pipe in memory. Only this module and the question for the devices know the crates of the player. `scripts/check-crate-boundaries.sh` checks this.
+- **The user names a socket, or the lock decides.** With a name, the program is only a client. Without one, it tries to take the lock. If it gets the lock, it starts a player. If not, it connects to the one who has it.
 - **Everybody reads one value.** It has the last state, the name of the run, and the reason if there is no connection.
 - **Without a connection, the link tries again each second.** It never starts a player. The last state stays on the screen, but its position stops. An order from that time has no effect, because the player can be another one after it.
 - **An error of an order can be only in its reply.** The terminal shows it until the next order. If the state has the same error, the state decides how long it stays.

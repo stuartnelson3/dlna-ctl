@@ -6,6 +6,7 @@ use std::sync::mpsc;
 use dlna_ctl_core::config::Settings;
 use dlna_ctl_core::player::StopResult;
 use dlna_ctl_core::protocol::HttpUrl;
+use dlna_ctl_protocol::runtime_directory;
 use dlna_ctl_server::running::{Claims, NoSeat, Running, queue_store, take_seat};
 use dlna_ctl_server::{config, logging, signals, text};
 
@@ -100,7 +101,8 @@ fn play(arguments: &Arguments) -> Result<(), Failure> {
     logging::to_stderr();
     let settings = config::load(arguments.config.as_deref()).map_err(Failure::Config)?;
     let (server, renderer) = devices(&settings).map_err(Failure::Config)?;
-    let seat = take_seat().map_err(|error| Failure::Other(no_seat(&error)))?;
+    let seat = take_seat(runtime_directory().as_deref())
+        .map_err(|error| Failure::Other(no_seat(&error)))?;
     let store = queue_store(arguments.queue_file.as_deref(), &settings).map_err(Failure::Config)?;
 
     // From here on, the program must stop the music before it ends.

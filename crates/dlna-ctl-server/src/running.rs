@@ -2,6 +2,8 @@
 //! the queue. Each program that plays starts and stops them here.
 
 use std::io;
+#[cfg(unix)]
+use std::path::Path;
 
 use dlna_ctl_core::config::Settings;
 use dlna_ctl_core::controller::Controller;
@@ -116,10 +118,11 @@ pub enum NoSeat {
     Io(io::Error),
 }
 
+/// `directory` is that of the socket, if the system has one.
 #[cfg(unix)]
-pub fn take_seat() -> Result<Seat, NoSeat> {
-    let directory = dlna_ctl_protocol::runtime_directory().ok_or(NoSeat::NoDirectory)?;
-    Seat::take(&directory).map_err(|error| match error {
+pub fn take_seat(directory: Option<&Path>) -> Result<Seat, NoSeat> {
+    let directory = directory.ok_or(NoSeat::NoDirectory)?;
+    Seat::take(directory).map_err(|error| match error {
         LockError::Taken => NoSeat::Taken,
         LockError::Io(error) => NoSeat::Io(error),
     })
@@ -128,10 +131,7 @@ pub fn take_seat() -> Result<Seat, NoSeat> {
 /// The file that keeps the queue. `named` is from the command line. A file
 /// that the user named must work. The usual one is not worth an error.
 #[cfg(unix)]
-pub fn queue_store(
-    named: Option<&std::path::Path>,
-    settings: &Settings,
-) -> Result<Option<Store>, String> {
+pub fn queue_store(named: Option<&Path>, settings: &Settings) -> Result<Option<Store>, String> {
     let Some(path) = crate::config::queue_file(named, settings) else {
         return Ok(None);
     };

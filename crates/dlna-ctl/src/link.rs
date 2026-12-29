@@ -28,9 +28,18 @@ const TRY_AGAIN: Duration = Duration::from_secs(1);
 pub enum Player {
     /// In this program. Each call opens a connection, and needs a runtime.
     Own(Box<dyn Fn() -> DuplexStream + Send>),
+    /// In another program, perhaps on another computer.
     #[cfg(unix)]
-    #[allow(dead_code, reason = "the next change uses it")]
-    Socket(PathBuf),
+    Other(Address),
+}
+
+/// Where a player should be.
+#[cfg(unix)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Address {
+    pub socket: PathBuf,
+    /// What to tell the user if nobody is there.
+    pub nobody: String,
 }
 
 /// What everybody can see at one moment. It never changes.
@@ -40,6 +49,8 @@ pub struct Now {
     pub view: View,
     /// The name of the run, for a command that names an entry of the queue.
     pub run: Arc<str>,
+    /// Whether the player is in this program. It then ends with the screen.
+    pub is_standalone: bool,
     /// Why the last order had no effect, if `view` does not say it. The next
     /// order removes it.
     pub problem: Option<String>,
@@ -64,6 +75,7 @@ enum Order {
 /// Why no connection opened.
 enum OpenError {
     /// Nobody is there.
+    #[cfg(unix)]
     NoPlayer(io::Error),
     Connect(ConnectError),
     Ask(AskError),
@@ -79,15 +91,16 @@ impl Link {
             .enable_all()
             .build()
             .map_err(|error| error.to_string())?;
-        let connection = runtime.block_on(open(&player)).map_err(|error| {
-            // This program ends now, so it has room for all words.
-            match error {
-                OpenError::NoPlayer(error) => text::no_player(&error),
+        let connection = runtime
+            .block_on(open(&player))
+            .map_err(|error| match error {
+                #[cfg(unix)]
+                OpenError::NoPlayer(error) => player.no_player(&error),
                 OpenError::Connect(error) => text::connect_error(&error),
                 OpenError::Ask(error) => text::ask_error(&error),
-            }
-        })?;
-        let (news, now) = watch::channel(Arc::new(Now::new(&connection)));
+            })?;
+        let first = Now::new(&connection, player.is_standalone());
+        let (news, now) = watch::channel(Arc::new(first));
         let (orders, inbox) = mpsc::unbounded_channel();
         std::thread::Builder::new()
             .name("link".to_string())
@@ -130,11 +143,36 @@ impl Link {
     }
 }
 
+impl Player {
+    fn is_standalone(&self) -> bool {
+        matches!(self, Self::Own(_))
+    }
+
+    #[cfg(unix)]
+    fn no_player(&self, error: &io::Error) -> String {
+        match self {
+            Self::Own(_) => error.to_string(),
+            Self::Other(address) => address.no_player(error),
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Address {
+    pub fn no_player(&self, error: &io::Error) -> String {
+        match error.kind() {
+            io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => self.nobody.clone(),
+            _ => format!("{}: {error}", self.socket.display()),
+        }
+    }
+}
+
 impl Now {
-    fn new((client, views): &Connection) -> Self {
+    fn new((client, views): &Connection, is_standalone: bool) -> Self {
         let mut now = Self {
             view: views.borrow().clone(),
             run: client.hello().run.as_str().into(),
+            is_standalone,
             problem: None,
             lost: None,
         };
@@ -171,8 +209,8 @@ async fn open(player: &Player) -> Result<Connection, OpenError> {
     let client = match player {
         Player::Own(connect) => Client::connect(connect(), version).await,
         #[cfg(unix)]
-        Player::Socket(path) => {
-            let stream = tokio::net::UnixStream::connect(path).await;
+        Player::Other(address) => {
+            let stream = tokio::net::UnixStream::connect(&address.socket).await;
             Client::connect(stream.map_err(OpenError::NoPlayer)?, version).await
         }
     };
@@ -207,13 +245,16 @@ async fn run(
             }
             match open(&player).await {
                 Ok(connection) => break connection,
-                Err(OpenError::Connect(error)) if !matches!(error, ConnectError::Io(_)) => {
-                    lose(text::sentence(&text::connect_error(&error)));
-                }
+                // The user must do something about these two. Without a hello,
+                // a tunnel can wait for a player that starts again.
+                Err(OpenError::Connect(
+                    error @ (ConnectError::OtherProtocol { .. } | ConnectError::Refused(_)),
+                )) => lose(text::sentence(&text::connect_error(&error))),
                 Err(_) => lose(text::NOT_CONNECTED.to_string()),
             }
         };
-        news.send_replace(Arc::new(Now::new(&connection)));
+        let now = Now::new(&connection, player.is_standalone());
+        news.send_replace(Arc::new(now));
     }
 }
 
@@ -396,7 +437,7 @@ mod tests {
             reply(&mut lines, 0, Answer::State(Box::new(now.state.clone()))).await;
         };
         let (mut connection, ()) = tokio::join!(client, player);
-        let (news, mut changes) = watch::channel(Arc::new(Now::new(&connection)));
+        let (news, mut changes) = watch::channel(Arc::new(Now::new(&connection, true)));
         let (orders, mut inbox) = mpsc::unbounded_channel();
         let served = tokio::spawn(async move {
             serve(&mut connection, &news, &mut inbox).await;

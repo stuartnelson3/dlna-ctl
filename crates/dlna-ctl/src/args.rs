@@ -16,6 +16,9 @@ Options:
   --queue-file PATH
                    Keep the queue in this file until the next start, not in
                    ~/.local/state/dlna-ctl/queue
+  --socket PATH    Use the player that has this socket, for example the end of
+                   an SSH tunnel. Never start a player here. It comes before
+                   the command
   --discover       Print the devices on the network, and end
   --version        Print the version, and end
   --help           Print this text, and end
@@ -27,6 +30,7 @@ pub struct Arguments {
     pub config: Option<PathBuf>,
     pub log_file: Option<PathBuf>,
     pub queue_file: Option<PathBuf>,
+    pub socket: Option<PathBuf>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -51,6 +55,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Arguments,
             Long("config") => result.config = Some(parser.value()?.into()),
             Long("log-file") => result.log_file = Some(parser.value()?.into()),
             Long("queue-file") => result.queue_file = Some(parser.value()?.into()),
+            Long("socket") => result.socket = Some(parser.value()?.into()),
             Long("discover") => result.task = Task::Discover,
             Short('V') | Long("version") => result.task = Task::Version,
             Short('h') | Long("help") => result.task = Task::Help,
@@ -87,6 +92,7 @@ mod tests {
             config: Some("a b.toml".into()),
             log_file: Some("log".into()),
             queue_file: Some("queue".into()),
+            socket: Some("socket".into()),
         };
         let arguments = [
             "--discover",
@@ -94,6 +100,7 @@ mod tests {
             "a b.toml",
             "--log-file=log",
             "--queue-file=queue",
+            "--socket=socket",
         ];
         assert_eq!(read(&arguments), Ok(expected));
         assert_eq!(read(&["--help"]).unwrap().task, Task::Help);

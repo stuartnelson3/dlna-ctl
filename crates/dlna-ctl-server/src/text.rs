@@ -132,6 +132,10 @@ pub fn config_error(error: &ConfigError) -> String {
         ConfigError::QueueFile => {
             "[player] queue_file: it must be a full path, such as \"/home/me/queue\"".to_string()
         }
+        ConfigError::ClientSocket => {
+            "[client] socket: it must be a full path, such as \"/run/user/1000/amp.sock\""
+                .to_string()
+        }
     }
 }
 

@@ -25,8 +25,15 @@ const LOOK_AGAIN_SOON: Duration = Duration::from_millis(15);
 type Request = (u64, Receiver<Result<Page, String>>);
 
 /// Runs until the user quits, or until `must_quit` is set.
-pub fn run(terminal: &mut DefaultTerminal, link: &Link, must_quit: &AtomicBool) -> io::Result<()> {
+/// `note` stays on the screen until the first key press.
+pub fn run(
+    terminal: &mut DefaultTerminal,
+    link: &Link,
+    note: Option<&'static str>,
+    must_quit: &AtomicBool,
+) -> io::Result<()> {
     let mut app = App::new();
+    app.note = note;
     let mut requests: Vec<Request> = Vec::new();
     while !must_quit.load(Ordering::Relaxed) {
         receive(&mut requests, &mut app);

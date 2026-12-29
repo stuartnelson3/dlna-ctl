@@ -216,12 +216,8 @@ impl App {
 
     /// Without a connection, only the keys that need no player have an effect.
     pub fn key(&mut self, key: KeyEvent, now: &Now) -> Option<Action> {
-        let action = self.pressed(key, now)?;
-        if now.lost.is_some() && action != Action::Quit {
-            self.note = Some(text::NOT_CONNECTED);
-            return None;
-        }
-        Some(action)
+        self.pressed(key, now)
+            .filter(|action| now.lost.is_none() || *action == Action::Quit)
     }
 
     fn pressed(&mut self, key: KeyEvent, now: &Now) -> Option<Action> {
@@ -985,7 +981,8 @@ mod tests {
         for keys in ["a", "n", " ", "+", "s", "\td", "\t\n"] {
             let mut app = app();
             assert_eq!(press_with(&mut app, keys, &now), None, "{keys:?}");
-            assert_eq!(app.note, Some(text::NOT_CONNECTED), "{keys:?}");
+            // The screen says why, and must not say it after a new connection.
+            assert_eq!(app.note, None, "{keys:?}");
         }
         let mut app = app();
         press_with(&mut app, "j", &now);

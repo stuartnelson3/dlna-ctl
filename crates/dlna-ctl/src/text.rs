@@ -1,6 +1,5 @@
 //! All words that the program shows, and how it writes numbers.
 
-use std::io;
 use std::time::Duration;
 
 use dlna_ctl_protocol::{
@@ -9,6 +8,8 @@ use dlna_ctl_protocol::{
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const NO_QUEUE_FILE: &str =
+    "--queue-file has no effect, because another program is the player.";
 pub const NOT_CONNECTED: &str = "There is no connection to the player. Trying again...";
 
 /// `4:05`, or `1:04:05` from an hour on.
@@ -98,15 +99,6 @@ pub fn sentence(text: &str) -> String {
         .chain(letters)
         .collect::<String>()
         + end
-}
-
-pub fn no_player(error: &io::Error) -> String {
-    match error.kind() {
-        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => {
-            "no dlna-ctl runs. Start one in a terminal first".to_string()
-        }
-        _ => format!("socket: {error}"),
-    }
 }
 
 pub fn connect_error(error: &ConnectError) -> String {

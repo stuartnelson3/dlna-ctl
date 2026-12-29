@@ -28,11 +28,13 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 #[cfg(unix)]
-use dlna_ctl_protocol::{SOCKET_NAME, runtime_directory};
+use dlna_ctl_protocol::runtime_directory;
 
 use crate::args::{Arguments, Task};
 use crate::link::Link;
-use crate::standalone::{Standalone, logging, signals};
+#[cfg(unix)]
+use crate::link::Player;
+use crate::standalone::{Found, Running, Standalone, logging, signals};
 
 fn main() -> ExitCode {
     let result = args::parse(std::env::args_os().skip(1))
@@ -60,7 +62,7 @@ fn run(arguments: &Arguments) -> Result<(), String> {
             println!("dlna-ctl {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
-        Task::Control(words) => return control(words),
+        Task::Control(words) => return control(arguments, words),
         Task::Play | Task::Discover => {}
     }
     if let Some(path) = &arguments.log_file {
@@ -69,7 +71,12 @@ fn run(arguments: &Arguments) -> Result<(), String> {
     if arguments.task == Task::Discover {
         return standalone::print_devices(arguments);
     }
-    let player = Standalone::prepare(arguments)?;
+    let source = Source::find(arguments)?;
+    // The player in another program has its own file.
+    let note = match &source {
+        Source::Other(_) if arguments.queue_file.is_some() => Some(text::NO_QUEUE_FILE),
+        _ => None,
+    };
 
     // From here on, the program must stop the music before it ends.
     let (ends, first_end) = mpsc::channel();
@@ -82,8 +89,7 @@ fn run(arguments: &Arguments) -> Result<(), String> {
     .map_err(|error| format!("signals: {error}"))?;
 
     let mut terminal = ratatui::try_init().map_err(|error| format!("terminal: {error}"))?;
-    let started = player.start().and_then(|running| {
-        let link = Link::start(standalone::connection(&running)).map_err(io::Error::other)?;
+    let started = source.start().and_then(|(link, running)| {
         #[cfg(target_os = "linux")]
         if let Err(error) = mpris::start(link.clone()) {
             log::warn!("no media controls for the desktop: {error}");
@@ -95,7 +101,7 @@ fn run(arguments: &Arguments) -> Result<(), String> {
                 // `try_init` set a hook that restores the terminal at a panic.
                 // The music must stop then too.
                 let result = catch_unwind(AssertUnwindSafe(|| {
-                    ui::run(&mut terminal, &link, &must_quit)
+                    ui::run(&mut terminal, &link, note, &must_quit)
                 }));
                 let _ = ends.send(End::Screen(result));
             })?;
@@ -105,7 +111,8 @@ fn run(arguments: &Arguments) -> Result<(), String> {
     // After a hangup there is no terminal to restore.
     let _ = ratatui::try_restore();
     let (screen, running) = result.map_err(|error| format!("player: {error}"))?;
-    if let Some(warning) = standalone::stop(running) {
+    // A player in another program goes on.
+    if let Some(warning) = running.and_then(standalone::stop) {
         let _ = writeln!(io::stderr(), "{warning}");
     }
     match screen {
@@ -115,14 +122,49 @@ fn run(arguments: &Arguments) -> Result<(), String> {
     }
 }
 
+/// Where the player for the terminal comes from.
+enum Source {
+    /// This program starts it, and stops it at the end.
+    Own(Box<Standalone>),
+    #[cfg_attr(not(unix), allow(dead_code))]
+    Other(Link),
+}
+
+impl Source {
+    /// Connects to the other player at once, so that an error comes before the
+    /// screen changes.
+    fn find(arguments: &Arguments) -> Result<Self, String> {
+        #[cfg(unix)]
+        let found = standalone::find(arguments, runtime_directory().as_deref())?;
+        #[cfg(not(unix))]
+        let found = standalone::find(arguments)?;
+        match found {
+            Found::Own(player) => Ok(Self::Own(player)),
+            #[cfg(unix)]
+            Found::Other(address) => Link::start(Player::Other(address)).map(Self::Other),
+        }
+    }
+
+    fn start(self) -> io::Result<(Link, Option<Running>)> {
+        match self {
+            Self::Own(player) => {
+                let running = player.start()?;
+                let link = Link::start(standalone::connection(&running));
+                Ok((link.map_err(io::Error::other)?, Some(running)))
+            }
+            Self::Other(link) => Ok((link, None)),
+        }
+    }
+}
+
 /// Sends a command to the program that runs, and prints the reply.
 #[cfg(unix)]
-fn control(words: &[String]) -> Result<(), String> {
+fn control(arguments: &Arguments, words: &[String]) -> Result<(), String> {
     // A mistake is one also without a program that runs.
     let request =
         control::parse(words).map_err(|error| format!("{error}\nTry dlna-ctl --help."))?;
-    let directory = runtime_directory().ok_or("XDG_RUNTIME_DIR is not set")?;
-    let reply = remote::ask(&directory.join(SOCKET_NAME), request)?;
+    let address = standalone::address(arguments, runtime_directory().as_deref())?;
+    let reply = remote::ask(&address, request)?;
     match io::stdout().write_all(reply.as_bytes()) {
         // The reader has enough, for example `head`.
         Err(error) if error.kind() != io::ErrorKind::BrokenPipe => Err(error.to_string()),
@@ -131,7 +173,7 @@ fn control(words: &[String]) -> Result<(), String> {
 }
 
 #[cfg(not(unix))]
-fn control(_words: &[String]) -> Result<(), String> {
+fn control(_arguments: &Arguments, _words: &[String]) -> Result<(), String> {
     Err("commands do not work on this system".to_string())
 }
 

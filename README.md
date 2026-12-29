@@ -108,6 +108,9 @@ queue_file = "/home/me/queue"  # not ~/.local/state/dlna-ctl/queue
 
 [stream]
 port = 8202          # the port for the amplifier, to allow in a firewall
+
+[client]
+socket = "/run/user/1000/other.sock"  # use only the player there. See below
 ```
 
 | Key | Action |
@@ -216,13 +219,16 @@ an update, quit `dlna-ctl` and start it again. Until then, a command says
 that one of the two is too old.
 
 Only one player runs for each user, because two would fight over the
-amplifier. A second one ends with a message.
+amplifier. A second `dlna-ctl` shows the player that runs, and does not start
+its own.
 
 ## The player without a terminal
 
 `dlna-ctld` is the same player as a program without a screen. The commands
-above control it. The terminal UI cannot use it yet, so `dlna-ctl` without a
-command does not start next to it.
+above control it. `dlna-ctl` without a command finds it, and connects. The
+corner of the queue says `connected` then, or `standalone` if `dlna-ctl`
+itself is the player. If the connection breaks, `dlna-ctl` says so and tries
+again.
 
 It cannot ask for the devices, so the config file must have them. It must
 also have `max_volume`, because everyone who controls the player can turn the
@@ -250,18 +256,42 @@ server. The file says how to install it. Two things to know:
 - While `dlna-ctl` runs in a terminal of the same computer, the service waits.
   It tries again every 10 seconds, and takes over after `dlna-ctl` ends.
 
-From another computer, use `ssh`:
+### From another computer
+
+Use `ssh`. There are two ways. The first runs everything on the server:
 
 ```sh
+ssh -t SERVER .cargo/bin/dlna-ctl
 ssh SERVER .cargo/bin/dlna-ctl status
 ```
+
+The second runs `dlna-ctl` on your computer, so the media keys of your
+keyboard work too. It needs a tunnel to the socket on the server. `1000` is
+your user ID there:
+
+```sh
+ssh -N -o StreamLocalBindUnlink=yes \
+  -L "$XDG_RUNTIME_DIR/dlna-ctl-remote.sock:/run/user/1000/dlna-ctl.sock" SERVER
+```
+
+Leave it open, and use another terminal:
+
+```sh
+dlna-ctl --socket "$XDG_RUNTIME_DIR/dlna-ctl-remote.sock"
+dlna-ctl --socket "$XDG_RUNTIME_DIR/dlna-ctl-remote.sock" status
+```
+
+The key `socket` under `[client]` in the config file does the same, with the
+full path. With either of them, `dlna-ctl` never starts a player on your
+computer. If nobody answers, it ends with an error.
 
 ## Quitting
 
 When you quit, the music stops. The same happens when you close the
-terminal window. If another app controls the amplifier at that moment,
+terminal window. But if the corner of the queue says `connected`, another
+program is the player, and the music goes on. If another app controls the amplifier at that moment,
 `dlna-ctl` leaves it alone. To keep an album going without the
-window, run `dlna-ctl` inside tmux and detach.
+window, use `dlna-ctld`, or run `dlna-ctl` inside tmux and detach.
 
 The next start has the same queue, on pause at the same place. Nothing
 plays until you say so. This works only with the same media server, and a

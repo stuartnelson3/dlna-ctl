@@ -25,6 +25,7 @@ pub struct Config {
     pub discovery: DiscoveryConfig,
     pub player: PlayerConfig,
     pub stream: StreamConfig,
+    pub client: ClientConfig,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -63,6 +64,14 @@ pub struct StreamConfig {
     pub port: Option<u16>,
 }
 
+/// For a program that uses a player, and is not one.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ClientConfig {
+    /// The socket of the player, if it is not the one of this computer.
+    pub socket: Option<PathBuf>,
+}
+
 /// Settings that follow the rules.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
@@ -75,6 +84,8 @@ pub struct Settings {
     pub remember_queue: bool,
     pub queue_file: Option<PathBuf>,
     pub stream_port: Option<u16>,
+    /// For the frontend. With it, no player starts.
+    pub client_socket: Option<PathBuf>,
 }
 
 /// The first setting that breaks a rule.
@@ -88,6 +99,8 @@ pub enum ConfigError {
     StreamPort,
     /// Without a full path, it would depend on the current directory.
     QueueFile,
+    /// The same.
+    ClientSocket,
 }
 
 impl Config {
@@ -108,6 +121,10 @@ impl Config {
         if queue_file.is_some_and(|path| !path.is_absolute()) {
             return Err(ConfigError::QueueFile);
         }
+        let client_socket = self.client.socket.as_ref();
+        if client_socket.is_some_and(|path| !path.is_absolute()) {
+            return Err(ConfigError::ClientSocket);
+        }
         Ok(Settings {
             server: location(&self.server).map_err(ConfigError::ServerLocation)?,
             renderer: location(&self.renderer).map_err(ConfigError::RendererLocation)?,
@@ -123,6 +140,7 @@ impl Config {
             queue_file: self.player.queue_file.clone(),
             remember_queue: self.player.remember_queue.unwrap_or(true),
             stream_port: self.stream.port,
+            client_socket: client_socket.cloned(),
         })
     }
 }
@@ -175,6 +193,20 @@ mod tests {
             check(&config),
             Err(ConfigError::ServerLocation(_))
         ));
+    }
+
+    #[test]
+    fn a_socket_needs_a_full_path() {
+        let mut config = Config::default();
+        assert_eq!(check(&config).unwrap().client_socket, None);
+        for (path, is_valid) in [("/run/amp.sock", true), ("amp.sock", false)] {
+            config.client.socket = Some(path.into());
+            let socket = check(&config).map(|settings| settings.client_socket);
+            let expected = is_valid
+                .then(|| Some(path.into()))
+                .ok_or(ConfigError::ClientSocket);
+            assert_eq!(socket, expected);
+        }
     }
 
     #[test]

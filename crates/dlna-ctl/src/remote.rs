@@ -1,27 +1,27 @@
 //! Sends a command to a player that runs, and gives its reply as text.
 //! `control.rs` says what the words mean.
 
-use std::path::Path;
 use std::time::Instant;
 
 use dlna_ctl_protocol::{Answer, AskError, Client, Lost};
 use tokio::net::UnixStream;
 
 use crate::control::{self, Request};
+use crate::link::Address;
 use crate::text;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Sends the request, and waits for the reply. `socket` is that of the player.
-pub fn ask(socket: &Path, request: Request) -> Result<String, String> {
+/// Sends the request, and waits for the reply.
+pub fn ask(address: &Address, request: Request) -> Result<String, String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|error| error.to_string())?;
     runtime.block_on(async {
-        let stream = UnixStream::connect(socket)
+        let stream = UnixStream::connect(&address.socket)
             .await
-            .map_err(|error| text::no_player(&error))?;
+            .map_err(|error| address.no_player(&error))?;
         let client = Client::connect(stream, VERSION)
             .await
             .map_err(|error| text::connect_error(&error))?;
@@ -81,7 +81,11 @@ mod tests {
     fn send(directory: &tempfile::TempDir, line: &str) -> Result<String, String> {
         let words: Vec<String> = line.split(' ').map(str::to_string).collect();
         let request = control::parse(&words)?;
-        ask(&directory.path().join(SOCKET_NAME), request)
+        let address = Address {
+            socket: directory.path().join(SOCKET_NAME),
+            nobody: "nobody is there".to_string(),
+        };
+        ask(&address, request)
     }
 
     #[test]
@@ -101,7 +105,7 @@ mod tests {
         }
         drop(socket);
         let error = send(&directory, "status").unwrap_err();
-        assert!(error.contains("no dlna-ctl runs"), "{error}");
+        assert!(error == "nobody is there", "{error}");
     }
 
     #[test]
