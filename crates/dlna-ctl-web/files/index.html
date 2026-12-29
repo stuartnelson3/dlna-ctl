@@ -1,7 +1,121 @@
 <!DOCTYPE html>
 <html lang="en">
+<head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width">
+<meta name="viewport" content="width=device-width, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
 <title>dlna-ctl</title>
-<p>dlna-ctl-web runs. It has no page yet.</p>
+<link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/style.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<noscript>This page needs JavaScript.</noscript>
+
+<nav aria-label="Views">
+  <a id="tab-queue" href="#/queue">Queue</a>
+  <a id="tab-library" href="#/library">Library</a>
+  <a id="tab-search" href="#/search">Search</a>
+</nav>
+
+<main>
+  <section id="queue" aria-labelledby="queue-title">
+    <header>
+      <h1 id="queue-title">Queue</h1>
+      <span id="queue-count" class="dim"></span>
+      <fieldset class="needs-player"><button id="clear" class="text">Clear</button></fieldset>
+    </header>
+    <div class="scroller"><fieldset class="needs-player"><ul role="list"></ul></fieldset></div>
+    <p class="empty" hidden></p>
+  </section>
+
+  <section id="library" aria-labelledby="library-title">
+    <header>
+      <button id="back" class="icon" aria-label="Back"><svg><use href="#icon-back"/></svg></button>
+      <h1 id="library-title">Library</h1>
+      <fieldset class="needs-player"><button id="container-more" class="icon" aria-label="More for this list"><svg><use href="#icon-more"/></svg></button></fieldset>
+    </header>
+    <form id="search" role="search">
+      <input id="words" type="search" aria-label="Search the library" placeholder="Title, artist or album" autocomplete="off" enterkeyhint="search" maxlength="200">
+      <button class="text">Search</button>
+    </form>
+    <div id="filter-line"><input id="filter" type="search" aria-label="Filter this list" placeholder="Filter this list" autocomplete="off"></div>
+    <div class="scroller"><fieldset class="needs-player"><ul role="list"></ul></fieldset></div>
+    <p class="empty" role="status" hidden></p>
+    <button id="again" class="text" hidden>Try again</button>
+  </section>
+</main>
+
+<footer aria-label="Player">
+  <p id="notice" role="status"></p>
+  <fieldset class="needs-player">
+    <div id="track">
+      <img id="cover" alt="" hidden>
+      <div>
+        <p id="title" class="line"></p>
+        <p id="artist" class="line dim"></p>
+        <p id="status" class="line" role="status"></p>
+      </div>
+    </div>
+    <div id="progress">
+      <span id="time" class="number"></span>
+      <input id="position" type="range" min="0" step="any" aria-label="Position in the track">
+      <span id="length" class="number"></span>
+    </div>
+    <div id="buttons">
+      <button id="previous" class="icon" aria-label="Previous track"><svg><use href="#icon-previous"/></svg></button>
+      <button id="play" class="icon" aria-label="Play"><svg><use href="#icon-play"/></svg></button>
+      <button id="next" class="icon" aria-label="Skip"><svg><use href="#icon-next"/></svg></button>
+      <span class="space"></span>
+      <button id="quieter" class="icon" aria-label="Volume down"><svg><use href="#icon-minus"/></svg></button>
+      <span id="volume" class="number" role="status"></span>
+      <button id="louder" class="icon" aria-label="Volume up"><svg><use href="#icon-plus"/></svg></button>
+    </div>
+  </fieldset>
+</footer>
+
+<dialog id="menu" aria-labelledby="menu-title">
+  <h2 id="menu-title"></h2>
+  <p id="menu-text" class="dim"></p>
+  <div class="actions"></div>
+  <form method="dialog"><button class="text">Close</button></form>
+</dialog>
+
+<dialog id="question" aria-labelledby="question-text">
+  <p id="question-text"></p>
+  <form method="dialog">
+    <button class="text" value="">Cancel</button>
+    <button id="yes" class="text strong" value="yes"></button>
+  </form>
+</dialog>
+
+<template id="queue-row">
+  <li>
+    <button class="main"><span class="line title"></span><span class="line dim sub"></span></button>
+    <span class="badge"></span>
+    <span class="number dim length"></span>
+    <button class="icon more"><svg><use href="#icon-more"/></svg></button>
+  </li>
+</template>
+
+<template id="library-row">
+  <li>
+    <button class="main"><span class="line title"></span><span class="line dim sub"></span></button>
+    <span class="number dim length"></span>
+    <button class="icon add"><svg><use href="#icon-plus"/></svg></button>
+    <button class="icon more"><svg><use href="#icon-more"/></svg></button>
+  </li>
+</template>
+
+<svg hidden>
+  <symbol id="icon-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
+  <symbol id="icon-more" viewBox="0 0 24 24"><path d="M12 4a2 2 0 110 4 2 2 0 010-4zm0 6a2 2 0 110 4 2 2 0 010-4zm0 6a2 2 0 110 4 2 2 0 010-4z"/></symbol>
+  <symbol id="icon-previous" viewBox="0 0 24 24"><path d="M6 5h2.5v14H6zM19 5v14L9.500 12z"/></symbol>
+  <symbol id="icon-next" viewBox="0 0 24 24"><path d="M15.500 5H18v14h-2.500zM5 5v14l9.500-7z"/></symbol>
+  <symbol id="icon-play" viewBox="0 0 24 24"><path d="M7 4v16l13-8z"/></symbol>
+  <symbol id="icon-pause" viewBox="0 0 24 24"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></symbol>
+  <symbol id="icon-minus" viewBox="0 0 24 24"><path d="M5 11h14v2H5z"/></symbol>
+  <symbol id="icon-plus" viewBox="0 0 24 24"><path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z"/></symbol>
+</svg>
+</body>
 </html>

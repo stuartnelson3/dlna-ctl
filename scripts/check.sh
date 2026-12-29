@@ -13,6 +13,11 @@ run cargo fmt --all --check
 run cargo clippy --quiet --locked --all-targets -- -D warnings
 run cargo test --quiet --locked --workspace
 run scripts/check-crate-boundaries.sh
+if command -v node >/dev/null; then
+    run node --test --test-reporter=dot crates/dlna-ctl-web/tests/
+else
+    echo "== node is not installed. Only CI tests the scripts of the web page"
+fi
 for tool in deny audit; do
     if ! command -v "cargo-$tool" >/dev/null; then
         echo "== cargo $tool is not installed. Only CI checks this"

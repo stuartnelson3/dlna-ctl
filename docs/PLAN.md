@@ -277,6 +277,11 @@ The terminal talks to a player only through the protocol. Without a service, it 
 
 For a phone first. Stop here and report.
 
+- [x] The page. `scripts/page.mjs` tests it in Chromium with the fake devices, at 360, 740 and 1280 px, with two phones at once
+- [ ] Two people use it from their own phones at the same time
+
+**Exit criterion:** two people use the page from their own phones at the same time, and both see each change.
+
 ### S5: Finish
 
 Documents, the release of all three programs, and version 0.5.0.

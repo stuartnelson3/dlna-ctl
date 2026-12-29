@@ -287,9 +287,10 @@ computer. If nobody answers, it ends with an error.
 
 ## The web page
 
-This part is not ready. `dlna-ctl-web` runs next to `dlna-ctld`, and shows a
-placeholder where the page will be. Other programs in your network can
-already use it to control the player.
+`dlna-ctl-web` runs next to `dlna-ctld`, and shows a page for every phone and
+computer in your network: the player, the queue, the library and the search.
+Everyone sees the same queue, and each change at once. Open the address of the
+computer with the port, for example `http://192.168.1.10:8203`.
 
 It needs its own file, `~/.config/dlna-ctl/web.toml`:
 
@@ -302,7 +303,7 @@ names = ["music.local"]   # other names that people type in the browser
 [`systemd/dlna-ctl-web.service`](systemd/dlna-ctl-web.service) starts it as a
 service. A restart of it does not touch the music.
 
-`POST /request` takes one request as JSON, and `GET /events` sends the queue
+Other programs can use it too. `POST /request` takes one request as JSON, and `GET /events` sends the queue
 and the state after each change:
 
 ```sh
@@ -385,7 +386,7 @@ below the terminal UI:
 - `dlna-ctl-upnp`: discovery, SOAP and the UPnP services.
 - `dlna-ctl-protocol`: messages between a player and clients in other
   programs, and the client.
-- `dlna-ctl-web`: a web page for the player. It is not ready yet.
+- `dlna-ctl-web`: a web page for the player, for phones and computers.
 
 ## Docs
 

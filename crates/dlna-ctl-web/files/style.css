@@ -1,0 +1,209 @@
+/* Sizes are in rem, so that a larger text of the browser works. 2.75rem is
+   44 px, the smallest size for a finger. rules.js does not know the height of
+   a row: app.js measures it. */
+:root {
+  color-scheme: light dark;
+  --back: #f7f5f1;
+  --raised: #fffefb;
+  --text: #211d18;
+  --dim: #655d52;
+  --line: #dfd9ce;
+  --lamp: #8a4f00;
+  --on-lamp: #fffefb;
+  --marked: #f3e6d0;
+  --error: #a3231a;
+  --finger: 2.75rem;
+  --row: 3.5rem;
+  --edge: max(0.75rem, env(safe-area-inset-left), env(safe-area-inset-right));
+  font: 100%/1.3 system-ui, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --back: #15130f;
+    --raised: #1f1c17;
+    --text: #f0ebe2;
+    --dim: #a89f91;
+    --line: #363128;
+    --lamp: #f0a63c;
+    --on-lamp: #1d1a16;
+    --marked: #35291a;
+    --error: #ff9c8f;
+  }
+}
+
+* { box-sizing: border-box; margin: 0; }
+[hidden] { display: none !important; }
+fieldset { display: contents; border: 0; padding: 0; min-width: 0; }
+h1, h2 { font-size: 1.0625rem; font-weight: 650; }
+.dim { color: var(--dim); }
+.number { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.line { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.space { flex: 1; }
+
+html, body { height: 100%; }
+body {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  overflow: hidden;
+  background: var(--back);
+  color: var(--text);
+}
+
+button, input { font: inherit; color: inherit; }
+button {
+  min-height: var(--finger);
+  border: 0;
+  border-radius: 0.5rem;
+  background: none;
+  cursor: pointer;
+  /* Two quick presses are two presses, and no zoom. */
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+button.icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--finger);
+  padding: 0;
+}
+button.text { flex: none; padding: 0 0.75rem; color: var(--lamp); font-weight: 600; }
+button.strong { background: var(--lamp); color: var(--on-lamp); }
+button:disabled { opacity: 0.4; cursor: default; }
+button:active:not(:disabled) { background: var(--marked); color: var(--text); }
+@media (hover: hover) {
+  button:hover:not(:disabled, .strong) { background: var(--marked); }
+}
+:focus-visible { outline: 2px solid var(--lamp); outline-offset: -2px; }
+svg { width: 1.5rem; height: 1.5rem; fill: currentColor; pointer-events: none; }
+input[type="search"] {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  min-height: var(--finger);
+  padding: 0 0.75rem;
+  border: 1px solid var(--dim);
+  border-radius: 0.5rem;
+  background: var(--raised);
+}
+
+nav { display: flex; padding-top: env(safe-area-inset-top); border-bottom: 1px solid var(--line); }
+nav a {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  min-height: var(--finger);
+  color: var(--dim);
+  text-decoration: none;
+  border-bottom: 3px solid transparent;
+}
+nav a[aria-current] { color: var(--text); font-weight: 650; border-color: var(--lamp); }
+
+main { flex: 1; display: flex; min-height: 0; }
+section { flex: 1; display: none; flex-direction: column; min-width: 0; }
+body[data-view="queue"] #queue, body:not([data-view="queue"]) #library { display: flex; }
+section > header {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: var(--finger);
+  padding: 0 var(--edge);
+}
+section > header h1 { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#queue-count, #library-title { flex: 1; }
+#search, #filter-line { display: flex; gap: 0.5rem; padding: 0.25rem var(--edge) 0.5rem; }
+.empty { padding: 1rem var(--edge); color: var(--dim); }
+#again { align-self: start; margin-left: calc(var(--edge) - 0.75rem); }
+
+.scroller { flex: 1; overflow-y: auto; overscroll-behavior: contain; }
+ul { position: relative; padding: 0; list-style: none; }
+li {
+  position: absolute;
+  inset-inline: 0;
+  display: flex;
+  align-items: center;
+  height: var(--row);
+  padding-inline: var(--edge);
+  border-bottom: 1px solid var(--line);
+}
+li .main { flex: 1; min-width: 0; height: 100%; padding: 0; text-align: start; border-radius: 0; }
+li .main:active:not(:disabled), li .main:hover:not(:disabled) { background: none; }
+li .sub { font-size: 0.875rem; }
+li .length { padding-inline: 0.5rem; font-size: 0.875rem; }
+li[aria-current] { background: var(--marked); box-shadow: inset 4px 0 var(--lamp); }
+li[aria-current] .title { font-weight: 650; }
+li.is-dead .title { color: var(--dim); text-decoration: line-through; }
+.badge { font-size: 0.8125rem; font-weight: 600; color: var(--lamp); padding-inline-start: 0.5rem; }
+
+footer {
+  padding: 0.5rem var(--edge) max(0.5rem, env(safe-area-inset-bottom));
+  border-top: 1px solid var(--line);
+  background: var(--raised);
+}
+#notice { padding-bottom: 0.5rem; }
+#notice:empty { display: none; }
+#notice.is-error { color: var(--error); }
+#track { display: flex; gap: 0.75rem; align-items: center; min-height: 4rem; }
+#track > div { flex: 1; min-width: 0; }
+#cover { width: 4rem; height: 4rem; object-fit: cover; border-radius: 0.25rem; }
+#title { font-weight: 650; }
+#artist, #status { font-size: 0.875rem; min-height: 1.3em; }
+#status { color: var(--lamp); }
+#progress { display: flex; align-items: center; gap: 0.5rem; font-size: 0.8125rem; }
+#progress .number { min-width: 2.25rem; }
+#length { text-align: end; }
+#position { flex: 1; min-width: 0; height: var(--finger); margin: 0; accent-color: var(--lamp); cursor: pointer; }
+#position:disabled { cursor: default; opacity: 0.4; }
+#buttons { display: flex; align-items: center; }
+#buttons .icon { width: 3.25rem; min-height: 3.25rem; }
+#buttons svg { width: 1.75rem; height: 1.75rem; }
+#play { background: var(--lamp); color: var(--on-lamp); border-radius: 50%; }
+#play:hover:not(:disabled), #play:active:not(:disabled) { background: var(--lamp); color: var(--on-lamp); }
+#volume { min-width: 2rem; text-align: center; }
+
+dialog {
+  width: min(26rem, 100%);
+  max-width: 100%;
+  margin: auto auto 0;
+  padding: 1rem 1rem max(1rem, env(safe-area-inset-bottom));
+  border: 1px solid var(--line);
+  border-radius: 1rem 1rem 0 0;
+  background: var(--raised);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+dialog::backdrop { background: rgb(0 0 0 / 45%); }
+dialog form { display: flex; justify-content: end; gap: 0.5rem; margin-top: 0.75rem; }
+.actions { display: grid; margin-top: 0.5rem; }
+.actions button { padding: 0; text-align: start; border-top: 1px solid var(--line); border-radius: 0; }
+
+/* A phone on its side. */
+@media (max-height: 30rem) and (min-width: 35rem) {
+  footer > fieldset { display: grid; grid-template-columns: 1fr auto; align-items: center; column-gap: 1rem; }
+  #progress { grid-row: 2; grid-column: 1 / -1; margin-block: -0.5rem; }
+  #track { min-height: 3rem; }
+  #cover { width: 3rem; height: 3rem; }
+  #status { min-height: 0; }
+}
+
+/* The queue and the library side by side. */
+@media (min-width: 56.25rem) {
+  main { max-width: 90rem; width: 100%; margin-inline: auto; }
+  #queue, body[data-view] #library { display: flex; }
+  #queue { border-inline-end: 1px solid var(--line); }
+  #tab-queue { display: none; }
+  nav { justify-content: end; }
+  nav a { flex: 0 1 25%; }
+  dialog { margin: auto; border-radius: 1rem; }
+}
+@media (min-width: 56.25rem) and (min-height: 30.01rem) {
+  footer > fieldset {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto;
+    align-items: center;
+    column-gap: 1.5rem;
+  }
+  footer > fieldset, #notice { max-width: 90rem; margin-inline: auto; }
+  #cover { width: 5rem; height: 5rem; }
+}

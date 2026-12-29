@@ -494,6 +494,11 @@ A reply on the socket must tell the truth. So it uses `Handle::settled()`, which
 - **`POST /request` has one request of the protocol, without a number.** The reply is the answer of the protocol. An error of the player is an answer too, with the status 200. Other errors have the same form and another status, so the page needs one way to show them.
 - **`GET /events` sends `player`, `queue`, `state` and `away`.** The queue comes before the first state that belongs to it. A browser that connects gets everything first, so a connection that breaks loses nothing.
 - **A slow browser gets the newest state**, and misses those in between.
+- **The page shows what the player says**, and never what someone pressed. All its decisions are pure functions in `files/rules.js`. There is no framework and no build step.
+- **The address after `#` names the view**, so the back button works, also after the phone loaded the page again.
+- **Only the rows on the screen are in the page**, because a list can have 10,000.
+- **A page that nobody sees has no connection.** A browser opens only about six to one server, and a phone stops the page when it sleeps. The page connects again when someone looks at it.
+- **The policy of the page names the media server.** If the player was away when the page loaded, the browser blocks the first cover, and the page loads itself again, once.
 - **All browsers share the text of one queue.** The state is written for each browser at the moment of sending, because its position moves on.
 
 ## Assumptions

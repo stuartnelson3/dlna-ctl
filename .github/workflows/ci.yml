@@ -74,6 +74,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: scripts/check-crate-boundaries.sh
 
+  # The rules of the web page. scripts/page.mjs tests the rest in a browser.
+  page:
+    name: web page
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: node --test crates/dlna-ctl-web/tests/
+
   audit:
     name: cargo audit
     runs-on: ubuntu-latest

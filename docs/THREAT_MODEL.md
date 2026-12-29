@@ -175,7 +175,7 @@ The main threat is not a guest. It is a website on the internet that someone at 
 |---|---|
 | Another website sends a request | `POST /request` needs the content type `application/json`. A browser asks before it sends that to another site, and this program never says yes. It sends no CORS header. A request with an `Origin` that does not match the `Host` gets `403`, also for reads |
 | A website gives its own name the address of this server (DNS rebinding) | The `Host` of every request must be the address with the port, or a name from `web.toml` with the port. Everything else gets `421`. A second `Host`, or another host in the first line, is refused too |
-| A title that contains HTML | The page may write titles only as text. The policy that comes with the page is the second line of defence: no inline script, no other host for scripts, and covers only from the media server |
+| A title that contains HTML | The page writes titles only as text, and a test looks for functions that make HTML. `scripts/page.mjs` plays a track with such a title in a real browser. The policy that comes with the page is the second line of defence: no inline script, no other host for scripts, and covers only from the media server |
 | Access from outside | It listens on one private address. The config file cannot name all addresses, a public one or loopback. A peer that is not in a private range loses its connection before the program reads a byte |
 | Another page shows this page in a frame | `frame-ancestors 'none'` |
 | A path that names a file | The files are a part of the program. It compares the path with the known ones, and never opens a file |
