@@ -267,7 +267,7 @@ The terminal talks to a player only through the protocol. Without a service, it 
 `dlna-ctl-web`, with every control and limit, but no real page.
 
 - [x] The program, its config file, the checks of each request, and the limits
-- [ ] `POST /request` and `GET /events`
+- [x] `POST /request` and `GET /events`. Tried with `curl` and the fake devices on 2026-12-29: every request that the page will need, and a restart of each program while the music plays
 - [ ] Its unit, tried on the server
 
 **Exit criterion:** `curl` can do everything that the page will need, and a restart of `dlna-ctl-web` during an album cannot be heard.

@@ -486,6 +486,16 @@ A reply on the socket must tell the truth. So it uses `Handle::settled()`, which
 - All clients share the newest queue as one finished line. Its number counts for the whole player.
 - A client that takes nothing for 10 seconds loses its connection.
 
+## The web program
+
+`dlna-ctl-web` is a client of the socket, and has no state of its own. A new version of the page needs a restart of this program only, and the music goes on.
+
+- **One connection to the player is enough for all browsers.** It watches, and it also carries the requests. If it breaks, the program tries again after 1, 2, 4, 8 and then each 10 seconds.
+- **`POST /request` has one request of the protocol, without a number.** The reply is the answer of the protocol. An error of the player is an answer too, with the status 200. Other errors have the same form and another status, so the page needs one way to show them.
+- **`GET /events` sends `player`, `queue`, `state` and `away`.** The queue comes before the first state that belongs to it. A browser that connects gets everything first, so a connection that breaks loses nothing.
+- **A slow browser gets the newest state**, and misses those in between.
+- **All browsers share the text of one queue.** The state is written for each browser at the moment of sending, because its position moves on.
+
 ## Assumptions
 
 Each of these is a choice. Correct it here if it is wrong.

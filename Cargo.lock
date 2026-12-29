@@ -299,7 +299,9 @@ name = "dlna-ctl-web"
 version = "0.4.0"
 dependencies = [
  "bytes",
+ "dlna-ctl-core",
  "dlna-ctl-protocol",
+ "dlna-ctl-server",
  "env_logger",
  "http-body-util",
  "hyper",

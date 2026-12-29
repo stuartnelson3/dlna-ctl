@@ -36,7 +36,7 @@ The config file and the command line are trusted. The person who runs the progra
 | Bad numbers | Checked parsing for position, duration, volume, counts and source format. No arithmetic that can overflow | M1 | done: tests in `didl.rs`, `time.rs`, `av_transport.rs` and `rendering_control.rs` |
 | Volume change that nobody asked for | See "Volume" | M3 | done: tests in `player/tests.rs` and `playback.rs`. The random tests check that each write follows one key press |
 | Another user, or a broken client, uses the socket | See "Socket for clients" | After M5, S1 | done: tests in `socket.rs`, `service.rs` and `client.rs`, and the fuzz targets `to_player` and `to_client` |
-| A website, a guest or a broken browser uses the web program | See "Web program" | After M5, S3 | done: tests in `rules.rs`, `server.rs`, `config.rs` and `patient.rs` |
+| A website, a guest or a broken browser uses the web program | See "Web program" | After M5, S3 | done: tests in `rules.rs`, `server.rs`, `events.rs`, `config.rs` and `patient.rs`, and the fuzz target `to_player` |
 | Another device takes the place of a pinned one | If a pinned device does not answer, search for it, and accept only a reply from the same address. The port can differ, because the SA2 changes it after a restart. Never use another device | M2 | done: tests in `pinned.rs` |
 | Private data in logs | The terminal program logs only to `--log-file`, and `dlna-ctld` only to stderr. Log titles and addresses only at debug level. One exception is an error in the config file, which can show the wrong line. Remove control characters from logged text. Only the user can read the file, also if it was there before | M4, S1 | done: tests in `logging.rs`, and in `tests/daemon.rs` with the real program |
 | Music that plays on after the program ends | A signal stops the music. The main thread waits for it, and not the thread of the screen, because `crossterm` can hang when the terminal closes | M4, S1 | done: tests in `main.rs`, `signals.rs` and `tests/daemon.rs`. Tried with a real terminal |
@@ -182,12 +182,18 @@ The main threat is not a guest. It is a website on the internet that someone at 
 
 | Item | Limit |
 |---|---|
-| Open connections | 64. The next one is closed at once |
+| Open connections | 64, and 32 of them for `/events`. One more connection is closed at once, and one more for events gets `503` |
 | Request line and headers | 8 KB |
-| Time to send the request | 5 s. An open connection without a request ends after this time too |
+| Body of a request | 64 KB |
+| Time to send the request | 5 s for the head, and 5 s for the body. An open connection without a request ends after this time too |
 | Time in which a browser can take nothing of a reply | 10 s |
+| Requests for the library at the same time | 8 for all browsers together. The next one gets an error at once. Commands do not count, so a slow library cannot block a pause |
 
-**Risks that remain.** Every device in the Wi-Fi can see what plays, see the library, and change or clear the queue. Someone who can read the traffic sees the same. A device in the network can use up all connections, and then the page does not work. The music goes on.
+The program reads each request with the types of the protocol, and passes on only what it understood. The rules of the player for the volume count here too: up by at most 5 for each request, and never above `max_volume`.
+
+**The two programs are not a strong border.** `dlna-ctl-web` can send every request to the player. The border protects the player from a crash or an overload of the web program, and not from someone who controls it.
+
+**Risks that remain.** Every device in the Wi-Fi can see what plays, see the library, and change or clear the queue. Someone who can read the traffic sees the same. A device in the network can use up all connections, and then the page does not work. A website can also hold some places for events, because a browser does not say where a plain read comes from. It cannot read them, and a browser opens only a few connections to one server. The music goes on in both cases.
 
 ### File with the queue
 
