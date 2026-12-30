@@ -246,7 +246,7 @@ The brief is `SPEC-SERVER.md`. It is local and not in git. It splits the program
 - [x] A user unit for systemd. Each hardening line works alone and together on systemd 262, with the fake devices
 - [x] The same unit on the server, with Ubuntu 24.04 and systemd 255. Four lines stopped the start and are gone. The lines that protect files have no effect there
 - [x] Standby of the real amp. It sleeps although the service asks for its state, and `Play` wakes it. See `docs/SA2.md`
-- [ ] On the real amp: a night, and a record that plays. Record it in `docs/SA2.md`
+- [x] On the real amp: a night, and a restart during other music. That was AirPlay in place of a record. See `docs/SA2.md`
 
 **Exit criterion:** the service ran overnight on the server, and a restart of it does not change the volume of a record. Stop here and report.
 

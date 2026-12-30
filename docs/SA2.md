@@ -248,6 +248,12 @@ So the player needs no slower questions while nothing plays.
 
 At another start on the same day, without standby, the position began to move about 10 s after the request.
 
+### The service overnight, and a restart during other music, 2026-12-30
+
+- `dlna-ctld` ran on the server for about 21 hours, with the night. It never restarted, and wrote no warning after its first start. It used at most 5 MB of memory and 3 minutes of processor time.
+- After a restart of the whole server, the service came back by itself, with the queue on pause.
+- **A restart of the service did not change the volume of other music.** The user played with AirPlay from an iPad, and not a record. For the amp, both look as if nothing plays. A script read the volume twice a second. It was 15 before the restart, and in each of the 35 seconds after it. `start_volume` was 10. It had changed from 22 to 15 about 3 s before the restart, so not because of it.
+
 ### Faults
 
 - `SetNextAVTransportURI` with empty metadata returns 402, `Invalid Argument`. With a real URL, `NextURI` changed all the same.
