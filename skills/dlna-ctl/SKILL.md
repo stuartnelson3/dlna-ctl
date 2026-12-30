@@ -39,7 +39,7 @@ dlna-ctl status
 | `no player answers at` | The config file names the socket of a player on another computer. Ask the user to open the SSH tunnel |
 | `unexpected argument "status"` | The version is older than 0.3.0. Ask the user to update it with `cargo install --locked dlna-ctl` |
 | `older` or `too old` | The program that runs and the command have different versions. The message says what to do. Tell the user, because only the user can restart the player |
-| `state	other-app` | Another app uses the amplifier. Ask before you take it over |
+| `state	other-app` | Another app uses the amplifier. Ask before you take it over. Some amplifiers do not show Play-Fi and AirPlay here |
 
 ## Commands
 

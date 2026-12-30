@@ -525,7 +525,7 @@ Each of these is a choice. Correct it here if it is wrong.
 - **Previous** always goes to the previous track. On the first track, it restarts that track.
 - **Play after the queue ended** starts the first track that did not play yet. If there is none, it starts the queue again.
 - **Add to an empty queue** does not start playback.
-- **Play-Fi can use the amp while it reports `STOPPED`.** The player then cannot know, and a new stream can end the music of Play-Fi.
+- **Play-Fi and AirPlay can use the amp while it reports `STOPPED`.** The player then cannot know, and a new stream can end their music.
 - **Another app takes over less than a second before a quit:** `step` does not know yet, so `Stop` stops that app's music.
 - **The computer stays awake.** If it sleeps, the music stops.
 

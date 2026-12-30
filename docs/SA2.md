@@ -215,6 +215,7 @@ Play-Fi plays the same files without a gap. During that, the server showed this:
 - So the phone sends the audio to the amp with the protocol of Play-Fi. It does not use `SetNextAVTransportURI`.
 - The amp reports `STOPPED` for the whole time, also when Play-Fi is on pause. **A UPnP controller cannot see that Play-Fi uses the amp.**
 - `TrackURI` was `qplay://12345`, but the QPlay queue was empty afterwards. The same value was there again later, when nothing played. So it does not show who uses the amp.
+- AirPlay looks the same, read on 2026-12-30 while an iPad played: `STOPPED`, `qplay://12345`, and all times zero. Only the volume is real.
 
 ### The complete player
 
