@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.5.1"
+version = "0.5.2"
 edition = "2024"
 rust-version = "1.90"
 license = "MIT OR Apache-2.0"
@@ -29,10 +29,10 @@ tempfile = "3"
 tokio = "1.53.1"
 zbus = { version = "6.10.0", default-features = false, features = ["service", "tokio"] }
 toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }
-dlna-ctl-protocol = { path = "crates/dlna-ctl-protocol", version = "0.5.1" }
-dlna-ctl-server = { path = "crates/dlna-ctl-server", version = "0.5.1" }
-dlna-ctl-core = { path = "crates/dlna-ctl-core", version = "0.5.1" }
-dlna-ctl-upnp = { path = "crates/dlna-ctl-upnp", version = "0.5.1" }
+dlna-ctl-protocol = { path = "crates/dlna-ctl-protocol", version = "0.5.2" }
+dlna-ctl-server = { path = "crates/dlna-ctl-server", version = "0.5.2" }
+dlna-ctl-core = { path = "crates/dlna-ctl-core", version = "0.5.2" }
+dlna-ctl-upnp = { path = "crates/dlna-ctl-upnp", version = "0.5.2" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
