@@ -228,7 +228,7 @@ dependencies = [
 
 [[package]]
 name = "dlna-ctl"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "dlna-ctl-core",
  "dlna-ctl-protocol",
@@ -245,7 +245,7 @@ dependencies = [
 
 [[package]]
 name = "dlna-ctl-core"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "dlna-ctl-upnp",
  "log",
@@ -256,7 +256,7 @@ dependencies = [
 
 [[package]]
 name = "dlna-ctl-protocol"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "proptest",
  "serde",
@@ -266,7 +266,7 @@ dependencies = [
 
 [[package]]
 name = "dlna-ctl-server"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "dlna-ctl-core",
  "dlna-ctl-protocol",
@@ -282,7 +282,7 @@ dependencies = [
 
 [[package]]
 name = "dlna-ctl-upnp"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "bytes",
  "http-body-util",
@@ -296,7 +296,7 @@ dependencies = [
 
 [[package]]
 name = "dlna-ctl-web"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "bytes",
  "dlna-ctl-core",
