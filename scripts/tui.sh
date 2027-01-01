@@ -86,7 +86,8 @@ keys)
     ;;
 do)
     shift
-    XDG_RUNTIME_DIR=$runtime target/debug/dlna-ctl "$@"
+    # The config file of the user can name the socket of a real player.
+    XDG_CONFIG_HOME=$directory/no-config XDG_RUNTIME_DIR=$runtime target/debug/dlna-ctl "$@"
     ;;
 show) terminal capture-pane -t main -p ;;
 log) echo "$directory/log" ;;
