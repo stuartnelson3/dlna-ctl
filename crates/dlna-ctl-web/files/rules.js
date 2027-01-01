@@ -180,3 +180,12 @@ export function address({ view, id, words }) {
   const name = view === "library" ? (id === "0" ? "" : id) : words;
   return `#/${view}${name ? `/${encodeURIComponent(name)}` : ""}`;
 }
+
+/** The lists that someone came through to a list below this one, as `{address, title}`. */
+export const trailBelow = ({ address, title, trail }) => [...trail, { address, title }];
+
+/** Where the arrow goes: the list that someone came from, or the top of the view. */
+export function above({ route: { view }, trail }) {
+  const { address, title } = trail.at(-1) ?? { address: `#/${view}`, title: null };
+  return { address, title, trail: trail.slice(0, -1) };
+}

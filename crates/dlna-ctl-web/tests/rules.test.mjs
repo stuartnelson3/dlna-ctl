@@ -153,6 +153,18 @@ test("each view has an address, and each address a view", () => {
   }
 });
 
+test("the arrow goes up through the lists that someone came through", () => {
+  const top = { address: "#/library", route: { view: "library", id: "0" }, title: "Library", trail: [] };
+  const artist = { address: "#/library/7", route: { view: "library", id: "7" }, title: "Ferry", trail: rules.trailBelow(top) };
+  const album = { route: { view: "library", id: "8" }, trail: rules.trailBelow(artist) };
+  assert.deepEqual(rules.above(album), { address: "#/library/7", title: "Ferry", trail: artist.trail });
+  assert.deepEqual(rules.above(artist), { address: "#/library", title: "Library", trail: [] });
+  // Someone opened the address of a list directly.
+  for (const view of ["library", "search"]) {
+    assert.deepEqual(rules.above({ route: { view }, trail: [] }), { address: `#/${view}`, title: null, trail: [] });
+  }
+});
+
 // Titles come from strangers. The policy of the page is only the second line
 // of defence.
 test("no script makes HTML from text", () => {

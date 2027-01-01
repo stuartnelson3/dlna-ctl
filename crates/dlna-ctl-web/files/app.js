@@ -453,7 +453,7 @@ function markQueue() {
 /** The lists that the back button can come to, by address. */
 const lists = new Map();
 const MAX_LISTS = 20;
-/** What the library side shows: `{address, title, objects, isComplete, error, filter, top}`. */
+/** What the library side shows: `{address, route, title, trail, objects, isComplete, error, filter, top}`. */
 let list = null;
 
 const libraryRows = new Rows(document.querySelector("#library .scroller"), {
@@ -463,7 +463,7 @@ const libraryRows = new Rows(document.querySelector("#library .scroller"), {
     const row = copy("library-row");
     row.querySelector(".main").onclick = () => {
       const { id, title, isContainer } = row.item;
-      if (isContainer) go(rules.address({ view: "library", id }), title);
+      if (isContainer) go(rules.address({ view: "library", id }), title, rules.trailBelow(list));
       else openObjectMenu(row.item);
     };
     row.querySelector(".add").onclick = () =>
@@ -554,23 +554,32 @@ $("search").addEventListener("submit", (event) => {
   const words = rules.words($("words").value).join(" ");
   // The keyboard of the phone covers the results.
   $("words").blur();
-  if (words) go(rules.address({ view: "search", words }));
+  if (words) go(rules.address({ view: "search", words }), null, rules.trailBelow(list));
 });
 
 // --- Navigation. The address says what to show, so the back button works.
 
 const isWide = matchMedia("(min-width: 56.25rem)");
 
-function go(address, title = null) {
+/** The address of the page, in the form that the lists have. */
+const here = () => rules.address(rules.route(location.hash));
+
+function go(address, title = null, trail = []) {
   // A new visit gets a new list. Only the way back uses an old one.
   lists.delete(address);
-  history.pushState({ title, depth: (history.state?.depth ?? 0) + 1 }, "", address);
+  visit({ address, title, trail });
+}
+
+function visit({ address, title, trail }) {
+  history.pushState({ title, trail, before: here() }, "", address);
   navigate();
 }
 
 $("back").onclick = () => {
-  if (history.state?.depth) history.back();
-  else go(list.route.view === "search" ? "#/search" : "#/library");
+  const above = rules.above(list);
+  // The entry before can be the queue, after a look at it.
+  if (history.state?.before === above.address && here() === list.address) history.back();
+  else visit(above);
 };
 
 function navigate() {
@@ -598,9 +607,10 @@ function openList(route) {
   const isRoot = route.view === "library" && route.id === "0";
   const name = route.view === "search" ? "Search" : isRoot ? "Library" : "List";
   list = known ?? {
-    address, route, title: history.state?.title ?? name,
+    address, route, title: history.state?.title ?? name, trail: [],
     objects: null, isComplete: true, error: null, filter: "", top: 0,
   };
+  list.trail = history.state?.trail ?? list.trail;
   lists.set(address, list);
   if (lists.size > MAX_LISTS) lists.delete(lists.keys().next().value);
   if (route.view === "search") $("words").value = route.words;
@@ -621,8 +631,7 @@ for (const view of ["queue", "library", "search"]) {
       const top = `#/${view}`;
       if (location.hash !== top) go(top);
     } else {
-      history.pushState({ title: last.title, depth: (history.state?.depth ?? 0) + 1 }, "", last.address);
-      navigate();
+      visit(last);
     }
     if (view === "search" && !$("words").value) $("words").focus();
   });

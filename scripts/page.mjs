@@ -292,6 +292,63 @@ const tests = {
     await phone.size(360, 640);
   },
 
+  async "the arrow goes up in the library, also after a look at the queue"() {
+    const open = (title) => phone.press(`${row("library", title)}.querySelector(".main")`);
+    const look = async () => {
+      await phone.press(`document.getElementById("tab-queue")`);
+      await phone.press(`document.getElementById("tab-library")`);
+      await phone.until(row("library", "Lanterns"));
+    };
+    await phone.press(`document.getElementById("tab-library")`);
+    await phone.run(`document.querySelector("#library .scroller").scrollTop = 0`);
+    await open("Harbour at Low Tide");
+    await phone.until(row("library", "Lanterns"));
+    await look();
+    await phone.press(`document.getElementById("back")`);
+    await phone.until(`location.hash === "#/library" && ${row("library", "Night Bus")}`, 3_000);
+
+    // An album from the search goes back to the results, and then to the empty search.
+    await phone.run(`location.hash = "#/search"`);
+    await phone.run(`document.getElementById("words").focus()`);
+    await phone.type("paper");
+    await phone.key("Enter");
+    await open("Harbour at Low Tide");
+    await phone.until(row("library", "Lanterns"));
+    await look();
+    await phone.press(`document.getElementById("back")`);
+    await phone.until(`location.hash === "#/search/paper" && ${row("library", "Paper Moon Motel")}`, 3_000);
+    await phone.press(`document.getElementById("back")`);
+    await phone.until(`location.hash === "#/search"`, 3_000);
+
+    // A press that only goes back leaves nothing behind for the button of the phone.
+    await phone.press(`document.getElementById("tab-library")`);
+    await phone.press(`document.getElementById("tab-library")`);
+    await phone.until(row("library", "Night Bus"));
+    const entries = await phone.run("history.length");
+    await open("Harbour at Low Tide");
+    await phone.until(row("library", "Lanterns"));
+    await phone.press(`document.getElementById("back")`);
+    await phone.until(row("library", "Night Bus"));
+    await open("Harbour at Low Tide");
+    await phone.until(row("library", "Lanterns"));
+    assert.equal(await phone.run("history.length"), entries + 1);
+
+    // The page can load again in the middle.
+    await look();
+    await phone.send("Page.reload");
+    await phone.until(`performance.getEntriesByType("navigation")[0].type === "reload" && ${row("library", "Lanterns")}`);
+    await phone.press(`document.getElementById("back")`);
+    await phone.until(`location.hash === "#/library" && ${row("library", "Night Bus")}`, 3_000);
+    await phone.press(`document.getElementById("tab-queue")`);
+  },
+
+  async "the arrow works at the first press next to the queue"() {
+    await wide.press(`${row("library", "Harbour at Low Tide")}.querySelector(".main")`);
+    await wide.until(row("library", "Lanterns"));
+    await wide.press(`document.getElementById("back")`);
+    await wide.until(row("library", "Night Bus"), 3_000);
+  },
+
   async "the queue changes by its menu"() {
     await phone.press(`${row("queue", "Lanterns")}.querySelector(".more")`);
     await phone.press(button("Move up"));
