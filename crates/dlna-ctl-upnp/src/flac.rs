@@ -27,6 +27,9 @@ const MAX_METADATA: usize = 64 * 1024 * 1024;
 /// How many places that look like a frame to check in one piece. Audio data
 /// looks like one very rarely, but a bad server could send many.
 const MAX_CANDIDATES: usize = 8;
+/// The most data without a meaning after the last frame. With more, the
+/// checksum of a damaged frame could be right by chance too often.
+const MAX_OTHER_DATA: usize = 1024;
 
 /// What two files must have in common to be in one stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -362,7 +365,7 @@ impl FrameReader {
                 return Ok(None);
             }
             if rest.is_empty() {
-                return self.find_last_end().map(Some);
+                return self.find_last_end(header).map(Some);
             }
             if self.checksum == 0
                 && FrameHeader::read(rest, header.format).is_some_and(|next| header.precedes(&next))
@@ -383,9 +386,12 @@ impl FrameReader {
     }
 
     /// Finds the end of the last frame. Three things can follow it that are
-    /// not a frame: a tag, zeros, or a header that is cut off.
-    fn find_last_end(&mut self) -> Result<usize, FlacError> {
+    /// not a frame: a tag, zeros, or a header that is cut off. Other data can
+    /// follow too, if the file says that this frame has its last sample.
+    fn find_last_end(&mut self, header: &FrameHeader) -> Result<usize, FlacError> {
         let length = self.buffer.len();
+        let has_last_sample = self.info.is_some_and(|info| header.ends_file(info));
+        let mut before_other_data = None;
         let zeros = self.buffer.iter().rev().take_while(|b| **b == 0).count();
         let mut checksum = 0;
         for (position, byte) in self.buffer.iter().enumerate() {
@@ -398,17 +404,23 @@ impl FrameReader {
                     self.buffer.truncate(position);
                     return Ok(position);
                 }
-                if is_cut_off_header(rest) {
+                if is_cut_off_header(rest) && !has_last_sample {
                     return Ok(position);
+                }
+                // The checksum can also be right by chance inside the frame,
+                // which is longer than the data after it. So take the last one.
+                if has_last_sample && rest.len() <= MAX_OTHER_DATA {
+                    before_other_data = Some(position);
                 }
             }
             checksum = crc16(checksum, &[*byte]);
         }
         if checksum == 0 {
-            Ok(length)
-        } else {
-            Err(FlacError::Truncated)
+            return Ok(length);
         }
+        let end = before_other_data.ok_or(FlacError::Truncated)?;
+        self.buffer.truncate(end);
+        Ok(end)
     }
 }
 
@@ -561,6 +573,14 @@ impl FrameHeader {
         }
     }
 
+    /// Whether this frame has the last sample of the file.
+    fn ends_file(&self, file: StreamInfo) -> bool {
+        let end = self
+            .first_sample(file)
+            .and_then(|first| first.checked_add(u64::from(self.samples)));
+        end.is_some() && end == file.samples
+    }
+
     /// Whether `next` can be the frame after this one. Audio data can look like
     /// a header by chance, but it rarely looks like one of the same file.
     ///
@@ -666,7 +686,9 @@ pub(crate) fn crc16(checksum: u16, bytes: &[u8]) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_flac::{CD, file, frame, frame_of, frame_with, metadata, stream_info};
+    use crate::test_flac::{
+        CD, file, file_with, frame, frame_of, frame_with, metadata, stream_info,
+    };
 
     /// Reads a file in pieces of one size.
     fn read(bytes: &[u8], piece: usize) -> (Vec<Vec<u8>>, Result<(), FlacError>) {
@@ -872,6 +894,46 @@ mod tests {
             for piece in [1, 10, bytes.len()] {
                 assert_eq!(read(&bytes, piece), (three_frames(), Ok(())), "{count}");
             }
+        }
+    }
+
+    /// Three frames of a file that says it has this many.
+    fn file_of_frames(number: u64) -> (Vec<Vec<u8>>, Vec<u8>) {
+        let frames: Vec<_> = (0..3).map(|n| frame_of(0xf8, n, &[7; 100])).collect();
+        let bytes = file_with(8192, 8192 * number, &frames);
+        (frames, bytes)
+    }
+
+    #[test]
+    fn other_data_after_the_last_frame_is_dropped() {
+        // A real file had 32 bytes that mean nothing.
+        let noise = b"\x16\x3d\x83\x3e\x19\xd8\xe3\x1c".repeat(4);
+        for data in [&noise[..], &[1], &[0xff; 40], &[5; MAX_OTHER_DATA]] {
+            let (frames, mut bytes) = file_of_frames(3);
+            bytes.extend(data);
+            for piece in [1, 10, bytes.len()] {
+                assert_eq!(read(&bytes, piece), (frames.clone(), Ok(())), "{data:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn other_data_is_an_error_if_more_frames_must_follow() {
+        for (number, length) in [(4, 32), (0, 32), (3, MAX_OTHER_DATA + 1)] {
+            let (frames, mut bytes) = file_of_frames(number);
+            bytes.extend(vec![5; length]);
+            let expected = (frames[..2].to_vec(), Err(FlacError::Truncated));
+            assert_eq!(read_whole(&bytes), expected, "{number} {length}");
+        }
+    }
+
+    #[test]
+    fn a_last_frame_that_is_cut_off_is_an_error_if_the_length_is_known() {
+        let (frames, bytes) = file_of_frames(3);
+        for missing in 1..frames[2].len() {
+            let (read, result) = read_whole(&bytes[..bytes.len() - missing]);
+            assert_eq!(read, frames[..2], "{missing}");
+            assert_eq!(result, Err(FlacError::Truncated), "{missing}");
         }
     }
 

@@ -56,7 +56,7 @@ Cases that need a test:
 - A last frame with fewer than 16 samples. FLAC allows it only at the end of a stream. The joiner keeps it, because a decoder would be needed to change it. The `flac` program, `ffmpeg` and the SA2 all play it correctly in the middle
 - A file that already has variable block sizes
 - Audio data that looks like a frame header
-- Data after the last frame, such as an old tag or zeros: drop it
+- Data after the last frame, such as an old tag or zeros: drop it. Other data of up to 1 KB is dropped too, if the file says how many samples it has, and the frame has the last one. A real file had 32 such bytes
 - A frame whose format differs from the header of its file: refuse it
 - A file that is cut off: keep each complete frame, then report the error
 - A file that is not FLAC, whatever the server says: play it direct
